@@ -1,0 +1,222 @@
+# Production-стек для Dokploy (Docker Compose deploy).
+#
+# - Наружу портов нет: трафик приходит через Traefik Dokploy (сеть dokploy-network).
+#   Домен и HTTPS настраиваются в Dokploy на сервисе frontend; nginx отдаёт SPA
+#   и проксирует /api и /media на backend.
+# - Все секреты — только из env (Dokploy Environment). Файл .env в репозиторий не коммитится.
+# - Миграции применяет отдельный сервис migrate до старта backend.
+#
+# Проверка конфигурации:
+#   docker compose -f docker-compose.prod.yml --env-file .env config -q
+
+name: assistent-prod
+
+x-backend-env: &backend-env
+  APP_ENV: production
+  SECRET_KEY: ${SECRET_KEY:?SECRET_KEY обязателен}
+  ENCRYPTION_KEY: ${ENCRYPTION_KEY:?ENCRYPTION_KEY обязателен}
+  DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-assistent}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD обязателен}@postgres:5432/${POSTGRES_DB:-assistent}
+  REDIS_URL: redis://redis:6379/0
+  QDRANT_URL: http://qdrant:6333
+  QDRANT_API_KEY: ${QDRANT_API_KEY:?QDRANT_API_KEY обязателен}
+  FRONTEND_ORIGIN: ${FRONTEND_ORIGIN:?FRONTEND_ORIGIN обязателен}
+  TELEGRAM_WEBHOOK_BASE_URL: ${TELEGRAM_WEBHOOK_BASE_URL:?TELEGRAM_WEBHOOK_BASE_URL обязателен}
+  TELEGRAM_API_BASE_URL: ${TELEGRAM_API_BASE_URL:-https://api.telegram.org}
+  JWT_ALGORITHM: ${JWT_ALGORITHM:-HS256}
+  ACCESS_TOKEN_TTL_MINUTES: ${ACCESS_TOKEN_TTL_MINUTES:-15}
+  REFRESH_TOKEN_TTL_DAYS: ${REFRESH_TOKEN_TTL_DAYS:-7}
+  REFRESH_TOKEN_TTL_DAYS_REMEMBER: ${REFRESH_TOKEN_TTL_DAYS_REMEMBER:-365}
+  INVITE_TTL_DAYS: ${INVITE_TTL_DAYS:-7}
+  EMAIL_CONFIRMATION_TTL_HOURS: ${EMAIL_CONFIRMATION_TTL_HOURS:-48}
+  OPENCODE_GO_BASE_URL: ${OPENCODE_GO_BASE_URL:-}
+  OPENCODE_GO_API_KEY: ${OPENCODE_GO_API_KEY:-}
+  LLM_CHAT_MODEL: ${LLM_CHAT_MODEL:-deepseek-v4.1-flash}
+  LLM_EMBEDDING_MODEL: ${LLM_EMBEDDING_MODEL:-text-embedding-3-small}
+  LLM_TAGGING_MODEL: ${LLM_TAGGING_MODEL:-deepseek-v4.1-flash}
+  EMBEDDING_DIM: ${EMBEDDING_DIM:-1536}
+  LLM_TIMEOUT_SECONDS: ${LLM_TIMEOUT_SECONDS:-60}
+  MEDIA_ROOT: /app/media
+  SCORE_THRESHOLD: ${SCORE_THRESHOLD:-0.55}
+  RAG_TOP_K: ${RAG_TOP_K:-6}
+  HISTORY_LIMIT: ${HISTORY_LIMIT:-10}
+  ESCALATION_COOLDOWN_SECONDS: ${ESCALATION_COOLDOWN_SECONDS:-600}
+  RATE_LIMIT_ENABLED: ${RATE_LIMIT_ENABLED:-true}
+  RATE_LIMIT_REQUESTS: ${RATE_LIMIT_REQUESTS:-10}
+  RATE_LIMIT_WINDOW_SECONDS: ${RATE_LIMIT_WINDOW_SECONDS:-60}
+  TAGGING_EVERY_MESSAGES: ${TAGGING_EVERY_MESSAGES:-5}
+  TAGGING_COOLDOWN_SECONDS: ${TAGGING_COOLDOWN_SECONDS:-3600}
+  BROADCAST_MAX_PER_HOUR: ${BROADCAST_MAX_PER_HOUR:-1}
+  BROADCAST_MESSAGES_PER_SECOND: ${BROADCAST_MESSAGES_PER_SECOND:-25}
+  REACTIVATION_DEFAULT_TEXT: ${REACTIVATION_DEFAULT_TEXT:-Мы скучаем! Если у вас остались вопросы — напишите, и я помогу.}
+  PROCESSED_UPDATE_RETENTION_DAYS: ${PROCESSED_UPDATE_RETENTION_DAYS:-7}
+  SMTP_HOST: ${SMTP_HOST:-}
+  SMTP_PORT: ${SMTP_PORT:-587}
+  SMTP_USERNAME: ${SMTP_USERNAME:-}
+  SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+  SMTP_FROM_EMAIL: ${SMTP_FROM_EMAIL:-no-reply@example.com}
+  SMTP_USE_TLS: ${SMTP_USE_TLS:-true}
+  SUPERADMIN_EMAIL: ${SUPERADMIN_EMAIL:-}
+  SUPERADMIN_PASSWORD: ${SUPERADMIN_PASSWORD:-}
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-assistent}
+      POSTGRES_USER: ${POSTGRES_USER:-assistent}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD обязателен}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "pg_isready -U ${POSTGRES_USER:-assistent} -d ${POSTGRES_DB:-assistent}",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks:
+      - internal
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks:
+      - internal
+
+  qdrant:
+    image: qdrant/qdrant:v1.19.2
+    restart: unless-stopped
+    environment:
+      QDRANT__SERVICE__API_KEY: ${QDRANT_API_KEY:?QDRANT_API_KEY обязателен}
+    volumes:
+      - qdrant_data:/qdrant/storage
+    healthcheck:
+      # В образе qdrant нет curl/wget — проверяем TCP-порт через bash.
+      test: ["CMD-SHELL", "bash -c 'exec 3<>/dev/tcp/127.0.0.1/6333'"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+    networks:
+      - internal
+
+  migrate:
+    build:
+      context: ./backend
+    restart: "no"
+    command: ["alembic", "upgrade", "head"]
+    environment: *backend-env
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "alembic", "current"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+    networks:
+      - internal
+
+  backend:
+    build:
+      context: ./backend
+    restart: unless-stopped
+    command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --proxy-headers
+    environment: *backend-env
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      qdrant:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    volumes:
+      - media_data:/app/media
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health', timeout=3)",
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 40s
+    networks:
+      - internal
+      - dokploy-network
+    labels:
+      - "traefik.docker.network=dokploy-network"
+
+  worker:
+    build:
+      context: ./backend
+    restart: unless-stopped
+    command: arq app.workers.main.WorkerSettings
+    environment: *backend-env
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      qdrant:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    volumes:
+      - media_data:/app/media
+    healthcheck:
+      # arq --check проверяет, что воркер жив и отвечает через Redis.
+      test: ["CMD", "arq", "--check", "app.workers.main.WorkerSettings"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+    networks:
+      - internal
+
+  frontend:
+    build:
+      context: ./frontend
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q --spider http://127.0.0.1/ || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    networks:
+      - internal
+      - dokploy-network
+    labels:
+      - "traefik.enable=true"
+      - "traefik.docker.network=dokploy-network"
+      # Правила роутера и TLS-сертификат добавляет Dokploy при настройке домена.
+
+networks:
+  internal:
+    driver: bridge
+  dokploy-network:
+    external: true
+
+volumes:
+  postgres_data:
+  redis_data:
+  qdrant_data:
+  media_data:

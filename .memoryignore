@@ -1,0 +1,38 @@
+# Секреты и окружение
+.env
+.env.*
+!.env.example
+
+# Зависимости и артефакты сборки
+node_modules/
+.venv/
+dist/
+build/
+coverage/
+htmlcov/
+playwright-report/
+test-results/
+.cache/
+.vite/
+
+# Кеши инструментов
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# Медиа и локальные БД
+media/
+*.sqlite3
+*.db
+*.log
+
+# Временные файлы (в т.ч. из /tmp при копировании)
+tmp/
+*.tmp
+
+# VCS / IDE
+.git/
+.idea/
+.vscode/

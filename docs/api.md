@@ -1,0 +1,295 @@
+# REST API
+
+Справочник по HTTP API платформы. Все маршруты собраны из
+`backend/app/modules/*/router.py`; описание отражает текущее состояние кода.
+Смежные документы: [architecture.md](architecture.md), [security.md](security.md),
+[deployment.md](deployment.md), [user-guide.md](user-guide.md).
+
+## 1. Базовый адрес и версия
+
+- Префикс версии — `/api/v1` (`API_V1_PREFIX` в `backend/app/main.py` и `prefix` каждого
+  роутера). В dev-стеке API доступно на `http://localhost:8000/api/v1`, в продакшене —
+  на том же домене, что и панель (`https://<домен>/api/v1`), nginx фронтенда проксирует
+  `/api/` на `backend:8000`.
+- Формат данных — JSON (`application/json`), кроме загрузки файлов
+  (`multipart/form-data`).
+- Файлы и аватары раздаются статикой по `/media` (`StaticFiles` в `backend/app/main.py`).
+
+**Сколько маршрутов.** В модулях объявлено **46** маршрутов: **44** через декораторы
+`@router.*` и **2** через второй роутер `invites_router` в
+`backend/app/modules/workspaces/router.py` (приглашения по адресу `/api/v1/invites`).
+Проверка `grep -rhnE "@router\.(get|post|patch|put|delete)" backend/app/modules/*/router.py | wc -l`
+возвращает `44`. Дополнительно есть служебный `GET /api/v1/health`, объявленный в
+`backend/app/main.py` декоратором `@app.get`; он не входит ни в одно из этих чисел и
+описан отдельным разделом.
+
+## 2. Аутентификация
+
+Схема — access-JWT плюс refresh-сессия в httpOnly cookie.
+
+| Параметр | Значение | Где задано |
+|---|---|---|
+| Access-токен | JWT, `HS256`, живёт **15 минут** (`ACCESS_TOKEN_TTL_MINUTES`), передаётся заголовком `Authorization: Bearer <access_token>` | `backend/app/core/security.py`, `backend/app/core/config.py` |
+| Refresh-токен | httpOnly cookie `refresh_token`, путь **`/api/v1/auth`**, `SameSite=Lax`, `Secure` при `APP_ENV=production` | `backend/app/modules/auth/cookies.py` |
+| «Запомнить меня» включено | сессия **365** дней (`REFRESH_TOKEN_TTL_DAYS_REMEMBER`) | `backend/app/core/config.py` |
+| «Запомнить меня» выключено | сессия **7** дней (`REFRESH_TOKEN_TTL_DAYS`) | `backend/app/core/config.py` |
+| Ротация | при `POST /refresh` старый refresh-токен отзывается и выдаётся новый | `backend/app/modules/auth/actions/refresh_session_action.py` |
+
+Практические следствия:
+
+- Access-токен живёт недолго: клиент обновляет его через `POST /api/v1/auth/refresh`,
+  браузер сам прикладывает cookie, потому что она выдана с путём `/api/v1/auth`.
+- Refresh-токен в теле ответа не возвращается — только cookie. В базе хранится его
+  sha256-хеш (`refresh_tokens.token_hash`).
+- Выход (`POST /logout`) отзывает текущую сессию и удаляет cookie; ответ `204`.
+- Недействительная или истёкшая сессия при обновлении — `401` с кодом
+  `invalid_refresh_token`.
+
+### Заголовки
+
+| Заголовок | Когда нужен |
+|---|---|
+| `Authorization: Bearer <access_token>` | все маршруты, кроме публичных |
+| `Cookie: refresh_token=…` | `/auth/refresh`, `/auth/logout` |
+| `X-Telegram-Bot-Api-Secret-Token` | `POST /api/v1/telegram/webhook/{assistant_id}` |
+
+## 3. Роли
+
+| Обозначение в таблицах | Кто проходит |
+|---|---|
+| **без токена** | запрос не требует аутентификации |
+| **вход** | любой аутентифицированный пользователь (`CurrentUser`) |
+| **участник** | член Workspace с любой ролью: owner, admin, editor (`WorkspaceMember`) |
+| **админ** | owner или admin (`WorkspaceAdmin`) |
+| **владелец** | только owner (`WorkspaceOwner`) |
+
+Super-admin платформы получает эффективную роль `owner` в любом Workspace
+(`resolve_workspace_access` в `backend/app/core/rbac.py`). Проверки описаны в
+[security.md](security.md).
+
+Порядок проверок при обращении к чужому Workspace: без токена — `401`, Workspace не
+найден — `404`, нет членства — `403`, роль ниже требуемой — `403`.
+
+## 4. Ошибки
+
+Тело любой ошибки — единый конверт:
+
+```json
+{
+  "error": {
+    "code": "forbidden",
+    "message": "Недостаточно прав для этого действия",
+    "details": null
+  }
+}
+```
+
+`details` заполняется не всегда: у `429` это `{"retry_after": 60, "limit": 10}`, у
+`validation_failed` — список полей с ошибками.
+
+| HTTP | `code` | Когда |
+|---|---|---|
+| 400 | `bad_request` | некорректный запрос, в том числе `405` от роутера |
+| 400 | `unsupported_file` | расширение файла не поддерживается |
+| 400 | `file_too_large` | файл больше 20 МБ (документ) или 2 МБ (аватар) |
+| 400 | `file_corrupted` | файл повреждён, защищён паролем или это не картинка |
+| 400 | `invalid_bot_token` | Telegram не принял токен бота |
+| 400 | `llm_not_configured` | не задан ключ Workspace и нет глобального ключа LLM |
+| 401 | `unauthenticated` | нет или истёк access-токен |
+| 401 | `invalid_refresh_token` | refresh-сессия недействительна, отозвана или истекла |
+| 403 | `forbidden` | нет членства или роль ниже требуемой; неверный секрет вебхука |
+| 404 | `not_found` | объект не найден (в том числе чужой Workspace) |
+| 409 | `conflict` | конфликт данных, например дубликат |
+| 409 | `documents_limit_reached` | больше 20 документов на ассистента |
+| 409 | `broadcast_rate_limited` | рассылка уже запускалась в этот час |
+| 422 | `validation_failed` | ошибка валидации тела или query; `details` — список полей |
+| 429 | `rate_limited` | превышен лимит запросов, `details.retry_after` — через сколько секунд повторить |
+| 500 | `internal_error` | необработанная ошибка сервера |
+| 502 | `telegram_error` | Telegram Bot API недоступен |
+| 502 | `llm_provider_error` | LLM-провайдер недоступен или вернул неверные данные |
+| 502 | `bad_gateway` | прочие ответы 502 от роутера |
+
+Источник соответствий — `backend/app/core/errors.py` (`STATUS_TO_CODE` и доменные
+исключения) и `backend/app/shared/responses.py` (`error_payload`).
+
+## 5. Пагинация
+
+Маршруты, которые отдают списки через `page_params`, принимают query-параметры `page`
+(от 1, по умолчанию 1) и `page_size` (от 1 до 200, по умолчанию 100) и возвращают
+массив элементов текущей страницы (`backend/app/shared/pagination.py`). Общее
+количество в этих ответах не передаётся, кроме списка пользователей бота: он отдаёт
+`{items, total}`.
+
+## 6. Аутентификация — маршруты
+
+Префикс: `/api/v1/auth`.
+
+| Метод | Путь | Назначение | Роль | Тело запроса | Ответ |
+|---|---|---|---|---|---|
+| POST | `/register` | Регистрация по email и паролю | без токена, rate limit | `email`, `password` (8–128), `full_name` | 201, пользователь: `id`, `email`, `full_name`, `is_superadmin`, `is_email_confirmed` |
+| POST | `/confirm-email` | Подтвердить email по токену из письма | без токена, rate limit | `token` | `email`, `is_email_confirmed` |
+| POST | `/resend-confirmation` | Повторно отправить письмо подтверждения | вход, rate limit | — | `status` («sent»), `email` |
+| POST | `/login` | Вход: access-токен в теле, refresh-токен в cookie | без токена, rate limit | `email`, `password`, `remember_me` | `access_token`, `token_type`, `expires_in`, `user`; `Set-Cookie: refresh_token` |
+| POST | `/refresh` | Ротация сессии по cookie | без токена, нужна cookie | — | как у `/login`, плюс новая cookie |
+| POST | `/logout` | Отозвать сессию и удалить cookie | без токена, нужна cookie | — | 204 |
+| GET | `/me` | Текущий пользователь и его роли по Workspace | вход | — | `id`, `email`, `full_name`, `is_superadmin`, `is_email_confirmed`, `memberships[]` (`workspace_id`, `workspace_name`, `role`) |
+
+## 7. Workspace и приглашения
+
+Префикс: `/api/v1/workspaces`.
+
+| Метод | Путь | Назначение | Роль | Тело запроса | Ответ |
+|---|---|---|---|---|---|
+| GET | `` | Список доступных Workspace | вход | — (пагинация) | массив `id`, `name`, `slug`, `role`, `created_at` |
+| POST | `` | Создать Workspace; автор становится owner | вход | `name` | 201, карточка Workspace с `role` |
+| GET | `/{workspace_id}` | Карточка Workspace | участник | — | `id`, `name`, `slug`, `role`, `llm_api_key_masked`, `created_at`, `updated_at` |
+| PATCH | `/{workspace_id}` | Переименовать Workspace, задать или сбросить ключ LLM | админ | `name`, `llm_api_key` (пустая строка сбрасывает ключ) | карточка Workspace |
+| DELETE | `/{workspace_id}` | Удалить Workspace со всеми ассистентами, документами и коллекцией Qdrant | владелец | query `confirm=true` | 204 |
+| GET | `/{workspace_id}/members` | Участники Workspace | участник | — (пагинация) | массив `user_id`, `email`, `full_name`, `role`, `created_at` |
+| POST | `/{workspace_id}/invites` | Пригласить по email | админ | `email`, `role` (`admin` или `editor`) | 201, `id`, `email`, `role`, `expires_at`, `token` |
+| GET | `/{workspace_id}/invites` | Ожидающие приглашения | админ | — (пагинация) | массив `id`, `email`, `role`, `expires_at` |
+| DELETE | `/{workspace_id}/invites/{invite_id}` | Отозвать приглашение | админ | — | 204 |
+
+Токен приглашения возвращается в ответе на создание, поэтому приглашение работает и без
+настроенного SMTP. Срок жизни — 7 дней (`INVITE_TTL_DAYS`).
+
+**Приглашения.** Отдельный роутер `invites_router`, префикс `/api/v1/invites`
+(два маршрута, объявлены не через `@router.*`).
+
+| Метод | Путь | Назначение | Роль | Тело запроса | Ответ |
+|---|---|---|---|---|---|
+| GET | `/api/v1/invites/{token}` | Публичная карточка приглашения для экрана принятия | без токена, rate limit | — | `workspace_name`, `email`, `role`, `expires_at`, `status` (`pending`, `accepted`, `expired`) |
+| POST | `/api/v1/invites/{token}/accept` | Принять приглашение и стать участником | вход | — | `workspace_id`, `role` |
+
+## 8. Ассистенты
+
+Префикс: `/api/v1/workspaces`.
+
+| Метод | Путь | Назначение | Роль | Тело запроса | Ответ |
+|---|---|---|---|---|---|
+| GET | `/{workspace_id}/assistants` | Список ассистентов Workspace | участник | — (пагинация) | массив карточек ассистента |
+| POST | `/{workspace_id}/assistants/validate-token` | Проверить новый токен до создания ассистента | админ, rate limit | `bot_token` | `ok`, `bot_username`, `bot_id`, `error` |
+| POST | `/{workspace_id}/assistants` | Создать ассистента | админ | `name`, `system_prompt`, `tone`, `language`, `admin_ids`, `bot_token`, `reactivation_enabled`, `reactivation_days`, `reactivation_text` | 201, карточка ассистента |
+| GET | `/{workspace_id}/assistants/{assistant_id}` | Карточка ассистента | участник | — | карточка ассистента |
+| PATCH | `/{workspace_id}/assistants/{assistant_id}` | Частично обновить; непереданные поля не меняются | админ | те же поля, все необязательные | карточка ассистента |
+| DELETE | `/{workspace_id}/assistants/{assistant_id}` | Удалить ассистента, снять webhook и удалить векторы | админ | query `confirm=true` | 204 |
+| POST | `/{workspace_id}/assistants/{assistant_id}/duplicate` | Дублировать ассистента без токена бота | админ | — | 201, карточка копии |
+| POST | `/{workspace_id}/assistants/{assistant_id}/activate` | Включить ассистента и зарегистрировать webhook | админ | — | карточка ассистента |
+| POST | `/{workspace_id}/assistants/{assistant_id}/deactivate` | Выключить ассистента и снять webhook | админ | — | карточка ассистента |
+| POST | `/{workspace_id}/assistants/{assistant_id}/validate-token` | Проверить токен существующего ассистента | админ | `bot_token` | `ok`, `bot_username`, `bot_id`, `error` |
+| POST | `/{workspace_id}/assistants/{assistant_id}/avatar` | Загрузить аватар | админ | multipart `file`: PNG, JPEG или WebP до 2 МБ | карточка ассистента |
+
+Карточка ассистента (`AssistantRead`): `id`, `workspace_id`, `name`, `avatar_url`,
+`bot_username`, `telegram_bot_id`, `bot_token_masked` (не сам токен), `admin_ids`,
+`system_prompt`, `tone`, `language`, `is_active`, `webhook_status`, `webhook_error`,
+`reactivation_enabled`, `reactivation_days`, `reactivation_text`, `documents_count`,
+`created_at`, `updated_at`.
+
+## 9. Тест-чат и проверка доставки
+
+Префикс: `/api/v1/workspaces`.
+
+| Метод | Путь | Назначение | Роль | Тело запроса | Ответ |
+|---|---|---|---|---|---|
+| POST | `/{workspace_id}/assistants/{assistant_id}/test-chat` | Ответ ассистента по базе знаний без Telegram | участник | `message` (до 8000), `history[]` (`role`, `content`) | `answer`, `sources[]` (`filename`, `page`, `score`), `fallback`, `escalated` |
+| POST | `/{workspace_id}/assistants/{assistant_id}/test-telegram` | Отправить тестовое сообщение администраторам бота | админ | — | `ok`, `delivered_to[]`, `failed[]` (`chat_id`, `error`) |
+
+Тест-чат идёт тем же пайплайном, что и Telegram: если ключ LLM не задан или пайплайн
+упал, ответ приходит нейтральным текстом с `escalated=true`, а код ответа остаётся `200`.
+`test-telegram` требует сохранённого токена бота, иначе `400` с кодом `bad_request`.
+
+## 10. База знаний
+
+Префикс: `/api/v1/workspaces`.
+
+| Метод | Путь | Назначение | Роль | Тело запроса | Ответ |
+|---|---|---|---|---|---|
+| GET | `/{workspace_id}/assistants/{assistant_id}/documents` | Список документов ассистента | участник | — (пагинация) | массив документов |
+| POST | `/{workspace_id}/assistants/{assistant_id}/documents` | Загрузить документы | участник | multipart `files`: pdf, docx, txt, md, csv, html до 20 МБ | 201, массив документов |
+| GET | `/{workspace_id}/assistants/{assistant_id}/documents/{document_id}` | Один документ | участник | — | документ |
+| DELETE | `/{workspace_id}/assistants/{assistant_id}/documents/{document_id}` | Удалить документ, файл и векторы | участник | — | 204 |
+| POST | `/{workspace_id}/assistants/{assistant_id}/documents/{document_id}/reindex` | Переиндексировать документ | участник | — | 202, документ |
+
+Документ (`DocumentRead`): `id`, `assistant_id`, `workspace_id`, `filename`,
+`content_type`, `ext`, `size_bytes`, `status` (`uploaded`, `processing`, `ready`,
+`error`), `error_message`, `chunks_count`, `progress` (0–100), `created_at`.
+
+При загрузке проверяются расширение, сигнатура файла (для pdf и docx) и читаемость
+парсером; лимит — 20 документов на ассистента и 20 МБ на файл. Индексация выполняется
+фоновой задачей, поэтому сразу после загрузки статус `uploaded` или `processing`.
+
+## 11. Telegram
+
+Префикс: `/api/v1/telegram`.
+
+| Метод | Путь | Назначение | Роль | Тело запроса | Ответ |
+|---|---|---|---|---|---|
+| POST | `/webhook/{assistant_id}` | Приём обновлений Telegram | заголовок `X-Telegram-Bot-Api-Secret-Token` | объект Update из Bot API | `{"ok": true}` |
+
+Ответы вебхука:
+
+- `404` — ассистента с таким `assistant_id` нет;
+- `403` — секрет не совпал с `assistant.webhook_secret`;
+- `400` — тело не JSON-объект или в нём нет `update_id`;
+- `{"ok": true}` — обновление принято, уже обработано ранее (идемпотентность по
+  `update_id`) или ассистент выключен.
+
+Обработка выполняется в воркере: маршрут только проверяет секрет и ставит задачу
+`handle_update` в очередь. Подробный маршрут сообщения — в [architecture.md](architecture.md).
+
+## 12. Вовлечение пользователей
+
+Префикс: `/api/v1/workspaces`.
+
+| Метод | Путь | Назначение | Роль | Тело запроса | Ответ |
+|---|---|---|---|---|---|
+| GET | `/{workspace_id}/assistants/{assistant_id}/users` | Пользователи бота, фильтры `tag` и `search` | админ | — | `{items[], total}` |
+| GET | `/{workspace_id}/assistants/{assistant_id}/users/tags` | Теги и количество пользователей | админ | — | массив `tag`, `count` |
+| GET | `/{workspace_id}/assistants/{assistant_id}/users/{bot_user_id}` | Карточка пользователя бота | админ | — | пользователь бота |
+| GET | `/{workspace_id}/assistants/{assistant_id}/users/{bot_user_id}/messages` | История сообщений, `limit` 1–200 (по умолчанию 50) | админ | — | массив `id`, `role`, `content`, `sources`, `is_fallback`, `is_escalation`, `created_at` |
+| PATCH | `/{workspace_id}/assistants/{assistant_id}/users/{bot_user_id}` | Заменить ручные теги | админ | `tags_manual` (до 20 тегов по 32 символа) | пользователь бота |
+| POST | `/{workspace_id}/assistants/{assistant_id}/broadcasts` | Создать рассылку | админ | `tag` (пусто — все пользователи), `text` до 4096 | 201, рассылка |
+| GET | `/{workspace_id}/assistants/{assistant_id}/broadcasts` | История рассылок ассистента | админ | — | массив рассылок |
+| GET | `/{workspace_id}/assistants/{assistant_id}/broadcasts/{broadcast_id}` | Одна рассылка | админ | — | рассылка |
+| POST | `/{workspace_id}/assistants/{assistant_id}/broadcasts/{broadcast_id}/cancel` | Отменить незавершённую рассылку | админ | — | рассылка |
+
+Пользователь бота (`BotUserRead`): `id`, `telegram_user_id`, `username`, `first_name`,
+`last_name`, `language_code`, `tags`, `tags_manual`, `is_blocked`, `messages_count`,
+`first_seen_at`, `last_message_at`, `last_reactivation_at`.
+
+Рассылка (`BroadcastRead`): `id`, `assistant_id`, `tag`, `text`, `status` (`draft`,
+`queued`, `sending`, `done`, `failed`, `cancelled`), `total`, `sent`, `failed`, `blocked`,
+`created_by_id`, `started_at`, `finished_at`, `created_at`.
+
+Ограничения: не более одной рассылки в час на ассистента (`broadcast_rate_limited`,
+`409`), скорость отправки — `BROADCAST_MESSAGES_PER_SECOND` (25 сообщений в секунду).
+Если под выбранный тег не подходит ни один пользователь, рассылка не создаётся — `400`
+с кодом `bad_request`.
+
+## 13. Служебный маршрут
+
+| Метод | Путь | Назначение | Роль | Ответ |
+|---|---|---|---|---|
+| GET | `/api/v1/health` | Проверка живости и доступности базы | без токена | `{"status": "ok", "db": "ok"}` или `503` `{"status": "degraded", "db": "error"}` |
+
+Маршрут объявлен в `backend/app/main.py`, а не в модуле, поэтому в счёт 44
+маршрутов `@router.*` не входит. Его используют healthcheck'и backend, а подробности
+диагностики — в [operations.md](operations.md).
+
+## 14. Сводка
+
+| Модуль | Файл | Маршрутов |
+|---|---|---|
+| Аутентификация | `backend/app/modules/auth/router.py` | 7 |
+| Workspace | `backend/app/modules/workspaces/router.py` (`router`) | 9 |
+| Приглашения | `backend/app/modules/workspaces/router.py` (`invites_router`) | 2 |
+| Ассистенты | `backend/app/modules/assistants/router.py` | 11 |
+| Чат и проверка доставки | `backend/app/modules/chat/router.py` | 2 |
+| База знаний | `backend/app/modules/knowledge/router.py` | 5 |
+| Telegram | `backend/app/modules/telegram/router.py` | 1 |
+| Вовлечение | `backend/app/modules/engagement/router.py` | 9 |
+| **Итого** | | **46** |
+
+Из 46 маршрутов 44 объявлены декоратором `@router.*` (это число и возвращает
+`grep`-проверка), 2 — через `invites_router`. Плюс служебный `GET /api/v1/health` в
+`backend/app/main.py`.

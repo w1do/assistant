@@ -1,0 +1,72 @@
+import type { ApiErrorBody } from './types'
+
+const CODE_MESSAGES: Record<string, string> = {
+  invalid_credentials: 'Неверный email или пароль',
+  email_already_registered: 'Пользователь с таким email уже зарегистрирован',
+  email_taken: 'Пользователь с таким email уже зарегистрирован',
+  forbidden: 'Недостаточно прав для этого действия',
+  not_found: 'Запись не найдена',
+  unauthorized: 'Сессия истекла. Войдите снова',
+  validation_error: 'Проверьте заполнение полей',
+  invite_not_found: 'Приглашение не найдено или уже недействительно',
+  invite_expired: 'Срок действия приглашения истёк',
+  invite_already_accepted: 'Приглашение уже принято',
+  invite_revoked: 'Приглашение отозвано',
+  invalid_confirmation_token: 'Ссылка подтверждения недействительна или устарела',
+  email_already_confirmed: 'Email уже подтверждён',
+  invalid_bot_token: 'Telegram не принял токен. Проверьте токен у @BotFather',
+  unsupported_file: 'Формат файла не поддерживается: нужны PDF, DOCX, TXT, MD, CSV или HTML',
+  file_too_large: 'Файл больше 20 МБ',
+  documents_limit_reached: 'Достигнут лимит 20 документов на ассистента',
+  file_corrupted: 'Не удалось прочитать файл — он повреждён',
+  broadcast_rate_limited: 'Рассылка уже запускалась меньше часа назад. Попробуйте позже',
+  rate_limited: 'Слишком много запросов. Подождите немного и попробуйте снова',
+}
+
+export class ApiError extends Error {
+  readonly status: number
+  readonly code: string
+  readonly details: unknown | null
+
+  constructor(status: number, code: string, message: string, details: unknown | null = null) {
+    super(message)
+    this.name = 'ApiError'
+    this.status = status
+    this.code = code
+    this.details = details
+  }
+}
+
+export function isApiError(error: unknown): error is ApiError {
+  return error instanceof ApiError
+}
+
+export function getErrorMessage(
+  error: unknown,
+  fallback = 'Не удалось выполнить действие. Попробуйте ещё раз',
+): string {
+  if (isApiError(error)) {
+    return CODE_MESSAGES[error.code] ?? error.message ?? fallback
+  }
+
+  if (error instanceof TypeError) {
+    return 'Сервер не отвечает. Проверьте подключение и попробуйте ещё раз'
+  }
+
+  return fallback
+}
+
+export function isUnauthorizedError(error: unknown): boolean {
+  return isApiError(error) && (error.status === 401 || error.code === 'unauthorized')
+}
+
+export function createApiError(status: number, payload: unknown): ApiError {
+  const body = payload as Partial<ApiErrorBody> | null
+  const error = body?.error
+
+  if (error && typeof error.code === 'string' && typeof error.message === 'string') {
+    return new ApiError(status, error.code, error.message, error.details ?? null)
+  }
+
+  return new ApiError(status, 'internal', 'Сервер вернул неожиданный ответ')
+}

@@ -1,0 +1,140 @@
+"""HTTP-клиент Telegram Bot API без утечки токена в логи и исключения."""
+
+import asyncio
+import logging
+from dataclasses import dataclass
+from typing import Any
+
+import httpx
+
+from app.core.config import get_settings
+from app.core.errors import InvalidBotTokenError, TelegramError
+
+logger = logging.getLogger(__name__)
+
+RETRYABLE_STATUSES = {429, 500, 502, 503, 504}
+MAX_ATTEMPTS = 3
+DEFAULT_RETRY_SECONDS = 1.0
+MAX_RETRY_SECONDS = 5.0
+
+
+@dataclass(frozen=True)
+class BotInfo:
+    bot_id: int
+    username: str
+
+
+class TelegramClient:
+    """Минимальный набор методов Bot API с ретраями на 429/5xx."""
+
+    def __init__(
+        self,
+        token: str,
+        *,
+        base_url: str | None = None,
+        timeout: float = 15.0,
+        http_client: httpx.AsyncClient | None = None,
+    ) -> None:
+        self._token = token
+        self._base_url = (base_url or get_settings().telegram_api_base_url).rstrip("/")
+        self._timeout = timeout
+        self._http_client = http_client
+
+    def _url(self, method: str) -> str:
+        return f"{self._base_url}/bot{self._token}/{method}"
+
+    async def _send(self, method: str, payload: dict[str, Any]) -> httpx.Response:
+        if self._http_client is not None:
+            return await self._http_client.post(
+                self._url(method), json=payload, timeout=self._timeout
+            )
+        async with httpx.AsyncClient(timeout=self._timeout) as client:
+            return await client.post(self._url(method), json=payload)
+
+    async def _call(self, method: str, payload: dict[str, Any] | None = None) -> Any:
+        body = payload or {}
+        for attempt in range(1, MAX_ATTEMPTS + 1):
+            try:
+                response = await self._send(method, body)
+            except httpx.HTTPError:
+                logger.warning("Telegram API: сетевая ошибка в методе %s", method)
+                if attempt == MAX_ATTEMPTS:
+                    raise TelegramError() from None
+                await asyncio.sleep(DEFAULT_RETRY_SECONDS)
+                continue
+
+            data = self._parse(response)
+            if response.status_code == 200 and data.get("ok", False):
+                return data.get("result")
+
+            description = str(data.get("description", ""))
+            if "unauthorized" in description.lower():
+                raise InvalidBotTokenError() from None
+            if response.status_code in RETRYABLE_STATUSES and attempt < MAX_ATTEMPTS:
+                delay = self._retry_delay(response, data)
+                logger.warning(
+                    "Telegram API: %s, повтор метода %s через %.1f с",
+                    response.status_code,
+                    method,
+                    delay,
+                )
+                await asyncio.sleep(delay)
+                continue
+            logger.warning(
+                "Telegram API: метод %s завершился статусом %s", method, response.status_code
+            )
+            raise TelegramError(description[:300] or None) from None
+        raise TelegramError()
+
+    @staticmethod
+    def _parse(response: httpx.Response) -> dict[str, Any]:
+        try:
+            data = response.json()
+        except ValueError:
+            return {}
+        return data if isinstance(data, dict) else {}
+
+    @staticmethod
+    def _retry_delay(response: httpx.Response, data: dict[str, Any]) -> float:
+        raw: Any = None
+        parameters = data.get("parameters")
+        if isinstance(parameters, dict):
+            raw = parameters.get("retry_after")
+        if raw is None:
+            raw = response.headers.get("Retry-After")
+        try:
+            delay = float(raw)
+        except (TypeError, ValueError):
+            delay = DEFAULT_RETRY_SECONDS
+        return max(0.0, min(delay, MAX_RETRY_SECONDS))
+
+    async def get_me(self) -> BotInfo:
+        result = await self._call("getMe")
+        return BotInfo(bot_id=int(result["id"]), username=str(result.get("username", "")))
+
+    async def set_webhook(
+        self,
+        url: str,
+        *,
+        secret_token: str,
+        allowed_updates: list[str] | None = None,
+    ) -> bool:
+        payload: dict[str, Any] = {
+            "url": url,
+            "secret_token": secret_token,
+            "drop_pending_updates": False,
+        }
+        if allowed_updates:
+            payload["allowed_updates"] = allowed_updates
+        await self._call("setWebhook", payload)
+        return True
+
+    async def delete_webhook(self) -> bool:
+        await self._call("deleteWebhook", {"drop_pending_updates": False})
+        return True
+
+    async def send_message(self, chat_id: int, text: str) -> dict[str, Any]:
+        return await self._call("sendMessage", {"chat_id": chat_id, "text": text})
+
+    async def send_chat_action(self, chat_id: int, action: str = "typing") -> dict[str, Any]:
+        return await self._call("sendChatAction", {"chat_id": chat_id, "action": action})

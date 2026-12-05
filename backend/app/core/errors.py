@@ -1,0 +1,191 @@
+"""Доменные исключения и единый обработчик ошибок."""
+
+import logging
+from typing import Any
+
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from starlette.exceptions import HTTPException as StarletteHTTPException
+
+from app.shared.responses import error_payload
+
+logger = logging.getLogger(__name__)
+
+
+class AppError(Exception):
+    """Базовая доменная ошибка с кодом и HTTP-статусом."""
+
+    code = "internal_error"
+    status_code = 500
+    default_message = "Внутренняя ошибка сервера"
+
+    def __init__(
+        self,
+        message: str | None = None,
+        *,
+        code: str | None = None,
+        status_code: int | None = None,
+        details: Any | None = None,
+    ) -> None:
+        self.message = message or self.default_message
+        if code is not None:
+            self.code = code
+        if status_code is not None:
+            self.status_code = status_code
+        self.details = details
+        super().__init__(self.message)
+
+
+class BadRequestError(AppError):
+    code = "bad_request"
+    status_code = 400
+    default_message = "Некорректный запрос"
+
+
+class UnauthenticatedError(AppError):
+    code = "unauthenticated"
+    status_code = 401
+    default_message = "Требуется авторизация"
+
+
+class ForbiddenError(AppError):
+    code = "forbidden"
+    status_code = 403
+    default_message = "Недостаточно прав"
+
+
+class NotFoundError(AppError):
+    code = "not_found"
+    status_code = 404
+    default_message = "Не найдено"
+
+
+class ConflictError(AppError):
+    code = "conflict"
+    status_code = 409
+    default_message = "Конфликт данных"
+
+
+class ValidationFailedError(AppError):
+    code = "validation_failed"
+    status_code = 422
+    default_message = "Ошибка валидации"
+
+
+class UnsupportedFileError(BadRequestError):
+    code = "unsupported_file"
+    default_message = "Формат файла не поддерживается"
+
+
+class FileTooLargeError(BadRequestError):
+    code = "file_too_large"
+    default_message = "Файл слишком большой"
+
+
+class FileCorruptedError(BadRequestError):
+    code = "file_corrupted"
+    default_message = "Файл повреждён или защищён паролем"
+
+
+class DocumentsLimitReachedError(ConflictError):
+    code = "documents_limit_reached"
+    default_message = "Достигнут лимит документов ассистента"
+
+
+class InvalidBotTokenError(BadRequestError):
+    code = "invalid_bot_token"
+    default_message = "Telegram не принял токен бота"
+
+
+class TelegramError(AppError):
+    code = "telegram_error"
+    status_code = 502
+    default_message = "Telegram API недоступен, попробуйте позже"
+
+
+class LLMNotConfiguredError(AppError):
+    code = "llm_not_configured"
+    status_code = 400
+    default_message = "LLM не настроен: задайте ключ Workspace или OPENCODE_GO_API_KEY"
+
+
+class LLMProviderError(AppError):
+    code = "llm_provider_error"
+    status_code = 502
+    default_message = "LLM-провайдер недоступен, попробуйте позже"
+
+
+class RateLimitedError(AppError):
+    code = "rate_limited"
+    status_code = 429
+    default_message = "Слишком много запросов, попробуйте позже"
+
+
+class BroadcastRateLimitedError(ConflictError):
+    code = "broadcast_rate_limited"
+    default_message = "Рассылка уже запускалась недавно"
+
+
+STATUS_TO_CODE = {
+    400: "bad_request",
+    401: "unauthenticated",
+    403: "forbidden",
+    404: "not_found",
+    405: "bad_request",
+    409: "conflict",
+    429: "rate_limited",
+    502: "bad_gateway",
+    422: "validation_failed",
+}
+
+
+async def app_error_handler(request: Request, exc: AppError) -> JSONResponse:
+    return JSONResponse(
+        status_code=exc.status_code,
+        content=error_payload(exc.code, exc.message, exc.details),
+    )
+
+
+async def http_exception_handler(request: Request, exc: StarletteHTTPException) -> JSONResponse:
+    code = STATUS_TO_CODE.get(exc.status_code, "internal_error")
+    message = exc.detail if isinstance(exc.detail, str) else ""
+    if not message:
+        message = {
+            "not_found": "Не найдено",
+            "unauthenticated": "Требуется авторизация",
+            "forbidden": "Недостаточно прав",
+        }.get(code, "Ошибка запроса")
+    return JSONResponse(status_code=exc.status_code, content=error_payload(code, message))
+
+
+async def validation_exception_handler(
+    request: Request, exc: RequestValidationError
+) -> JSONResponse:
+    details = [
+        {
+            "loc": [str(part) for part in error.get("loc", ())],
+            "msg": str(error.get("msg", "")),
+            "type": str(error.get("type", "")),
+        }
+        for error in exc.errors()
+    ]
+    return JSONResponse(
+        status_code=422,
+        content=error_payload("validation_failed", "Ошибка валидации", details),
+    )
+
+
+async def unhandled_exception_handler(request: Request, exc: Exception) -> JSONResponse:
+    logger.exception("Необработанная ошибка при обработке %s %s", request.method, request.url.path)
+    return JSONResponse(
+        status_code=500,
+        content=error_payload("internal_error", "Внутренняя ошибка сервера"),
+    )
+
+
+def register_exception_handlers(app: FastAPI) -> None:
+    app.add_exception_handler(AppError, app_error_handler)
+    app.add_exception_handler(StarletteHTTPException, http_exception_handler)
+    app.add_exception_handler(RequestValidationError, validation_exception_handler)
+    app.add_exception_handler(Exception, unhandled_exception_handler)

@@ -1,0 +1,200 @@
+# Развёртывание
+
+Как поднять платформу локально и в продакшене. Источники фактов: `docker-compose.yml`,
+`docker-compose.prod.yml`, `backend/Dockerfile`, `frontend/Dockerfile`, `frontend/nginx.conf`,
+`.env.example`, `Makefile`. Смежные документы: [operations.md](operations.md),
+[security.md](security.md), [architecture.md](architecture.md), [testing.md](testing.md).
+
+## 1. Требования
+
+- Docker с Compose (локально) и Dokploy с внешней сетью `dokploy-network` (продакшен).
+- Python 3.12 и [uv](https://docs.astral.sh/uv/) — если запускать backend без Docker.
+- Node.js и npm — если запускать frontend без Docker.
+
+## 2. Переменные окружения
+
+Полный список с комментариями — в `.env.example`. Файл `.env` создаётся копированием:
+
+```bash
+cp .env.example .env
+```
+
+`.env` не коммитится; в продакшене значения задаются в Environment сервиса Dokploy.
+
+### Обязательные в продакшене
+
+Эти переменные в `docker-compose.prod.yml` подставлены через `${VAR:?…}`: без них
+`docker compose` не соберёт конфигурацию и сервисы не стартуют.
+
+| Переменная | Зачем |
+|---|---|
+| `SECRET_KEY` | подпись JWT access-токенов |
+| `ENCRYPTION_KEY` | шифрование токенов ботов и ключей LLM Workspace |
+| `POSTGRES_PASSWORD` | пароль PostgreSQL |
+| `QDRANT_API_KEY` | ключ Qdrant (в prod обязателен) |
+| `FRONTEND_ORIGIN` | origin панели для CORS, обычно `https://<домен>` |
+| `TELEGRAM_WEBHOOK_BASE_URL` | публичный https-адрес API для регистрации webhook |
+
+`APP_ENV=production` в prod-compose задан жёстко. При этом значении приложение
+отказывается стартовать с dev-значениями `SECRET_KEY` и `ENCRYPTION_KEY`
+(`_check_production_secrets` в `backend/app/core/config.py`), а refresh-cookie получает
+флаг `Secure`.
+
+### Необязательные, но нужные для полной функциональности
+
+| Переменная | Что теряется без неё |
+|---|---|
+| `OPENCODE_GO_BASE_URL`, `OPENCODE_GO_API_KEY` | ответы ассистентов и индексация документов: без ключа Workspace и без глобального ключа пользователь получает нейтральный ответ, администраторы — эскалацию, а документы не индексируются (статус `error`) |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_FROM_EMAIL`, `SMTP_USE_TLS` | письма-приглашения и подтверждение email (токен приглашения всё равно возвращается в API) |
+| `SUPERADMIN_EMAIL`, `SUPERADMIN_PASSWORD` | ручной сид супер-администратора |
+| `RATE_LIMIT_ENABLED`, `RATE_LIMIT_REQUESTS`, `RATE_LIMIT_WINDOW_SECONDS` | ограничение частоты запросов (по умолчанию 10 запросов за 60 секунд) |
+
+Секреты генерируются так: `SECRET_KEY` — `openssl rand -hex 32`; `ENCRYPTION_KEY` —
+Fernet-ключ либо произвольная строка, из которой он выводится через sha256. Порядок
+безопасной смены ключей — в [operations.md](operations.md).
+
+## 3. Локальный запуск (dev)
+
+`docker-compose.yml` поднимает postgres, redis, qdrant, backend, worker и frontend.
+Порты публикуются на хост и переопределяются переменными `POSTGRES_PORT`, `REDIS_PORT`,
+`QDRANT_HTTP_PORT`, `BACKEND_PORT`, `FRONTEND_PORT` (по умолчанию 5432, 6379, 6333, 8000,
+5173).
+
+```bash
+make up      # docker compose up -d --build
+make logs    # docker compose logs -f
+make down    # docker compose down
+```
+
+Миграции в dev-стеке не применяются автоматически — отдельного сервиса `migrate` здесь
+нет:
+
+```bash
+make migrate   # cd backend && uv run alembic upgrade head
+make seed      # cd backend && uv run python -m app.cli seed-superadmin
+```
+
+Панель — `http://localhost:5173`, API — `http://localhost:8000/api/v1`. В dev-стеке
+frontend — это nginx из `frontend/Dockerfile`, который проксирует `/api/` и `/media/` на
+`backend:8000`.
+
+## 4. Продакшен (Dokploy)
+
+`docker-compose.prod.yml` рассчитан на деплой «Docker Compose» в Dokploy.
+
+### Сеть и трафик
+
+- Сервисы `backend` и `frontend` подключены к двум сетям: внутренней `internal` и
+  внешней `dokploy-network` (объявлена как `external: true`, её создаёт Dokploy).
+- У prod-сервисов **нет секции `ports`**: наружу ничего не публикуется, трафик приходит
+  только через Traefik Dokploy.
+- Домен и TLS настраиваются в Dokploy **на сервисе `frontend`**. Правила роутера
+  добавляет Dokploy; в compose остаются только базовые метки
+  `traefik.enable=true` и `traefik.docker.network=dokploy-network`.
+- nginx в образе frontend отдаёт SPA и проксирует `/api/` и `/media/` на
+  `backend:8000` (`frontend/nginx.conf`), поэтому вебхук Telegram приходит на тот же
+  домен: `TELEGRAM_WEBHOOK_BASE_URL` обычно равен `https://<домен>`.
+
+### Сервисы
+
+| Сервис | Роль | Особенности |
+|---|---|---|
+| `postgres` | PostgreSQL 16 | том `postgres_data`, healthcheck `pg_isready` |
+| `redis` | Redis 7 | `--appendonly yes`, том `redis_data`, healthcheck `redis-cli ping` |
+| `qdrant` | Qdrant `v1.19.2` | API-ключ обязателен, том `qdrant_data`, healthcheck — проверка TCP-порта (в образе нет curl) |
+| `migrate` | one-shot миграции | `alembic upgrade head`, `restart: "no"`, ждёт healthy postgres |
+| `backend` | FastAPI | `uvicorn app.main:app --host 0.0.0.0 --port 8000 --proxy-headers`, том `media_data` |
+| `worker` | arq | `arq app.workers.main.WorkerSettings`, том `media_data` |
+| `frontend` | nginx + SPA | healthcheck `wget --spider`, подключён к `dokploy-network` |
+
+Тома `media_data` монтируются и в `backend`, и в `worker`: аватары и файлы документов
+пишет backend при загрузке, читает worker при индексации.
+
+### Миграции
+
+`backend` и `worker` ждут завершения `migrate`
+(`depends_on: migrate: condition: service_completed_successfully`), поэтому порядок
+гарантирован: сначала схема, потом приложение. Healthcheck самого `migrate` —
+`alembic current`. Если миграция падает, backend и worker не стартуют: смотрите логи
+сервиса `migrate` в Dokploy.
+
+### Healthcheck'и
+
+| Сервис | Проверка |
+|---|---|
+| `postgres` | `pg_isready -U … -d …` |
+| `redis` | `redis-cli ping` |
+| `qdrant` | открытие TCP-порта 6333 |
+| `migrate` | `alembic current` |
+| `backend` | запрос `http://127.0.0.1:8000/api/v1/health` (40 секунд на старт) |
+| `worker` | `arq --check app.workers.main.WorkerSettings` — подтверждает, что воркер живой и отвечает через Redis |
+| `frontend` | `wget -q --spider http://127.0.0.1/` |
+
+Воркер не слушает HTTP, поэтому проверяется через `arq --check`: проверка требует живого
+Redis и зарегистрированного воркера.
+
+### Супер-администратор
+
+В продакшене супер-админ автоматически не создаётся. После первого деплоя выполните
+команду в контейнере `backend` при заданных `SUPERADMIN_EMAIL` и `SUPERADMIN_PASSWORD`:
+
+```bash
+python -m app.cli seed-superadmin
+```
+
+Команда идемпотентна: если пользователь существует, ему выставляются флаги
+`is_superadmin`, `is_email_confirmed` и `is_active`. Пароль короче 8 символов
+отклоняется. Строка подключения берётся из `DATABASE_URL` контейнера.
+
+## 5. Чек-лист первого деплоя
+
+1. Заполнить в Dokploy Environment все обязательные переменные из раздела 2;
+   `APP_ENV` уже задан в compose.
+2. Проверить конфигурацию до запуска:
+
+   ```bash
+   docker compose -f docker-compose.prod.yml --env-file .env config -q
+   ```
+
+   Команда не выводит ничего при успехе и падает, если какая-то `${VAR:?…}` не задана.
+3. Убедиться, что сеть `dokploy-network` существует (её создаёт Dokploy).
+4. Развернуть стек и дождаться успешного завершения сервиса `migrate`.
+5. Проверить `GET https://<домен>/api/v1/health` — ожидается `{"status": "ok", "db": "ok"}`.
+6. Настроить домен и TLS на сервисе `frontend`, открыть панель.
+7. Создать супер-администратора командой `python -m app.cli seed-superadmin`.
+8. Войти в панель, создать Workspace и ассистента, проверить токен бота.
+9. Проверить, что webhook зарегистрирован: в карточке ассистента `webhook_status = ok`.
+10. Загрузить документ в базу знаний и убедиться, что статус дошёл до `ready`.
+11. Написать боту в Telegram и получить ответ; проверить тест-чат в панели.
+12. Настроить резервное копирование томов `postgres_data`, `qdrant_data`, `media_data`
+    (см. [operations.md](operations.md)).
+
+## 6. Откат
+
+Порядок:
+
+1. **Копия данных.** Перед откатом сделать резервную копию `postgres_data`,
+   `qdrant_data` и `media_data` (см. [operations.md](operations.md)).
+2. **Версия кода.** В сервисе Docker Compose в Dokploy вернуть предыдущий коммит или
+   предыдущий успешный деплой и пересобрать стек. Тома при этом не трогаются:
+   `docker compose down -v` в продакшене не применять — в томах данные клиентов.
+3. **Схема базы.** Миграции сами назад не откатываются: сервис `migrate` выполняет
+   `alembic upgrade head` и только вперёд. Если предыдущая версия приложения несовместима
+   с новой схемой, откатите миграцию вручную, передав команду сервису `migrate` (compose
+   позволяет переопределить `command`):
+
+   ```bash
+   docker compose -f docker-compose.prod.yml run --rm migrate alembic downgrade -1
+   ```
+
+   Команда меняет схему: выполняйте её только после резервной копии и понимания, какие
+   данные затронуты.
+4. **Векторы.** Формат payload чанков зафиксирован в
+   `backend/app/modules/knowledge/indexing.py`; пока он не менялся, коллекции Qdrant
+   совместимы между версиями приложения. Если откат делается к версии с другим
+   `EMBEDDING_DIM`, размерность коллекций не совпадёт и документы придётся переиндексировать.
+5. **Простой.** Backend и worker перезапускаются вместе со стеком; вебхуки Telegram
+   остаются зарегистрированными и после простоя продолжают приходить, повторные доставки
+   отсекаются идемпотентностью по `update_id`.
+6. **Проверка.** Health-эндпоинт, вход в панель, ответ бота в Telegram, статус воркера в
+   логах (`arq worker запущен`).

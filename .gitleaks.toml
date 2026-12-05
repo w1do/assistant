@@ -1,0 +1,12 @@
+# Дополнение к дефолтным правилам gitleaks: тестовые фикстуры с очевидно
+# поддельными токенами не являются утечкой.
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Тестовые фикстуры и моки с ненастоящими токенами"
+paths = [
+  '''backend/tests/''',
+  '''frontend/e2e/''',
+  '''frontend/src/test/''',
+]

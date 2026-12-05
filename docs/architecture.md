@@ -1,0 +1,238 @@
+# Архитектура
+
+Документ описывает, из каких частей состоит платформа, как они связаны и по какому
+маршруту проходит сообщение пользователя от Telegram до ответа. Источник фактов — код
+репозитория и конфигурация; смежные документы: [api.md](api.md), [deployment.md](deployment.md),
+[operations.md](operations.md), [security.md](security.md), [testing.md](testing.md),
+[decisions.md](decisions.md).
+
+## 1. Компоненты
+
+Платформа — мультитенантный сервис: клиенты создают Workspace, внутри него ассистентов
+с собственной базой знаний, ассистенты общаются с людьми в Telegram.
+
+| Компонент | Что делает |
+|---|---|
+| `backend` | HTTP API на FastAPI (версия приложения `0.3.0`, `backend/app/main.py`): панель управления, вебхук Telegram, тест-чат, раздача `/media` |
+| `worker` | Воркер arq на Redis: письма, индексация документов, обработка обновлений Telegram, тегирование, рассылки, реактивация, очистка токенов |
+| `frontend` | SPA на React 19 + TypeScript + Vite; nginx в образе отдаёт статику и проксирует `/api` и `/media` на backend |
+| PostgreSQL 16 | Пользователи, Workspace, участники, приглашения, ассистенты, документы, диалоги, пользователи бота, рассылки, сессии |
+| Redis 7 | Очередь arq, кэш, счётчики rate limit |
+| Qdrant | Векторное хранилище фрагментов базы знаний |
+| `media_data` | Тома с аватарами ассистентов и файлами документов (`MEDIA_ROOT`, раздаётся по `/media`) |
+
+```
+        Telegram Bot API                 Браузер (панель)
+              │ webhook                        │ /api, /media
+              ▼                                ▼
+        ┌───────────────────────────────────────────┐
+        │  backend (FastAPI)  ── /api/v1, /media    │
+        └───┬───────────┬───────────────┬───────────┘
+            │ SQL       │ enqueue       │ SQL / Qdrant / Bot API
+            ▼           ▼               │
+     ┌────────────┐  ┌───────┐          │
+     │ PostgreSQL │  │ Redis │◀─────────┼── очередь, кэш, rate limit
+     └────────────┘  └───┬───┘          │
+                         │ pop          │
+                     ┌───▼──────────────▼───┐
+                     │  worker (arq)        │
+                     └───┬──────────┬───────┘
+                         ▼          ▼
+                    ┌────────┐  ┌────────────┐
+                    │ Qdrant │  │ media_data │
+                    └────────┘  └────────────┘
+```
+
+Локально все сервисы поднимает `docker-compose.yml`; в продакшене — `docker-compose.prod.yml`
+в Dokploy за Traefik. Подробности — в [deployment.md](deployment.md).
+
+## 2. Backend: слои и структура каталогов
+
+Каждый доменный модуль повторяет одну схему:
+
+- **`router.py`** — HTTP-слой: маршрут, схема запроса и ответа, зависимость доступа
+  (`WorkspaceMember` / `WorkspaceAdmin` / `WorkspaceOwner`, см. `backend/app/core/rbac.py`).
+  Бизнес-логики и запросов к базе здесь нет.
+- **`actions/`** — сценарии записи: одна операция — один класс с методом `handle`.
+  Здесь валидация доменных правил, работа с шифрованием, вызовы Telegram и постановка
+  фоновых задач.
+- **`service.py`** — сценарии чтения и сборка ответов (`assistant_payload`,
+  `workspace_detail`, `list_workspaces`, `get_memberships`).
+- **`repository.py`** — доступ к данным: SQLAlchemy-выражения и выборки, без правил.
+- **`models.py`**, **`schemas.py`** — таблицы SQLAlchemy и Pydantic-схемы API.
+
+```
+backend/
+  app/
+    main.py                  сборка FastAPI: роутеры, CORS, /media, /api/v1/health
+    cli.py                   команды: python -m app.cli seed-superadmin
+    core/                    config.py, db.py, security.py, crypto.py, errors.py,
+                             rbac.py, rate_limit.py, queue.py, logging.py
+    shared/                  responses.py, pagination.py, enums.py, models.py, time.py,
+                             unit_of_work.py, cache.py, email/, llm/, vector/
+    modules/
+      auth/                  регистрация, вход, refresh, выход, подтверждение email
+      users/                 пользователи платформы
+      workspaces/            Workspace, участники, приглашения
+      assistants/            ассистенты, токен бота, webhook, аватар
+      knowledge/             документы, парсеры, чанкинг, индексация
+      chat/                  RAG-пайплайн, история, эскалация, тест-чат
+      telegram/              вебхук, обработчик обновлений, клиент Bot API
+      engagement/            пользователи бота, теги, рассылки, реактивация
+    workers/                 WorkerSettings, задачи и имена задач arq
+  alembic/versions/          0001_initial, 0002_assistants_knowledge, 0003_dialogues_engagement
+  tests/                     pytest, SQLite в памяти, фейки внешних сервисов
+```
+
+Сквозные правила:
+
+- Транзакции — через `UnitOfWork` (`backend/app/shared/unit_of_work.py`): коммит на
+  выходе из контекста, откат при исключении.
+- Ошибки — доменные исключения из `backend/app/core/errors.py`; обработчики
+  регистрируются один раз в `register_exception_handlers`.
+- Списочные маршруты принимают `page` и `page_size` (`backend/app/shared/pagination.py`,
+  по умолчанию 100, максимум 200) и отдают список элементов страницы.
+- Внешние сервисы спрятаны за протоколами и фабриками-зависимостями
+  (`app/shared/vector/deps.py`, `app/shared/llm/deps.py`,
+  `app/modules/telegram/deps.py`) — в тестах они подменяются.
+
+## 3. Воркеры arq
+
+Точка входа — `WorkerSettings` (`backend/app/workers/main.py`): `job_timeout = 600`,
+`max_tries = 3`. Задачи — `backend/app/workers/tasks.py`, имена — `backend/app/workers/jobs.py`.
+
+| Задача | Назначение |
+|---|---|
+| `send_invite_email` | письмо-приглашение в Workspace |
+| `send_confirmation_email` | письмо подтверждения email |
+| `index_document` | парсинг, чанкинг, эмбеддинги и запись в Qdrant |
+| `handle_update` | обработка обновления Telegram |
+| `tag_bot_user` | автотеги пользователя бота |
+| `send_broadcast` | рассылка по пользователям бота |
+
+Cron-задачи (каждый час): `cleanup_expired_tokens` в минуту 5, `reactivation_job` в
+минуту 15. Подробности эксплуатации — в [operations.md](operations.md).
+
+## 4. Изоляция данных и векторный поиск
+
+- Одна коллекция Qdrant на Workspace: имя `ws_{workspace_id}` (`collection_name` в
+  `backend/app/shared/vector/qdrant_store.py`). Создаётся при первой записи с размерностью
+  `EMBEDDING_DIM` (по умолчанию 1536) и метрикой `Distance.COSINE`.
+- Payload каждого фрагмента: `assistant_id`, `workspace_id`, `document_id`, `filename`,
+  `file_type`, `uploaded_at`, `page`, `chunk_index`, `text`. По `assistant_id` и
+  `document_id` построены индексы payload.
+- Поиск всегда фильтруется по `assistant_id`, поэтому ассистенты одного Workspace не
+  видят базу знаний друг друга. Изоляция между клиентами — на уровне Workspace и её ролей.
+- Удаление документа удаляет его точки фильтром по `document_id`, удаление ассистента —
+  по `assistant_id`, удаление Workspace — всю коллекцию (`delete_collection`).
+- Если коллекции нет, поиск возвращает пустой список: новый ассистент без документов
+  отвечает без опоры на базу и не падает.
+
+## 5. Ключи LLM
+
+Резолвер — `resolve_llm_credentials` / `resolve_llm_api_key` в
+`backend/app/shared/llm/resolver.py`.
+
+1. Ключ Workspace (`Workspace.llm_api_key_encrypted`, хранится зашифрованным).
+2. Глобальный `OPENCODE_GO_API_KEY` из окружения.
+3. Если нет ни одного — `LLMNotConfiguredError`: пользователь получает нейтральный ответ,
+   администраторы — эскалацию, в тест-чате ответ помечается `escalated=true`.
+
+Адрес шлюза обязателен: без `OPENCODE_GO_BASE_URL` резолвер сразу возвращает
+`LLMNotConfiguredError`. Модели задаются переменными `LLM_CHAT_MODEL`,
+`LLM_EMBEDDING_MODEL`, `LLM_TAGGING_MODEL`. Автотегирование всегда идёт глобальным
+ключом и моделью `LLM_TAGGING_MODEL` (`backend/app/workers/tasks.py`, `tag_bot_user`).
+
+## 6. Поток обработки сообщения Telegram
+
+1. **Вебхук.** Telegram делает `POST /api/v1/telegram/webhook/{assistant_id}`
+   (`backend/app/modules/telegram/router.py`).
+2. **Проверка секрета.** Заголовок `X-Telegram-Bot-Api-Secret-Token` сравнивается с
+   `assistant.webhook_secret` через `secrets.compare_digest`; несовпадение — `403`.
+3. **Проверка состояния.** Неизвестный ассистент — `404`; выключенный ассистент —
+   `{"ok": true}` без обработки; не-JSON тело или отсутствие `update_id` — `400`.
+4. **Идемпотентность.** Если `update_id` уже есть в `processed_updates`, ответ
+   `{"ok": true}`. Иначе запись вставляется в транзакции; гонка двух доставок
+   разрешается уникальным ограничением (`IntegrityError` → `{"ok": true}`).
+5. **Постановка задачи.** `handle_update` уходит в очередь arq (`safe_enqueue`), HTTP-ответ
+   возвращается сразу. Без Redis задача не ставится, ответ всё равно `{"ok": true}`.
+6. **Разбор обновления в воркере** (`backend/app/modules/telegram/handler.py`):
+   `my_chat_member` отмечает блокировку бота; не-текстовое сообщение получает подсказку
+   «понимаю только текст»; `/start` — приветствие; иначе пользователь бота создаётся или
+   обновляется, растёт счётчик сообщений, сохраняется реплика пользователя и берутся
+   последние `HISTORY_LIMIT` сообщений.
+7. **RAG-поиск.** `ChatPipeline.answer` (`backend/app/modules/chat/pipeline.py`):
+   запрос эмбеддится, в Qdrant ищутся `RAG_TOP_K` ближайших фрагментов с фильтром по
+   `assistant_id`.
+8. **Генерация.** Фрагменты со score ниже `SCORE_THRESHOLD` (0.55) отбрасываются. Если
+   результаты есть, но релевантных нет — включается fallback: модель отвечает по
+   ближайшим фрагментам, а к ответу добавляется оговорка о неуверенности. Промпт собирает
+   `build_system_prompt` из личности ассистента и контекста, затем идут история и вопрос.
+9. **Ответ и эскалация.** Ответ отправляется в чат через Bot API и сохраняется вместе с
+   источниками, флагами `is_fallback` и `is_escalation`. Эскалация срабатывает на просьбу
+   о живом человеке (маркеры в `escalation.py`), на отсутствие ключа LLM и на сбой
+   пайплайна: администраторы бота получают сообщение от самого бота, повтор по одному
+   пользователю подавляется на `ESCALATION_COOLDOWN_SECONDS` (600 секунд).
+10. **Тегирование.** После каждого `TAGGING_EVERY_MESSAGES`-го сообщения (5) ставится
+    задача `tag_bot_user`, не чаще раза в `TAGGING_COOLDOWN_SECONDS` (3600 секунд).
+
+Тот же пайплайн обслуживает тест-чат панели (`POST .../test-chat`), поэтому ответы в
+интерфейсе совпадают с ответами бота; разница только в транспорте и в том, что тест-чат
+возвращает источники синхронно.
+
+## 7. Формат ошибок и версионирование API
+
+- Все маршруты живут под префиксом `/api/v1` (`API_V1_PREFIX` в `backend/app/main.py`,
+  `prefix` у каждого роутера). Несовместимые изменения выпускаются новым префиксом.
+- Любая ошибка приходит одним конвертом
+  (`backend/app/shared/responses.py`):
+
+  ```json
+  {
+    "error": {
+      "code": "forbidden",
+      "message": "Недостаточно прав для этого действия",
+      "details": null
+    }
+  }
+  ```
+
+- `code` — машинный код: `bad_request`, `unauthenticated`, `invalid_refresh_token`,
+  `forbidden`, `not_found`, `conflict`, `validation_failed`, `rate_limited`,
+  `unsupported_file`, `file_too_large`, `file_corrupted`, `documents_limit_reached`,
+  `invalid_bot_token`, `telegram_error`, `llm_not_configured`, `llm_provider_error`,
+  `broadcast_rate_limited`, `bad_gateway`, `internal_error`.
+  Полное соответствие статусов и кодов — в `backend/app/core/errors.py`
+  (`STATUS_TO_CODE`) и в [api.md](api.md).
+
+## 8. Frontend
+
+Стек: React 19, TypeScript, Vite, TanStack Query v5, React Router v7 (BrowserRouter),
+Tailwind CSS v4 (`@tailwindcss/vite`), shadcn/ui (`components.json`: стиль `new-york`,
+компоненты в `src/shared/ui`), библиотека анимаций `motion`, уведомления `sonner`,
+формы на `react-hook-form` + `zod`.
+
+Структура — FSD:
+
+```
+frontend/src/
+  app/          Providers, роуты, защищённый маршрут, полноэкранный загрузчик
+  pages/        login, register, confirm-email, invite, workspaces, workspace, assistant, not-found
+  widgets/      app-shell: каркас панели
+  features/     auth, workspaces, assistants, knowledge, engagement, invites
+  entities/     user, workspace, assistant, document, bot-user, broadcast, invite
+  shared/       api (в том числе http-client), ui (ui-kit), hooks, lib, styles
+```
+
+`Providers` (`frontend/src/app/providers.tsx`) собирает `QueryClientProvider`,
+`AuthProvider`, `BrowserRouter`, `TooltipProvider`, `MotionConfig reducedMotion="user"`
+и `Toaster`. nginx в образе frontend проксирует `/api/` и `/media/` на `backend:8000` и
+отдаёт `index.html` для любого маршрута SPA (`frontend/nginx.conf`).
+
+## 9. Ограничения MVP
+
+- Токены ботов и ключи Workspace лежат в базе в зашифрованном виде — без
+  `ENCRYPTION_KEY` они не читаются (см. [security.md](security.md)).
+- Одна коллекция Qdrant на Workspace даёт эффект «шумного соседа»: большая база одного
+  ассистента замедляет поиск у остальных ассистентов того же Workspace.
+- Аудит-лога, тарифов, квот и каналов кроме Telegram нет — см. [backlog.md](backlog.md).

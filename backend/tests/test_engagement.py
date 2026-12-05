@@ -1,0 +1,389 @@
+"""Пользователи бота, теги, сообщения и рассылки."""
+
+from uuid import UUID
+
+import pytest
+from httpx import AsyncClient
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from app.modules.chat import repository as chat_repository
+from app.modules.engagement.models import BotUser, Broadcast
+from app.shared.enums import BroadcastStatus, MessageRole
+from tests.conftest import (
+    VALID_BOT_TOKEN,
+    add_member,
+    auth_headers,
+    create_assistant,
+    create_workspace,
+    register_and_login,
+)
+
+
+@pytest.fixture(autouse=True)
+def broadcast_env(monkeypatch) -> None:
+    monkeypatch.setenv("TELEGRAM_WEBHOOK_BASE_URL", "https://panel.test")
+    from app.core.config import get_settings
+
+    get_settings.cache_clear()
+    yield
+
+
+async def setup(
+    client: AsyncClient, superadmin: dict, *, with_token: bool = False
+) -> tuple[dict, dict]:
+    workspace = await create_workspace(client, superadmin["token"], "Вовлечение")
+    assistant = await create_assistant(
+        client,
+        superadmin["token"],
+        workspace["id"],
+        name="Помощник",
+        bot_token=VALID_BOT_TOKEN if with_token else None,
+    )
+    return workspace, assistant
+
+
+async def add_bot_user(
+    session_factory: async_sessionmaker[AsyncSession],
+    *,
+    assistant_id: str,
+    telegram_user_id: int,
+    tags: list[str] | None = None,
+    tags_manual: list[str] | None = None,
+    is_blocked: bool = False,
+    last_message_at=None,
+) -> UUID:
+    async with session_factory() as session:
+        bot_user = BotUser(
+            assistant_id=UUID(assistant_id),
+            telegram_user_id=telegram_user_id,
+            username=f"user{telegram_user_id}",
+            first_name="Клиент",
+            tags=tags or [],
+            tags_manual=tags_manual or [],
+            is_blocked=is_blocked,
+            last_message_at=last_message_at,
+        )
+        session.add(bot_user)
+        await session.commit()
+        return bot_user.id
+
+
+async def test_users_list_filters_tags_and_search(
+    client: AsyncClient, superadmin: dict, session_factory
+) -> None:
+    workspace, assistant = await setup(client, superadmin)
+    await add_bot_user(
+        session_factory,
+        assistant_id=assistant["id"],
+        telegram_user_id=1001,
+        tags=["vip"],
+    )
+    await add_bot_user(
+        session_factory,
+        assistant_id=assistant["id"],
+        telegram_user_id=1002,
+        tags=["оплата"],
+    )
+    await add_bot_user(
+        session_factory,
+        assistant_id=assistant["id"],
+        telegram_user_id=1003,
+        is_blocked=True,
+    )
+    base = f"/api/v1/workspaces/{workspace['id']}/assistants/{assistant['id']}/users"
+
+    listing = await client.get(base, headers=auth_headers(superadmin["token"]))
+    assert listing.status_code == 200, listing.text
+    assert listing.json()["total"] == 3
+
+    by_tag = await client.get(
+        base, params={"tag": "vip"}, headers=auth_headers(superadmin["token"])
+    )
+    assert [item["telegram_user_id"] for item in by_tag.json()["items"]] == [1001]
+
+    by_search = await client.get(
+        base, params={"search": "user1002"}, headers=auth_headers(superadmin["token"])
+    )
+    assert [item["telegram_user_id"] for item in by_search.json()["items"]] == [1002]
+
+    paginated = await client.get(
+        base,
+        params={"page": 1, "page_size": 1},
+        headers=auth_headers(superadmin["token"]),
+    )
+    assert paginated.json()["total"] == 3
+    assert len(paginated.json()["items"]) == 1
+
+
+async def test_manual_tags_normalized_and_llm_tags_kept(
+    client: AsyncClient, superadmin: dict, session_factory
+) -> None:
+    workspace, assistant = await setup(client, superadmin)
+    bot_user_id = await add_bot_user(
+        session_factory,
+        assistant_id=assistant["id"],
+        telegram_user_id=1001,
+        tags=["vip"],
+    )
+    base = f"/api/v1/workspaces/{workspace['id']}/assistants/{assistant['id']}/users/{bot_user_id}"
+    patched = await client.patch(
+        base,
+        json={"tags_manual": ["VIP", "  Оплата ", "vip"]},
+        headers=auth_headers(superadmin["token"]),
+    )
+    assert patched.status_code == 200, patched.text
+    body = patched.json()
+    assert body["tags"] == ["vip"]
+    assert body["tags_manual"] == ["vip", "оплата"]
+
+    detail = await client.get(base, headers=auth_headers(superadmin["token"]))
+    assert detail.json()["tags_manual"] == ["vip", "оплата"]
+
+    tags = await client.get(
+        f"/api/v1/workspaces/{workspace['id']}/assistants/{assistant['id']}/users/tags",
+        headers=auth_headers(superadmin["token"]),
+    )
+    assert tags.status_code == 200
+    counters = {item["tag"]: item["count"] for item in tags.json()}
+    assert counters == {"vip": 1, "оплата": 1}
+
+
+async def test_user_messages_endpoint(
+    client: AsyncClient, superadmin: dict, session_factory
+) -> None:
+    workspace, assistant = await setup(client, superadmin)
+    bot_user_id = await add_bot_user(
+        session_factory, assistant_id=assistant["id"], telegram_user_id=1001
+    )
+    async with session_factory() as session:
+        conversation = await chat_repository.get_or_create_conversation(
+            session, assistant_id=UUID(assistant["id"]), bot_user_id=bot_user_id
+        )
+        await chat_repository.create_message(
+            session,
+            conversation_id=conversation.id,
+            role=MessageRole.USER,
+            content="Есть ли скидки?",
+        )
+        await chat_repository.create_message(
+            session,
+            conversation_id=conversation.id,
+            role=MessageRole.ASSISTANT,
+            content="Да, есть.",
+            is_fallback=True,
+        )
+        await session.commit()
+
+    response = await client.get(
+        f"/api/v1/workspaces/{workspace['id']}/assistants/{assistant['id']}"
+        f"/users/{bot_user_id}/messages",
+        headers=auth_headers(superadmin["token"]),
+    )
+    assert response.status_code == 200, response.text
+    messages = response.json()
+    assert [message["role"] for message in messages] == ["user", "assistant"]
+    assert messages[1]["is_fallback"] is True
+
+
+async def test_editor_cannot_manage_engagement(client: AsyncClient, superadmin: dict) -> None:
+    editor = await register_and_login(client, email="engagement-editor@example.com")
+    workspace, assistant = await setup(client, superadmin)
+    await add_member(
+        client,
+        owner_token=superadmin["token"],
+        workspace_id=workspace["id"],
+        user=editor,
+        role="editor",
+    )
+    response = await client.get(
+        f"/api/v1/workspaces/{workspace['id']}/assistants/{assistant['id']}/users",
+        headers=auth_headers(editor["token"]),
+    )
+    assert response.status_code == 403
+
+
+async def test_broadcast_by_tag_with_blocked_and_rate_limit(
+    client: AsyncClient,
+    superadmin: dict,
+    session_factory,
+    telegram,
+) -> None:
+    workspace, assistant = await setup(client, superadmin, with_token=True)
+    await add_bot_user(
+        session_factory,
+        assistant_id=assistant["id"],
+        telegram_user_id=1001,
+        tags=["vip"],
+    )
+    await add_bot_user(
+        session_factory,
+        assistant_id=assistant["id"],
+        telegram_user_id=1002,
+        tags=["vip"],
+    )
+    await add_bot_user(
+        session_factory,
+        assistant_id=assistant["id"],
+        telegram_user_id=1003,
+        tags=["vip"],
+        is_blocked=True,
+    )
+    await add_bot_user(
+        session_factory,
+        assistant_id=assistant["id"],
+        telegram_user_id=1004,
+        tags=["другое"],
+    )
+    telegram.rate_limited_once = {1002}
+
+    base = f"/api/v1/workspaces/{workspace['id']}/assistants/{assistant['id']}/broadcasts"
+    response = await client.post(
+        base,
+        json={"tag": "vip", "text": "Привет! У нас новинки."},
+        headers=auth_headers(superadmin["token"]),
+    )
+    assert response.status_code == 201, response.text
+    broadcast = response.json()
+    detail = await client.get(
+        f"{base}/{broadcast['id']}", headers=auth_headers(superadmin["token"])
+    )
+    assert detail.json()["status"] == "done"
+    assert detail.json()["total"] == 3
+    assert detail.json()["sent"] == 2
+    assert detail.json()["blocked"] == 1
+    assert detail.json()["failed"] == 0
+    assert len(telegram.messages_to(1001)) == 1
+    assert len(telegram.messages_to(1002)) == 1  # после 429-ретрая
+    assert telegram.messages_to(1004) == []
+
+    repeated = await client.post(
+        base,
+        json={"tag": "vip", "text": "Ещё одна"},
+        headers=auth_headers(superadmin["token"]),
+    )
+    assert repeated.status_code == 409
+    assert repeated.json()["error"]["code"] == "broadcast_rate_limited"
+
+    unknown_tag = await client.post(
+        base,
+        json={"tag": "нет-такого", "text": "Никому"},
+        headers=auth_headers(superadmin["token"]),
+    )
+    assert unknown_tag.status_code == 400
+    assert unknown_tag.json()["error"]["code"] == "bad_request"
+
+    listing = await client.get(base, headers=auth_headers(superadmin["token"]))
+    assert [item["id"] for item in listing.json()] == [broadcast["id"]]
+
+
+async def test_broadcast_marks_blocked_on_403(
+    client: AsyncClient, superadmin: dict, session_factory, telegram
+) -> None:
+    workspace, assistant = await setup(client, superadmin, with_token=True)
+    bot_user_id = await add_bot_user(
+        session_factory, assistant_id=assistant["id"], telegram_user_id=2001
+    )
+    telegram.blocked_chat_ids = {2001}
+    response = await client.post(
+        f"/api/v1/workspaces/{workspace['id']}/assistants/{assistant['id']}/broadcasts",
+        json={"text": "Всем привет"},
+        headers=auth_headers(superadmin["token"]),
+    )
+    assert response.status_code == 201, response.text
+    detail = await client.get(
+        f"/api/v1/workspaces/{workspace['id']}/assistants/{assistant['id']}"
+        f"/broadcasts/{response.json()['id']}",
+        headers=auth_headers(superadmin["token"]),
+    )
+    body = detail.json()
+    assert body["status"] == "done"
+    assert body["blocked"] == 1
+    assert body["sent"] == 0
+    async with session_factory() as session:
+        bot_user = await session.get(BotUser, bot_user_id)
+    assert bot_user.is_blocked is True
+
+
+async def test_cancel_queued_broadcast(
+    client: AsyncClient, superadmin: dict, session_factory
+) -> None:
+    workspace, assistant = await setup(client, superadmin)
+    async with session_factory() as session:
+        broadcast = Broadcast(
+            assistant_id=UUID(assistant["id"]),
+            text="Отменяемая",
+            status=BroadcastStatus.QUEUED,
+        )
+        session.add(broadcast)
+        await session.commit()
+        broadcast_id = broadcast.id
+
+    response = await client.post(
+        f"/api/v1/workspaces/{workspace['id']}/assistants/{assistant['id']}"
+        f"/broadcasts/{broadcast_id}/cancel",
+        headers=auth_headers(superadmin["token"]),
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["status"] == "cancelled"
+
+    repeated = await client.post(
+        f"/api/v1/workspaces/{workspace['id']}/assistants/{assistant['id']}"
+        f"/broadcasts/{broadcast_id}/cancel",
+        headers=auth_headers(superadmin["token"]),
+    )
+    assert repeated.status_code == 409
+
+
+async def test_broadcast_requires_admin(client: AsyncClient, superadmin: dict) -> None:
+    editor = await register_and_login(client, email="broadcast-editor@example.com")
+    workspace, assistant = await setup(client, superadmin, with_token=True)
+    await add_member(
+        client,
+        owner_token=superadmin["token"],
+        workspace_id=workspace["id"],
+        user=editor,
+        role="editor",
+    )
+    response = await client.post(
+        f"/api/v1/workspaces/{workspace['id']}/assistants/{assistant['id']}/broadcasts",
+        json={"text": "Нельзя"},
+        headers=auth_headers(editor["token"]),
+    )
+    assert response.status_code == 403
+
+
+async def test_tagging_skipped_without_global_key(
+    client: AsyncClient,
+    superadmin: dict,
+    session_factory,
+    worker_deps,
+    tagging_chat,
+    monkeypatch,
+) -> None:
+    from app.core.config import get_settings
+    from app.workers.tasks import tag_bot_user
+
+    _, assistant = await setup(client, superadmin)
+    bot_user_id = await add_bot_user(
+        session_factory, assistant_id=assistant["id"], telegram_user_id=1001
+    )
+    async with session_factory() as session:
+        conversation = await chat_repository.get_or_create_conversation(
+            session, assistant_id=UUID(assistant["id"]), bot_user_id=bot_user_id
+        )
+        await chat_repository.create_message(
+            session,
+            conversation_id=conversation.id,
+            role=MessageRole.USER,
+            content="Хочу вернуть заказ",
+        )
+        await session.commit()
+
+    monkeypatch.delenv("OPENCODE_GO_API_KEY", raising=False)
+    get_settings.cache_clear()
+    await tag_bot_user({"deps": worker_deps}, str(bot_user_id))
+
+    assert tagging_chat.messages == []
+    async with session_factory() as session:
+        bot_user = await session.get(BotUser, bot_user_id)
+    assert bot_user.tags == []

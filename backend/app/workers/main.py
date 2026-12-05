@@ -1,0 +1,63 @@
+"""Настройки arq-воркера: письма и индексация документов."""
+
+import logging
+from typing import ClassVar
+
+from arq import cron
+from arq.connections import RedisSettings
+
+from app.core.config import get_settings
+from app.core.db import dispose_engine
+from app.core.logging import configure_logging
+from app.shared.vector.qdrant_store import QdrantVectorStore
+from app.workers.context import build_worker_deps
+from app.workers.tasks import (
+    cleanup_expired_tokens,
+    handle_update,
+    index_document,
+    reactivation_job,
+    send_broadcast,
+    send_confirmation_email,
+    send_invite_email,
+    tag_bot_user,
+)
+
+logger = logging.getLogger(__name__)
+
+
+async def startup(ctx: dict) -> None:
+    configure_logging()
+    ctx["deps"] = build_worker_deps(redis_client=ctx.get("redis"))
+    logger.info("arq worker запущен")
+
+
+async def shutdown(ctx: dict) -> None:
+    deps = ctx.get("deps")
+    if deps is not None and isinstance(deps.vector_store, QdrantVectorStore):
+        await deps.vector_store.close()
+    await dispose_engine()
+    logger.info("arq worker остановлен")
+
+
+def redis_settings() -> RedisSettings:
+    return RedisSettings.from_dsn(get_settings().redis_url)
+
+
+class WorkerSettings:
+    functions: ClassVar[list] = [
+        send_invite_email,
+        send_confirmation_email,
+        index_document,
+        handle_update,
+        tag_bot_user,
+        send_broadcast,
+    ]
+    cron_jobs: ClassVar[list] = [
+        cron(cleanup_expired_tokens, minute=5),
+        cron(reactivation_job, minute=15),
+    ]
+    on_startup = startup
+    on_shutdown = shutdown
+    redis_settings = redis_settings()
+    job_timeout = 600
+    max_tries = 3

@@ -1,0 +1,28 @@
+.PHONY: up down logs migrate revision seed test lint fmt
+
+up: ## поднять инфраструктуру и сервисы
+	docker compose up -d --build
+
+down: ## остановить и удалить контейнеры
+	docker compose down
+
+logs: ## смотреть логи
+	docker compose logs -f
+
+migrate: ## применить миграции Alembic
+	cd backend && uv run alembic upgrade head
+
+revision: ## создать миграцию: make revision m="add table"
+	cd backend && uv run alembic revision --autogenerate -m "$(m)"
+
+seed: ## создать super-admin из SUPERADMIN_EMAIL/SUPERADMIN_PASSWORD (идемпотентно)
+	cd backend && uv run python -m app.cli seed-superadmin
+
+test: ## прогнать тесты backend
+	cd backend && uv run pytest -q
+
+lint: ## проверить линтером и форматирование
+	cd backend && uv run ruff check . && uv run ruff format --check .
+
+fmt: ## отформатировать код
+	cd backend && uv run ruff format . && uv run ruff check --fix .

@@ -1,0 +1,97 @@
+name: CI
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: backend
+    env:
+      APP_ENV: ci
+      SECRET_KEY: ci-secret-key-not-for-production
+      ENCRYPTION_KEY: ci-encryption-key-not-for-production
+      DATABASE_URL: sqlite+aiosqlite:///./ci.sqlite3
+      REDIS_URL: redis://localhost:6379/0
+      QDRANT_URL: http://localhost:6333
+      OPENCODE_GO_BASE_URL: https://llm.invalid/v1
+      OPENCODE_GO_API_KEY: ci-llm-key
+      TELEGRAM_WEBHOOK_BASE_URL: https://ci.invalid
+      TELEGRAM_API_BASE_URL: https://telegram.invalid
+      FRONTEND_ORIGIN: http://localhost:5173
+      MEDIA_ROOT: media
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          version: "0.13.10"
+          python-version: "3.12"
+          enable-cache: true
+          cache-dependency-glob: backend/uv.lock
+      - name: Установить зависимости
+        run: uv sync --frozen
+      - name: Линтер
+        run: uv run ruff check .
+      - name: Форматирование
+        run: uv run ruff format --check .
+      - name: Тесты
+        run: uv run pytest -q
+      - name: Миграции на sqlite (upgrade → downgrade → upgrade)
+        env:
+          ALEMBIC_DATABASE_URL: sqlite+aiosqlite:///./ci-alembic.sqlite3
+        run: |
+          rm -f ci-alembic.sqlite3
+          uv run alembic upgrade head
+          uv run alembic downgrade base
+          uv run alembic upgrade head
+
+  frontend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: frontend
+    env:
+      CI: "true"
+      VITE_API_BASE_URL: /api/v1
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Установить зависимости
+        run: npm ci
+      - name: Линт
+        run: npm run lint
+      - name: Проверка типов
+        run: npm run typecheck
+      - name: Юнит-тесты
+        run: npm run test
+      - name: Сборка
+        run: npm run build
+      - name: Версия Playwright из lockfile
+        id: playwright
+        run: |
+          echo "version=$(node -p "require('./package-lock.json').packages['node_modules/@playwright/test'].version")" >> "$GITHUB_OUTPUT"
+      - name: Кеш браузеров Playwright
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: ${{ runner.os }}-playwright-${{ steps.playwright.outputs.version }}-chromium
+          restore-keys: |
+            ${{ runner.os }}-playwright-${{ steps.playwright.outputs.version }}-
+      - name: Установить Chromium
+        run: npx playwright install --with-deps chromium
+      - name: E2E (Playwright)
+        run: npm run e2e

@@ -1,0 +1,260 @@
+"""Задачи arq: письма, индексация, диалоги, теги, рассылки, реактивация и очистка."""
+
+import asyncio
+import logging
+from datetime import timedelta
+from uuid import UUID
+
+from sqlalchemy import and_, delete, or_, select
+
+from app.core.config import get_settings
+from app.core.crypto import get_cipher
+from app.core.errors import AppError, TelegramError
+from app.modules.assistants.models import Assistant
+from app.modules.auth.models import EmailConfirmationToken, RefreshToken
+from app.modules.chat import repository as chat_repository
+from app.modules.engagement import repository as engagement_repository
+from app.modules.engagement.models import BotUser, Broadcast
+from app.modules.engagement.tagging import build_tagging_messages, parse_tags
+from app.modules.knowledge.indexing import index_document as run_indexing
+from app.modules.knowledge.models import Document
+from app.modules.telegram.handler import handle_update as process_update
+from app.modules.telegram.models import ProcessedUpdate
+from app.shared.email.messages import (
+    build_confirmation_email,
+    build_invite_email,
+    confirmation_link,
+    invite_link,
+)
+from app.shared.enums import (
+    BroadcastRecipientStatus,
+    BroadcastStatus,
+    MessageRole,
+)
+from app.shared.time import utcnow
+
+logger = logging.getLogger(__name__)
+
+
+async def send_invite_email(
+    ctx: dict, *, to: str, workspace_name: str, role: str, token: str
+) -> None:
+    settings = get_settings()
+    message = build_invite_email(
+        to=to,
+        workspace_name=workspace_name,
+        role=role,
+        link=invite_link(settings, token),
+        settings=settings,
+    )
+    await ctx["deps"].email_sender.send(message)
+
+
+async def send_confirmation_email(ctx: dict, *, to: str, full_name: str, token: str) -> None:
+    settings = get_settings()
+    message = build_confirmation_email(
+        to=to,
+        full_name=full_name,
+        link=confirmation_link(settings, token),
+        settings=settings,
+    )
+    await ctx["deps"].email_sender.send(message)
+
+
+async def index_document(ctx: dict, document_id: str) -> None:
+    deps = ctx["deps"]
+    async with deps.session_factory() as session:
+        document = await session.scalar(select(Document).where(Document.id == UUID(document_id)))
+        if document is None:
+            return
+        await run_indexing(
+            session,
+            document,
+            embedder_factory=deps.embedder_factory,
+            vector_store=deps.vector_store,
+        )
+
+
+async def handle_update(ctx: dict, assistant_id: str, update: dict) -> None:
+    await process_update(ctx["deps"], UUID(assistant_id), update)
+
+
+async def tag_bot_user(ctx: dict, bot_user_id: str) -> None:
+    deps = ctx["deps"]
+    settings = get_settings()
+    if not settings.opencode_go_api_key:
+        logger.warning("Тегирование пропущено: нет глобального OPENCODE_GO_API_KEY")
+        return
+    async with deps.session_factory() as session:
+        bot_user = await session.get(BotUser, UUID(bot_user_id))
+        if bot_user is None:
+            return
+        messages = await chat_repository.messages_for_bot_user(
+            session, bot_user.id, settings.history_limit
+        )
+        texts = [message.content for message in messages if message.role == MessageRole.USER]
+        if not texts:
+            return
+        try:
+            chat = deps.tagging_client_factory()
+            answer = await chat.chat(
+                build_tagging_messages(texts), model=settings.llm_tagging_model
+            )
+        except AppError:
+            logger.warning("Тегирование: LLM недоступен для пользователя %s", bot_user.id)
+            return
+        tags = parse_tags(answer)
+        if tags:
+            bot_user.tags = tags
+            await session.commit()
+
+
+async def send_broadcast(ctx: dict, broadcast_id: str) -> None:
+    deps = ctx["deps"]
+    settings = get_settings()
+    async with deps.session_factory() as session:
+        broadcast = await session.get(Broadcast, UUID(broadcast_id))
+        if broadcast is None or broadcast.status == BroadcastStatus.CANCELLED:
+            return
+        assistant = await session.get(Assistant, broadcast.assistant_id)
+        token = (
+            get_cipher().decrypt_or_none(assistant.bot_token_encrypted)
+            if assistant is not None
+            else None
+        )
+        if token is None:
+            broadcast.status = BroadcastStatus.FAILED
+            broadcast.finished_at = utcnow()
+            await session.commit()
+            logger.warning("Рассылка %s: у ассистента нет токена", broadcast.id)
+            return
+
+        client = deps.telegram_factory(token)
+        broadcast.status = BroadcastStatus.SENDING
+        broadcast.started_at = utcnow()
+        await session.commit()
+
+        recipients = await engagement_repository.pending_recipients(session, broadcast.id)
+        delay = 1 / max(1, settings.broadcast_messages_per_second)
+        for recipient, bot_user in recipients:
+            await session.refresh(broadcast)
+            if broadcast.status == BroadcastStatus.CANCELLED:
+                break
+            if bot_user.is_blocked:
+                recipient.status = BroadcastRecipientStatus.BLOCKED
+                broadcast.blocked += 1
+                await session.commit()
+                continue
+            try:
+                await client.send_message(bot_user.telegram_user_id, broadcast.text)
+            except TelegramError as exc:
+                if "blocked" in exc.message.lower():
+                    recipient.status = BroadcastRecipientStatus.BLOCKED
+                    recipient.error = exc.message[:500]
+                    bot_user.is_blocked = True
+                    broadcast.blocked += 1
+                else:
+                    recipient.status = BroadcastRecipientStatus.FAILED
+                    recipient.error = exc.message[:500]
+                    broadcast.failed += 1
+            else:
+                recipient.status = BroadcastRecipientStatus.SENT
+                broadcast.sent += 1
+            await session.commit()
+            await asyncio.sleep(delay)
+
+        await session.refresh(broadcast)
+        if broadcast.status != BroadcastStatus.CANCELLED:
+            broadcast.status = BroadcastStatus.DONE
+            broadcast.finished_at = utcnow()
+            await session.commit()
+
+
+async def reactivation_job(ctx: dict) -> None:
+    deps = ctx["deps"]
+    settings = get_settings()
+    now = utcnow()
+    async with deps.session_factory() as session:
+        assistants = list(
+            (
+                await session.scalars(
+                    select(Assistant).where(
+                        Assistant.reactivation_enabled.is_(True),
+                        Assistant.is_active.is_(True),
+                    )
+                )
+            ).all()
+        )
+        for assistant in assistants:
+            token = get_cipher().decrypt_or_none(assistant.bot_token_encrypted)
+            if token is None:
+                continue
+            threshold = now - timedelta(days=assistant.reactivation_days)
+            users = list(
+                (
+                    await session.scalars(
+                        select(BotUser).where(
+                            BotUser.assistant_id == assistant.id,
+                            BotUser.is_blocked.is_(False),
+                            BotUser.last_message_at.is_not(None),
+                            BotUser.last_message_at < threshold,
+                        )
+                    )
+                ).all()
+            )
+            if not users:
+                continue
+            client = deps.telegram_factory(token)
+            text = assistant.reactivation_text or settings.reactivation_default_text
+            for bot_user in users:
+                if (
+                    bot_user.last_reactivation_at is not None
+                    and bot_user.last_message_at is not None
+                    and bot_user.last_reactivation_at >= bot_user.last_message_at
+                ):
+                    continue
+                try:
+                    await client.send_message(bot_user.telegram_user_id, text)
+                except TelegramError as exc:
+                    if "blocked" in exc.message.lower():
+                        bot_user.is_blocked = True
+                        await session.commit()
+                    continue
+                bot_user.last_reactivation_at = utcnow()
+                await session.commit()
+                await asyncio.sleep(1 / max(1, settings.broadcast_messages_per_second))
+
+
+async def cleanup_expired_tokens(ctx: dict) -> None:
+    deps = ctx["deps"]
+    settings = get_settings()
+    now = utcnow()
+    day_ago = now - timedelta(hours=24)
+    updates_before = now - timedelta(days=settings.processed_update_retention_days)
+    async with deps.session_factory() as session:
+        await session.execute(
+            delete(RefreshToken).where(
+                or_(
+                    RefreshToken.expires_at < day_ago,
+                    and_(
+                        RefreshToken.revoked_at.is_not(None),
+                        RefreshToken.revoked_at < day_ago,
+                    ),
+                )
+            )
+        )
+        await session.execute(
+            delete(EmailConfirmationToken).where(
+                or_(
+                    EmailConfirmationToken.expires_at < now,
+                    and_(
+                        EmailConfirmationToken.used_at.is_not(None),
+                        EmailConfirmationToken.used_at < day_ago,
+                    ),
+                )
+            )
+        )
+        await session.execute(
+            delete(ProcessedUpdate).where(ProcessedUpdate.created_at < updates_before)
+        )
+        await session.commit()

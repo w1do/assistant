@@ -1,0 +1,162 @@
+name: assistent
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-assistent}
+      POSTGRES_USER: ${POSTGRES_USER:-assistent}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-assistent}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-assistent} -d ${POSTGRES_DB:-assistent}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    ports:
+      - "${REDIS_PORT:-6379}:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  qdrant:
+    image: qdrant/qdrant:latest
+    restart: unless-stopped
+    ports:
+      - "${QDRANT_HTTP_PORT:-6333}:6333"
+    volumes:
+      - qdrant_data:/qdrant/storage
+
+  backend:
+    build:
+      context: ./backend
+    restart: unless-stopped
+    environment:
+      APP_ENV: ${APP_ENV:-local}
+      SECRET_KEY: ${SECRET_KEY:-dev-insecure-secret-key-change-me}
+      ENCRYPTION_KEY: ${ENCRYPTION_KEY:-dev-insecure-encryption-key-change-me}
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-assistent}:${POSTGRES_PASSWORD:-assistent}@postgres:5432/${POSTGRES_DB:-assistent}
+      REDIS_URL: redis://redis:6379/0
+      QDRANT_URL: http://qdrant:6333
+      QDRANT_API_KEY: ${QDRANT_API_KEY:-}
+      JWT_ALGORITHM: ${JWT_ALGORITHM:-HS256}
+      ACCESS_TOKEN_TTL_MINUTES: ${ACCESS_TOKEN_TTL_MINUTES:-15}
+      REFRESH_TOKEN_TTL_DAYS: ${REFRESH_TOKEN_TTL_DAYS:-7}
+      REFRESH_TOKEN_TTL_DAYS_REMEMBER: ${REFRESH_TOKEN_TTL_DAYS_REMEMBER:-365}
+      INVITE_TTL_DAYS: ${INVITE_TTL_DAYS:-7}
+      FRONTEND_ORIGIN: ${FRONTEND_ORIGIN:-http://localhost:5173}
+      OPENCODE_GO_BASE_URL: ${OPENCODE_GO_BASE_URL:-}
+      OPENCODE_GO_API_KEY: ${OPENCODE_GO_API_KEY:-}
+      LLM_CHAT_MODEL: ${LLM_CHAT_MODEL:-deepseek-v4.1-flash}
+      LLM_EMBEDDING_MODEL: ${LLM_EMBEDDING_MODEL:-text-embedding-3-small}
+      LLM_TAGGING_MODEL: ${LLM_TAGGING_MODEL:-deepseek-v4.1-flash}
+      EMBEDDING_DIM: ${EMBEDDING_DIM:-1536}
+      LLM_TIMEOUT_SECONDS: ${LLM_TIMEOUT_SECONDS:-60}
+      TELEGRAM_WEBHOOK_BASE_URL: ${TELEGRAM_WEBHOOK_BASE_URL:-}
+      TELEGRAM_API_BASE_URL: ${TELEGRAM_API_BASE_URL:-https://api.telegram.org}
+      MEDIA_ROOT: /app/media
+      SCORE_THRESHOLD: ${SCORE_THRESHOLD:-0.55}
+      RAG_TOP_K: ${RAG_TOP_K:-6}
+      HISTORY_LIMIT: ${HISTORY_LIMIT:-10}
+      ESCALATION_COOLDOWN_SECONDS: ${ESCALATION_COOLDOWN_SECONDS:-600}
+      RATE_LIMIT_ENABLED: ${RATE_LIMIT_ENABLED:-true}
+      RATE_LIMIT_REQUESTS: ${RATE_LIMIT_REQUESTS:-10}
+      RATE_LIMIT_WINDOW_SECONDS: ${RATE_LIMIT_WINDOW_SECONDS:-60}
+      TAGGING_EVERY_MESSAGES: ${TAGGING_EVERY_MESSAGES:-5}
+      TAGGING_COOLDOWN_SECONDS: ${TAGGING_COOLDOWN_SECONDS:-3600}
+      BROADCAST_MAX_PER_HOUR: ${BROADCAST_MAX_PER_HOUR:-1}
+      BROADCAST_MESSAGES_PER_SECOND: ${BROADCAST_MESSAGES_PER_SECOND:-25}
+      PROCESSED_UPDATE_RETENTION_DAYS: ${PROCESSED_UPDATE_RETENTION_DAYS:-7}
+      SUPERADMIN_EMAIL: ${SUPERADMIN_EMAIL:-}
+      SUPERADMIN_PASSWORD: ${SUPERADMIN_PASSWORD:-}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      qdrant:
+        condition: service_started
+    ports:
+      - "${BACKEND_PORT:-8000}:8000"
+    volumes:
+      - media_data:/app/media
+    command: uvicorn app.main:app --host 0.0.0.0 --port 8000
+
+  worker:
+    build:
+      context: ./backend
+    restart: unless-stopped
+    environment:
+      APP_ENV: ${APP_ENV:-local}
+      SECRET_KEY: ${SECRET_KEY:-dev-insecure-secret-key-change-me}
+      ENCRYPTION_KEY: ${ENCRYPTION_KEY:-dev-insecure-encryption-key-change-me}
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-assistent}:${POSTGRES_PASSWORD:-assistent}@postgres:5432/${POSTGRES_DB:-assistent}
+      REDIS_URL: redis://redis:6379/0
+      QDRANT_URL: http://qdrant:6333
+      QDRANT_API_KEY: ${QDRANT_API_KEY:-}
+      OPENCODE_GO_BASE_URL: ${OPENCODE_GO_BASE_URL:-}
+      OPENCODE_GO_API_KEY: ${OPENCODE_GO_API_KEY:-}
+      LLM_CHAT_MODEL: ${LLM_CHAT_MODEL:-deepseek-v4.1-flash}
+      LLM_EMBEDDING_MODEL: ${LLM_EMBEDDING_MODEL:-text-embedding-3-small}
+      LLM_TAGGING_MODEL: ${LLM_TAGGING_MODEL:-deepseek-v4.1-flash}
+      EMBEDDING_DIM: ${EMBEDDING_DIM:-1536}
+      LLM_TIMEOUT_SECONDS: ${LLM_TIMEOUT_SECONDS:-60}
+      TELEGRAM_API_BASE_URL: ${TELEGRAM_API_BASE_URL:-https://api.telegram.org}
+      SCORE_THRESHOLD: ${SCORE_THRESHOLD:-0.55}
+      RAG_TOP_K: ${RAG_TOP_K:-6}
+      HISTORY_LIMIT: ${HISTORY_LIMIT:-10}
+      ESCALATION_COOLDOWN_SECONDS: ${ESCALATION_COOLDOWN_SECONDS:-600}
+      TAGGING_EVERY_MESSAGES: ${TAGGING_EVERY_MESSAGES:-5}
+      TAGGING_COOLDOWN_SECONDS: ${TAGGING_COOLDOWN_SECONDS:-3600}
+      BROADCAST_MAX_PER_HOUR: ${BROADCAST_MAX_PER_HOUR:-1}
+      BROADCAST_MESSAGES_PER_SECOND: ${BROADCAST_MESSAGES_PER_SECOND:-25}
+      PROCESSED_UPDATE_RETENTION_DAYS: ${PROCESSED_UPDATE_RETENTION_DAYS:-7}
+      REACTIVATION_DEFAULT_TEXT: ${REACTIVATION_DEFAULT_TEXT:-Мы скучаем! Если у вас остались вопросы — напишите, и я помогу.}
+      FRONTEND_ORIGIN: ${FRONTEND_ORIGIN:-http://localhost:5173}
+      MEDIA_ROOT: /app/media
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_USERNAME: ${SMTP_USERNAME:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      SMTP_FROM_EMAIL: ${SMTP_FROM_EMAIL:-no-reply@example.com}
+      SMTP_USE_TLS: ${SMTP_USE_TLS:-true}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    command: arq app.workers.main.WorkerSettings
+    healthcheck:
+      # Воркер не слушает HTTP: проверяем живость через arq (Redis).
+      test: ["CMD", "arq", "--check", "app.workers.main.WorkerSettings"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+    volumes:
+      - media_data:/app/media
+
+  # frontend Dockerfile: см. frontend/Dockerfile
+  frontend:
+    build:
+      context: ./frontend
+    restart: unless-stopped
+    depends_on:
+      - backend
+    ports:
+      - "${FRONTEND_PORT:-5173}:80"
+
+volumes:
+  postgres_data:
+  qdrant_data:
+  media_data:

@@ -1,0 +1,114 @@
+"""Настройки приложения из переменных окружения."""
+
+from functools import lru_cache
+
+from pydantic import EmailStr, SecretStr, model_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+        case_sensitive=False,
+    )
+
+    app_env: str = "local"
+    secret_key: SecretStr = SecretStr("dev-insecure-secret-key-change-me")
+    encryption_key: SecretStr = SecretStr("dev-insecure-encryption-key-change-me")
+
+    jwt_algorithm: str = "HS256"
+    access_token_ttl_minutes: int = 15
+    refresh_token_ttl_days: int = 7
+    refresh_token_ttl_days_remember: int = 365
+    invite_ttl_days: int = 7
+    email_confirmation_ttl_hours: int = 48
+
+    database_url: str = "postgresql+asyncpg://assistent:assistent@localhost:5432/assistent"
+    redis_url: str = "redis://localhost:6379/0"
+
+    qdrant_url: str = "http://localhost:6333"
+    qdrant_api_key: SecretStr | None = None
+
+    frontend_origin: str = "http://localhost:5173"
+
+    opencode_go_base_url: str = ""
+    opencode_go_api_key: SecretStr | None = None
+    llm_chat_model: str = "deepseek-v4.1-flash"
+    llm_embedding_model: str = "text-embedding-3-small"
+    llm_tagging_model: str = "deepseek-v4.1-flash"
+    embedding_dim: int = 1536
+    llm_timeout_seconds: float = 60.0
+    telegram_webhook_base_url: str = ""
+    telegram_api_base_url: str = "https://api.telegram.org"
+
+    media_root: str = "media"
+
+    # RAG и диалоги
+    score_threshold: float = 0.55
+    rag_top_k: int = 6
+    history_limit: int = 10
+    escalation_cooldown_seconds: int = 600
+
+    # Rate limit (fixed window в Redis)
+    rate_limit_enabled: bool = True
+    rate_limit_requests: int = 10
+    rate_limit_window_seconds: int = 60
+
+    # Вовлечение
+    tagging_every_messages: int = 5
+    tagging_cooldown_seconds: int = 3600
+    broadcast_max_per_hour: int = 1
+    broadcast_messages_per_second: int = 25
+    reactivation_default_text: str = (
+        "Мы скучаем! Если у вас остались вопросы — напишите, и я помогу."
+    )
+    processed_update_retention_days: int = 7
+
+    smtp_host: str | None = None
+    smtp_port: int = 587
+    smtp_username: str | None = None
+    smtp_password: SecretStr | None = None
+    smtp_from_email: str = "no-reply@example.com"
+    smtp_use_tls: bool = True
+
+    superadmin_email: EmailStr | None = None
+    superadmin_password: SecretStr | None = None
+
+    @property
+    def frontend_origins(self) -> list[str]:
+        """Список origin'ов для CORS (через запятую в переменной)."""
+        return [origin.strip() for origin in self.frontend_origin.split(",") if origin.strip()]
+
+    @property
+    def frontend_base_url(self) -> str:
+        """Базовый адрес панели для ссылок в письмах."""
+        origins = self.frontend_origins
+        return origins[0].rstrip("/") if origins else ""
+
+    @property
+    def is_production(self) -> bool:
+        return self.app_env.strip().lower() in {"production", "prod"}
+
+    @property
+    def access_token_ttl_seconds(self) -> int:
+        return self.access_token_ttl_minutes * 60
+
+    @model_validator(mode="after")
+    def _check_production_secrets(self) -> "Settings":
+        if self.is_production:
+            insecure = {
+                "dev-insecure-secret-key-change-me",
+                "dev-insecure-encryption-key-change-me",
+            }
+            if self.secret_key.get_secret_value() in insecure:
+                raise ValueError("SECRET_KEY должен быть задан в production")
+            if self.encryption_key.get_secret_value() in insecure:
+                raise ValueError("ENCRYPTION_KEY должен быть задан в production")
+        return self
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()
