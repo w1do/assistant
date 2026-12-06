@@ -102,6 +102,11 @@ async def notify_admins(
             settings.escalation_cooldown_seconds,
         )
         if not allowed:
+            logger.info(
+                "Эскалация ассистента %s: уведомление пропущено, кулдаун %d с ещё действует",
+                assistant.id,
+                settings.escalation_cooldown_seconds,
+            )
             outcome.skipped = True
             outcome.skip_reason = "cooldown"
             return outcome
@@ -113,7 +118,19 @@ async def notify_admins(
         try:
             await client.send_message(admin_id, text)
         except TelegramError as exc:
+            logger.warning(
+                "Эскалация ассистента %s: администратор %s не получил уведомление: %s",
+                assistant.id,
+                admin_id,
+                exc.message,
+            )
             outcome.failed.append({"chat_id": admin_id, "error": exc.message})
         else:
             outcome.delivered.append(admin_id)
+    if outcome.delivered:
+        logger.info(
+            "Эскалация ассистента %s: уведомление доставлено администраторам %s",
+            assistant.id,
+            outcome.delivered,
+        )
     return outcome

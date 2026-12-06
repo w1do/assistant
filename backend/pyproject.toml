@@ -2,7 +2,11 @@
 name = "assistent-backend"
 version = "0.3.0"
 description = "Backend платформы Telegram AI-ассистентов"
+license = { text = "Proprietary" }
 requires-python = "==3.12.*"
+classifiers = [
+    "License :: Other/Proprietary License",
+]
 dependencies = [
     "fastapi>=0.115.0",
     "uvicorn[standard]>=0.32.0",

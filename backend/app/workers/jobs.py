@@ -6,3 +6,8 @@ JOB_INDEX_DOCUMENT = "index_document"
 JOB_HANDLE_UPDATE = "handle_update"
 JOB_TAG_BOT_USER = "tag_bot_user"
 JOB_SEND_BROADCAST = "send_broadcast"
+
+
+def broadcast_job_id(broadcast_id: str) -> str:
+    """Постоянный id задачи рассылки: повторная постановка не создаёт вторую задачу."""
+    return f"broadcast:{broadcast_id}"

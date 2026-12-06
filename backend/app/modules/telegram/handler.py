@@ -12,11 +12,15 @@ from app.core.errors import AppError, LLMNotConfiguredError, TelegramError
 from app.core.queue import JobQueue, safe_enqueue
 from app.modules.assistants.models import Assistant
 from app.modules.chat import repository as chat_repository
-from app.modules.chat.escalation import notify_admins
+from app.modules.chat.escalation import EscalationOutcome, notify_admins
 from app.modules.chat.pipeline import ChatPipeline
 from app.modules.chat.prompts import (
+    HUMAN_TRANSFER_REPEAT_REPLY,
+    HUMAN_TRANSFER_UNAVAILABLE,
     NEUTRAL_ERROR,
+    NEUTRAL_ERROR_UNAVAILABLE,
     NEUTRAL_NO_LLM,
+    NEUTRAL_NO_LLM_UNAVAILABLE,
     build_welcome_message,
 )
 from app.modules.engagement import repository as engagement_repository
@@ -32,6 +36,25 @@ from app.workers.jobs import JOB_TAG_BOT_USER
 logger = logging.getLogger(__name__)
 
 NOT_TEXT_REPLY = "Пока понимаю только текст — напишите вопрос словами, и я помогу."
+
+
+def _escalation_reply(
+    outcome: EscalationOutcome,
+    *,
+    notified: str,
+    unavailable: str,
+    already: str | None = None,
+) -> str:
+    """Текст пользователю по факту доставки: не обещаем передачу, которой не было."""
+    if outcome.delivered:
+        return notified
+    if outcome.skip_reason == "cooldown":
+        return already or notified
+    logger.warning(
+        "Эскалация: администратор не получил уведомление (%s), сообщаем о недоступности",
+        outcome.skip_reason or "все отправки упали",
+    )
+    return unavailable
 
 
 class HandlerDeps(Protocol):
@@ -121,7 +144,7 @@ async def handle_update(deps: HandlerDeps, assistant_id: UUID, update: dict) -> 
                 history=history,
             )
         except LLMNotConfiguredError:
-            await notify_admins(
+            outcome = await notify_admins(
                 client=client,
                 assistant=assistant,
                 bot_user=bot_user,
@@ -130,13 +153,16 @@ async def handle_update(deps: HandlerDeps, assistant_id: UUID, update: dict) -> 
                 cache=deps.cache,
                 settings=settings,
             )
-            await _reply(session, client, chat_id, bot_user, NEUTRAL_NO_LLM)
+            answer = _escalation_reply(
+                outcome, notified=NEUTRAL_NO_LLM, unavailable=NEUTRAL_NO_LLM_UNAVAILABLE
+            )
+            await _reply(session, client, chat_id, bot_user, answer)
             await _save_assistant_message(
-                session, assistant, bot_user, NEUTRAL_NO_LLM, settings, is_escalation=True
+                session, assistant, bot_user, answer, settings, is_escalation=True
             )
         except AppError:
             logger.warning("Диалог: ошибка пайплайна у ассистента %s", assistant.id, exc_info=True)
-            await notify_admins(
+            outcome = await notify_admins(
                 client=client,
                 assistant=assistant,
                 bot_user=bot_user,
@@ -145,13 +171,17 @@ async def handle_update(deps: HandlerDeps, assistant_id: UUID, update: dict) -> 
                 cache=deps.cache,
                 settings=settings,
             )
-            await _reply(session, client, chat_id, bot_user, NEUTRAL_ERROR)
+            answer = _escalation_reply(
+                outcome, notified=NEUTRAL_ERROR, unavailable=NEUTRAL_ERROR_UNAVAILABLE
+            )
+            await _reply(session, client, chat_id, bot_user, answer)
             await _save_assistant_message(
-                session, assistant, bot_user, NEUTRAL_ERROR, settings, is_escalation=True
+                session, assistant, bot_user, answer, settings, is_escalation=True
             )
         else:
+            answer = result.answer
             if result.escalated:
-                await notify_admins(
+                outcome = await notify_admins(
                     client=client,
                     assistant=assistant,
                     bot_user=bot_user,
@@ -160,12 +190,18 @@ async def handle_update(deps: HandlerDeps, assistant_id: UUID, update: dict) -> 
                     cache=deps.cache,
                     settings=settings,
                 )
-            await _reply(session, client, chat_id, bot_user, result.answer)
+                answer = _escalation_reply(
+                    outcome,
+                    notified=result.answer,
+                    already=HUMAN_TRANSFER_REPEAT_REPLY,
+                    unavailable=HUMAN_TRANSFER_UNAVAILABLE,
+                )
+            await _reply(session, client, chat_id, bot_user, answer)
             await _save_assistant_message(
                 session,
                 assistant,
                 bot_user,
-                result.answer,
+                answer,
                 settings,
                 sources=[
                     {"filename": source.filename, "page": source.page, "score": source.score}

@@ -176,15 +176,18 @@ class InlineJobQueue:
         self.calls: list[tuple[str, tuple, dict]] = []
         self.errors: list[tuple[str, Exception]] = []
 
-    async def enqueue(self, job: str, *args, **kwargs) -> None:
+    async def enqueue(self, job: str, *args, **kwargs) -> bool:
         self.calls.append((job, args, kwargs))
-        handler = self._handlers.get(job)
-        if handler is None:
-            return
+        if job not in self._handlers:
+            return True
+        handler = self._handlers[job]
+        # Аргументы с подчёркиванием — опции arq (_job_id и т.п.), задаче они не передаются.
+        call_kwargs = {key: value for key, value in kwargs.items() if not key.startswith("_")}
         try:
-            await handler(self._ctx, *args, **kwargs)
+            await handler(self._ctx, *args, **call_kwargs)
         except Exception as exc:  # задача упала — в проде это увидит arq, а не запрос
             self.errors.append((job, exc))
+        return True
 
     def jobs(self, name: str) -> list[tuple[tuple, dict]]:
         return [(args, kwargs) for job, args, kwargs in self.calls if job == name]
@@ -196,7 +199,13 @@ class TelegramMock:
     def __init__(self) -> None:
         self.calls: list[tuple[str, dict]] = []
         self.webhook_fails = False
+        self.webhook_url: str | None = None
+        self.webhook_info_url: str | None = None
+        self.webhook_info_fails = False
+        self.pending_update_count = 0
+        self.last_error_message: str | None = None
         self.blocked_chat_ids: set[int] = set()
+        self.failing_chat_ids: set[int] = set()
         self.rate_limited_once: set[int] = set()
         self.failed_sends: list[tuple[int, str]] = []
         self._client: httpx.AsyncClient | None = None
@@ -251,7 +260,27 @@ class TelegramMock:
                 return httpx.Response(
                     400, json={"ok": False, "description": "Bad Request: webhook failed"}
                 )
+            self.webhook_url = str(payload.get("url", ""))
             return httpx.Response(200, json={"ok": True, "result": True})
+        if method == "getWebhookInfo":
+            self.calls.append((method, payload))
+            if self.webhook_info_fails:
+                return httpx.Response(
+                    400, json={"ok": False, "description": "Bad Request: method not supported"}
+                )
+            url = self.webhook_info_url if self.webhook_info_url is not None else self.webhook_url
+            return httpx.Response(
+                200,
+                json={
+                    "ok": True,
+                    "result": {
+                        "url": url or "",
+                        "pending_update_count": self.pending_update_count,
+                        "last_error_message": self.last_error_message,
+                        "last_error_date": 1 if self.last_error_message else None,
+                    },
+                },
+            )
         if method == "sendMessage":
             chat_id = payload.get("chat_id")
             if chat_id in self.blocked_chat_ids:
@@ -262,6 +291,12 @@ class TelegramMock:
                         "ok": False,
                         "description": "Forbidden: bot was blocked by the user",
                     },
+                )
+            if chat_id in self.failing_chat_ids:
+                self.failed_sends.append((chat_id, "failed"))
+                return httpx.Response(
+                    400,
+                    json={"ok": False, "description": "Bad Request: chat not found"},
                 )
             if chat_id in self.rate_limited_once:
                 self.rate_limited_once.discard(chat_id)

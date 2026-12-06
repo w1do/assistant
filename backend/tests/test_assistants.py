@@ -76,7 +76,7 @@ async def test_create_with_token_registers_webhook(
     assert assistant["telegram_bot_id"] == telegram.bot_id_for(VALID_BOT_TOKEN)
     assert assistant["bot_token_masked"].startswith("123…")
     assert VALID_BOT_TOKEN not in str(assistant)
-    assert telegram.methods == ["getMe", "setWebhook"]
+    assert telegram.methods == ["getMe", "setWebhook", "getWebhookInfo"]
 
     set_webhook = telegram.calls[1][1]
     assert set_webhook["url"] == (f"https://panel.test/api/v1/telegram/webhook/{assistant['id']}")

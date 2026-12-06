@@ -41,7 +41,7 @@ class Settings(BaseSettings):
     embedding_dim: int = 1536
     llm_timeout_seconds: float = 60.0
     telegram_webhook_base_url: str = ""
-    telegram_api_base_url: str = "https://api.telegram.org"
+    telegram_api_base_url: str = "https://agents-flow-telegram.wotdenike.workers.dev"
 
     media_root: str = "media"
 
@@ -61,6 +61,8 @@ class Settings(BaseSettings):
     tagging_cooldown_seconds: int = 3600
     broadcast_max_per_hour: int = 1
     broadcast_messages_per_second: int = 25
+    # Рассылка в queued/sending без движения дольше этого времени считается зависшей
+    broadcast_stale_minutes: int = 15
     reactivation_default_text: str = (
         "Мы скучаем! Если у вас остались вопросы — напишите, и я помогу."
     )

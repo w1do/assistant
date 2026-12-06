@@ -192,11 +192,22 @@ Super-admin платформы получает эффективную роль 
 | Метод | Путь | Назначение | Роль | Тело запроса | Ответ |
 |---|---|---|---|---|---|
 | POST | `/{workspace_id}/assistants/{assistant_id}/test-chat` | Ответ ассистента по базе знаний без Telegram | участник | `message` (до 8000), `history[]` (`role`, `content`) | `answer`, `sources[]` (`filename`, `page`, `score`), `fallback`, `escalated` |
-| POST | `/{workspace_id}/assistants/{assistant_id}/test-telegram` | Отправить тестовое сообщение администраторам бота | админ | — | `ok`, `delivered_to[]`, `failed[]` (`chat_id`, `error`) |
+| POST | `/{workspace_id}/assistants/{assistant_id}/test-telegram` | Отправить тестовое сообщение администраторам бота и показать диагностику webhook | админ | — | `ok`, `delivered_to[]`, `failed[]` (`chat_id`, `error`), `webhook_url`, `pending_update_count`, `last_error_message`, `webhook_status` |
 
 Тест-чат идёт тем же пайплайном, что и Telegram: если ключ LLM не задан или пайплайн
 упал, ответ приходит нейтральным текстом с `escalated=true`, а код ответа остаётся `200`.
 `test-telegram` требует сохранённого токена бота, иначе `400` с кодом `bad_request`.
+
+Поля диагностики в ответе `test-telegram` берутся из `getWebhookInfo`:
+
+- `webhook_url` — фактический адрес вебхука в Telegram (`null`, если Telegram его не вернул
+  или `getWebhookInfo` недоступен);
+- `pending_update_count` — число апдейтов, ожидающих доставки;
+- `last_error_message` — последняя ошибка доставки Telegram;
+- `webhook_status` — `ok`, если `webhook_url` совпадает с ожидаемым
+  `<TELEGRAM_WEBHOOK_BASE_URL>/api/v1/telegram/webhook/{assistant_id}`, иначе `error`.
+
+Ошибка `getWebhookInfo` не валит запрос: отправка тестового сообщения выполняется в любом случае.
 
 ## 10. База знаний
 
@@ -225,6 +236,14 @@ Super-admin платформы получает эффективную роль 
 | Метод | Путь | Назначение | Роль | Тело запроса | Ответ |
 |---|---|---|---|---|---|
 | POST | `/webhook/{assistant_id}` | Приём обновлений Telegram | заголовок `X-Telegram-Bot-Api-Secret-Token` | объект Update из Bot API | `{"ok": true}` |
+
+Регистрацию webhook выполняет `POST .../activate`, а также создание ассистента и
+`PATCH` включённого ассистента. После `setWebhook` backend вызывает `getWebhookInfo` и сверяет адрес.
+Ответ `200` от `setWebhook` ещё не означает успеха: при пустом или чужом адресе ассистент получает
+`webhook_status = error`, а `webhook_error` содержит фактический адрес и последнюю ошибку доставки.
+Ассистент становится активным (`is_active = true`) только при `webhook_status = ok`. Если
+`TELEGRAM_WEBHOOK_BASE_URL` указывает на хост прокси Bot API, `setWebhook` не вызывается, и
+`webhook_error` содержит предупреждение об этом. Подробности — в [operations.md](operations.md).
 
 Ответы вебхука:
 
@@ -264,7 +283,9 @@ Super-admin платформы получает эффективную роль 
 Ограничения: не более одной рассылки в час на ассистента (`broadcast_rate_limited`,
 `409`), скорость отправки — `BROADCAST_MESSAGES_PER_SECOND` (25 сообщений в секунду).
 Если под выбранный тег не подходит ни один пользователь, рассылка не создаётся — `400`
-с кодом `bad_request`.
+с кодом `bad_request`. Если задача не встала в очередь (Redis или arq недоступны), рассылка
+сохраняется со статусом `failed`, а ответ — `503` с кодом `queue_unavailable`.
+Повтор отправки уже созданной рассылки отдельным эндпоинтом не предусмотрен.
 
 ## 13. Служебный маршрут
 

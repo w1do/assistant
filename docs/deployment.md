@@ -33,7 +33,7 @@ cp .env.example .env
 | `POSTGRES_PASSWORD` | пароль PostgreSQL |
 | `QDRANT_API_KEY` | ключ Qdrant (в prod обязателен) |
 | `FRONTEND_ORIGIN` | origin панели для CORS, обычно `https://<домен>` |
-| `TELEGRAM_WEBHOOK_BASE_URL` | публичный https-адрес API для регистрации webhook |
+| `TELEGRAM_WEBHOOK_BASE_URL` | публичный https-адрес **нашего** API для регистрации webhook. Не адрес прокси Bot API из `TELEGRAM_API_BASE_URL`: если хост совпадает с `TELEGRAM_API_BASE_URL`, активация ассистента вернёт `webhook_status = error` и `setWebhook` не вызывается |
 
 `APP_ENV=production` в prod-compose задан жёстко. При этом значении приложение
 отказывается стартовать с dev-значениями `SECRET_KEY` и `ENCRYPTION_KEY`
@@ -48,6 +48,7 @@ cp .env.example .env
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_FROM_EMAIL`, `SMTP_USE_TLS` | письма-приглашения и подтверждение email (токен приглашения всё равно возвращается в API) |
 | `SUPERADMIN_EMAIL`, `SUPERADMIN_PASSWORD` | ручной сид супер-администратора |
 | `RATE_LIMIT_ENABLED`, `RATE_LIMIT_REQUESTS`, `RATE_LIMIT_WINDOW_SECONDS` | ограничение частоты запросов (по умолчанию 10 запросов за 60 секунд) |
+| `BROADCAST_STALE_MINUTES` | порог, после которого зависшая рассылка ставится заново (по умолчанию 15). Проброшена в сервисы backend и worker в `docker-compose.yml`; в `docker-compose.prod.yml` — через общий env-блок `x-backend-env` (backend, worker, migrate). Задаётся через `.env` |
 
 Секреты генерируются так: `SECRET_KEY` — `openssl rand -hex 32`; `ENCRYPTION_KEY` —
 Fernet-ключ либо произвольная строка, из которой он выводится через sha256. Порядок

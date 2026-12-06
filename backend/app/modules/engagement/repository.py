@@ -126,12 +126,15 @@ async def get_broadcast(
 async def get_last_active_broadcast(
     session: AsyncSession, assistant_id: UUID, *, since: datetime
 ) -> Broadcast | None:
+    """Последняя рассылка, которая ещё может выполняться: failed и cancelled не блокируют."""
     return await session.scalar(
         select(Broadcast)
         .where(
             Broadcast.assistant_id == assistant_id,
             Broadcast.created_at >= since,
-            Broadcast.status.notin_([BroadcastStatus.CANCELLED, BroadcastStatus.DRAFT]),
+            Broadcast.status.notin_(
+                [BroadcastStatus.CANCELLED, BroadcastStatus.DRAFT, BroadcastStatus.FAILED]
+            ),
         )
         .order_by(Broadcast.created_at.desc())
     )

@@ -1,0 +1,33 @@
+"""Регистрация всех моделей в Base.metadata для частично поднятых процессов.
+
+Воркер arq импортирует только те модули, которые нужны его задачам, поэтому модели
+подключаются явно: SQLAlchemy резолвит внешние ключи по Base.metadata, и без таблицы
+из неподключённого модуля flush падает с NoReferencedTableError (так зависала рассылка
+на broadcasts.created_by_id → users.id).
+"""
+
+from app.modules.assistants.models import Assistant
+from app.modules.auth.models import EmailConfirmationToken, RefreshToken
+from app.modules.chat.models import Conversation, Message
+from app.modules.engagement.models import BotUser, Broadcast, BroadcastRecipient
+from app.modules.knowledge.models import Document
+from app.modules.telegram.models import ProcessedUpdate
+from app.modules.users.models import User
+from app.modules.workspaces.models import Invite, Membership, Workspace
+
+__all__ = [
+    "Assistant",
+    "BotUser",
+    "Broadcast",
+    "BroadcastRecipient",
+    "Conversation",
+    "Document",
+    "EmailConfirmationToken",
+    "Invite",
+    "Membership",
+    "Message",
+    "ProcessedUpdate",
+    "RefreshToken",
+    "User",
+    "Workspace",
+]

@@ -5,7 +5,7 @@ from uuid import UUID
 
 from pydantic import Field
 
-from app.shared.enums import MessageRole
+from app.shared.enums import MessageRole, WebhookStatus
 from app.shared.schemas import APIModel
 
 
@@ -41,6 +41,10 @@ class TestTelegramResponse(APIModel):
     ok: bool
     delivered_to: list[int] = Field(default_factory=list)
     failed: list[TestTelegramFailure] = Field(default_factory=list)
+    webhook_url: str | None = None
+    pending_update_count: int = 0
+    last_error_message: str | None = None
+    webhook_status: WebhookStatus = WebhookStatus.NONE
 
 
 class MessageRead(APIModel):

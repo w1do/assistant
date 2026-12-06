@@ -26,6 +26,8 @@ from app.modules.chat.schemas import (
     TestTelegramResponse,
 )
 from app.modules.telegram.deps import TelegramClientFactory, get_telegram_client_factory
+from app.modules.telegram.webhook import webhook_url
+from app.shared.enums import WebhookStatus
 from app.shared.llm.deps import (
     ChatClientFactory,
     EmbedderFactory,
@@ -123,6 +125,25 @@ async def test_telegram(
     if not token:
         raise BadRequestError("Сначала задайте токен бота")
     client = telegram_factory(token)
+
+    # Диагностика регистрации: getWebhookInfo показывает фактический адрес, очередь
+    # апдейтов и последнюю ошибку доставки. Прокси может не поддерживать метод —
+    # тогда проверка доставки всё равно отвечает успехом.
+    expected_url = webhook_url(assistant.id, get_settings())
+    webhook_status = assistant.webhook_status
+    actual_url: str | None = None
+    pending_update_count = 0
+    last_error_message: str | None = None
+    try:
+        info = await client.get_webhook_info()
+    except TelegramError:
+        logger.warning("Тест Telegram: getWebhookInfo недоступен для ассистента %s", assistant.id)
+    else:
+        actual_url = info.url
+        pending_update_count = info.pending_update_count
+        last_error_message = info.last_error_message
+        webhook_status = WebhookStatus.OK if info.url == expected_url else WebhookStatus.ERROR
+
     text = f"Тестовое сообщение от ассистента «{assistant.name}». Связь работает."
     delivered: list[int] = []
     failed: list[TestTelegramFailure] = []
@@ -134,5 +155,11 @@ async def test_telegram(
         else:
             delivered.append(admin_id)
     return TestTelegramResponse(
-        ok=bool(delivered) and not failed, delivered_to=delivered, failed=failed
+        ok=bool(delivered) and not failed,
+        delivered_to=delivered,
+        failed=failed,
+        webhook_url=actual_url,
+        pending_update_count=pending_update_count,
+        last_error_message=last_error_message,
+        webhook_status=webhook_status,
     )

@@ -122,6 +122,12 @@ class RateLimitedError(AppError):
     default_message = "Слишком много запросов, попробуйте позже"
 
 
+class QueueUnavailableError(AppError):
+    code = "queue_unavailable"
+    status_code = 503
+    default_message = "Очередь фоновых задач недоступна, попробуйте позже"
+
+
 class BroadcastRateLimitedError(ConflictError):
     code = "broadcast_rate_limited"
     default_message = "Рассылка уже запускалась недавно"

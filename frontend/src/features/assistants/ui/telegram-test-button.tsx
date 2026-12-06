@@ -2,6 +2,7 @@ import { CircleAlert, Loader2, Send } from 'lucide-react'
 import { useState } from 'react'
 import { toast } from 'sonner'
 
+import { webhookStatusLabels, type WebhookStatus } from '@/entities/assistant'
 import { getErrorMessage } from '@/shared/api/errors'
 import { Button } from '@/shared/ui/button'
 import { FieldHint } from '@/shared/ui/field-hint'
@@ -11,6 +12,10 @@ import { useTestTelegram } from '../hooks'
 interface TelegramTestState {
   delivered: number[]
   failed: { chatId: number; error: string }[]
+  webhookUrl: string | null
+  pendingUpdateCount: number
+  lastErrorMessage: string | null
+  webhookStatus: WebhookStatus
 }
 
 export function TelegramTestButton({
@@ -27,9 +32,20 @@ export function TelegramTestButton({
     setResult(null)
     try {
       const next = await testTelegram.mutateAsync()
-      setResult({ delivered: next.deliveredTo, failed: next.failed })
+      setResult({
+        delivered: next.deliveredTo,
+        failed: next.failed,
+        webhookUrl: next.webhookUrl,
+        pendingUpdateCount: next.pendingUpdateCount,
+        lastErrorMessage: next.lastErrorMessage,
+        webhookStatus: next.webhookStatus,
+      })
 
-      if (next.ok) {
+      if (next.webhookStatus === 'error') {
+        toast.warning('Telegram не подтвердил адрес вебхука', {
+          description: 'Сравните адрес вебхука ниже с TELEGRAM_WEBHOOK_BASE_URL',
+        })
+      } else if (next.ok) {
         toast.success('Тестовое сообщение отправлено', {
           description: `Доставлено администраторам: ${next.deliveredTo.length}`,
         })
@@ -67,6 +83,27 @@ export function TelegramTestButton({
             Доставлено:{' '}
             {result.delivered.length > 0 ? result.delivered.join(', ') : 'получателей нет'}
           </p>
+          <p className="text-xs text-muted-foreground">
+            Адрес вебхука: {result.webhookUrl ?? 'не удалось получить'}
+          </p>
+          <p className="text-xs text-muted-foreground">
+            Апдейтов в очереди: {result.pendingUpdateCount}
+          </p>
+          <p
+            className={
+              result.webhookStatus === 'error'
+                ? 'text-xs text-destructive'
+                : 'text-xs text-muted-foreground'
+            }
+          >
+            Статус вебхука: {webhookStatusLabels[result.webhookStatus]}
+          </p>
+          {result.lastErrorMessage ? (
+            <p className="flex items-start gap-1.5 text-xs text-destructive">
+              <CircleAlert className="mt-0.5 size-3.5 shrink-0" aria-hidden />
+              <span>Ошибка доставки: {result.lastErrorMessage}</span>
+            </p>
+          ) : null}
           {result.failed.length > 0 ? (
             <ul className="space-y-1">
               {result.failed.map((failure) => (

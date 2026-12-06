@@ -10,6 +10,7 @@ from sqlalchemy import and_, delete, or_, select
 from app.core.config import get_settings
 from app.core.crypto import get_cipher
 from app.core.errors import AppError, TelegramError
+from app.core.queue import safe_enqueue
 from app.modules.assistants.models import Assistant
 from app.modules.auth.models import EmailConfirmationToken, RefreshToken
 from app.modules.chat import repository as chat_repository
@@ -32,6 +33,8 @@ from app.shared.enums import (
     MessageRole,
 )
 from app.shared.time import utcnow
+from app.workers.context import WorkerDeps
+from app.workers.jobs import JOB_SEND_BROADCAST, broadcast_job_id
 
 logger = logging.getLogger(__name__)
 
@@ -110,11 +113,31 @@ async def tag_bot_user(ctx: dict, bot_user_id: str) -> None:
 
 
 async def send_broadcast(ctx: dict, broadcast_id: str) -> None:
-    deps = ctx["deps"]
+    """Отправляет рассылку и в любом случае закрывает её статусом, а не бросает queued."""
+    deps: WorkerDeps = ctx["deps"]
+    try:
+        await _run_broadcast(deps, broadcast_id)
+    except Exception:
+        # Исключение не отдаём arq: повтор упадёт так же, а рассылка останется висеть.
+        logger.exception("Рассылка %s упала с исключением, перевожу в failed", broadcast_id)
+        await _fail_broadcast(deps, broadcast_id)
+
+
+async def _run_broadcast(deps: WorkerDeps, broadcast_id: str) -> None:
     settings = get_settings()
     async with deps.session_factory() as session:
         broadcast = await session.get(Broadcast, UUID(broadcast_id))
-        if broadcast is None or broadcast.status == BroadcastStatus.CANCELLED:
+        if broadcast is None:
+            logger.warning("Рассылка %s не найдена в базе", broadcast_id)
+            return
+        if broadcast.status in {
+            BroadcastStatus.DONE,
+            BroadcastStatus.FAILED,
+            BroadcastStatus.CANCELLED,
+        }:
+            logger.info(
+                "Рассылка %s в статусе %s, отправка не нужна", broadcast.id, broadcast.status
+            )
             return
         assistant = await session.get(Assistant, broadcast.assistant_id)
         token = (
@@ -134,11 +157,19 @@ async def send_broadcast(ctx: dict, broadcast_id: str) -> None:
         broadcast.started_at = utcnow()
         await session.commit()
 
+        # Только pending: повторный запуск задачи досылает остаток, не дублируя отправленное.
         recipients = await engagement_repository.pending_recipients(session, broadcast.id)
+        logger.info(
+            "Рассылка %s: старт, получателей %d из %d",
+            broadcast.id,
+            len(recipients),
+            broadcast.total,
+        )
         delay = 1 / max(1, settings.broadcast_messages_per_second)
         for recipient, bot_user in recipients:
             await session.refresh(broadcast)
             if broadcast.status == BroadcastStatus.CANCELLED:
+                logger.info("Рассылка %s отменена во время отправки", broadcast.id)
                 break
             if bot_user.is_blocked:
                 recipient.status = BroadcastRecipientStatus.BLOCKED
@@ -157,6 +188,12 @@ async def send_broadcast(ctx: dict, broadcast_id: str) -> None:
                     recipient.status = BroadcastRecipientStatus.FAILED
                     recipient.error = exc.message[:500]
                     broadcast.failed += 1
+                logger.warning(
+                    "Рассылка %s: получатель %s не получил сообщение: %s",
+                    broadcast.id,
+                    bot_user.telegram_user_id,
+                    exc.message,
+                )
             else:
                 recipient.status = BroadcastRecipientStatus.SENT
                 broadcast.sent += 1
@@ -168,6 +205,73 @@ async def send_broadcast(ctx: dict, broadcast_id: str) -> None:
             broadcast.status = BroadcastStatus.DONE
             broadcast.finished_at = utcnow()
             await session.commit()
+        logger.info(
+            "Рассылка %s: завершена, sent=%d failed=%d blocked=%d",
+            broadcast.id,
+            broadcast.sent,
+            broadcast.failed,
+            broadcast.blocked,
+        )
+
+
+async def _fail_broadcast(deps: WorkerDeps, broadcast_id: str) -> None:
+    """Помечает рассылку failed отдельной сессией: сессия отправки могла остаться сломанной."""
+    async with deps.session_factory() as session:
+        broadcast = await session.get(Broadcast, UUID(broadcast_id))
+        if broadcast is None or broadcast.status in {
+            BroadcastStatus.DONE,
+            BroadcastStatus.CANCELLED,
+        }:
+            return
+        broadcast.status = BroadcastStatus.FAILED
+        broadcast.finished_at = utcnow()
+        await session.commit()
+
+
+async def recover_stale_broadcasts(ctx: dict) -> None:
+    """Возвращает в очередь рассылки, зависшие в queued/sending дольше порога.
+
+    Задача ставится с постоянным job id, поэтому второй экземпляр не появится, если
+    arq уже знает эту задачу. Отправка идёт только по pending-получателям, поэтому
+    доставленные сообщения повторно не уходят.
+    """
+    deps: WorkerDeps = ctx["deps"]
+    settings = get_settings()
+    threshold = utcnow() - timedelta(minutes=settings.broadcast_stale_minutes)
+    async with deps.session_factory() as session:
+        stuck = list(
+            (
+                await session.scalars(
+                    select(Broadcast).where(
+                        Broadcast.status.in_((BroadcastStatus.QUEUED, BroadcastStatus.SENDING)),
+                        Broadcast.created_at < threshold,
+                        or_(
+                            Broadcast.started_at.is_(None),
+                            Broadcast.started_at < threshold,
+                        ),
+                    )
+                )
+            ).all()
+        )
+    for broadcast in stuck:
+        job_id = broadcast_job_id(str(broadcast.id))
+        requeued = await safe_enqueue(
+            deps.job_queue, JOB_SEND_BROADCAST, str(broadcast.id), _job_id=job_id
+        )
+        if requeued:
+            logger.warning(
+                "Рассылка %s зависла в статусе %s дольше %d мин: задача %s поставлена заново",
+                broadcast.id,
+                broadcast.status,
+                settings.broadcast_stale_minutes,
+                job_id,
+            )
+        else:
+            logger.info(
+                "Рассылка %s зависла, но задача %s уже в очереди или в работе",
+                broadcast.id,
+                job_id,
+            )
 
 
 async def reactivation_job(ctx: dict) -> None:

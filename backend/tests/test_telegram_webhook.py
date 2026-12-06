@@ -1,5 +1,6 @@
-"""Вебхук Telegram: секрет, идемпотентность, диалоги, эскалация и теги."""
+"""Вебхук Telegram: секрет, идемпотентность, диалоги, эскалация, теги и диагностика."""
 
+import logging
 from uuid import UUID
 
 import pytest
@@ -11,6 +12,11 @@ from app.core.config import get_settings
 from app.core.errors import LLMProviderError
 from app.modules.assistants.models import Assistant
 from app.modules.chat.models import Conversation, Message
+from app.modules.chat.prompts import (
+    HUMAN_TRANSFER_REPEAT_REPLY,
+    HUMAN_TRANSFER_REPLY,
+    HUMAN_TRANSFER_UNAVAILABLE,
+)
 from app.modules.engagement.models import BotUser
 from app.shared.enums import MessageRole
 from tests.conftest import (
@@ -24,6 +30,7 @@ SECRET_HEADER = "X-Telegram-Bot-Api-Secret-Token"
 CHAT_ID = 555
 ADMIN_A = 111
 ADMIN_B = 222
+API_PROXY_URL = "https://agents-flow-telegram.wotdenike.workers.dev"
 
 
 @pytest.fixture(autouse=True)
@@ -263,6 +270,74 @@ async def test_escalation_delivers_to_other_admins(
     assert "Требуется внимание" in telegram.messages_to(ADMIN_B)[-1]
 
 
+async def test_escalation_without_admins_tells_about_unavailable_admin(
+    client: AsyncClient, superadmin: dict, session_factory, telegram, caplog
+) -> None:
+    """admin_ids пуст: уведомлять некого, поэтому нельзя обещать передачу администратору."""
+    _, assistant, secret = await setup_assistant(client, superadmin, session_factory)
+    with caplog.at_level(logging.WARNING, logger="app.modules.chat.escalation"):
+        await post_update(
+            client, assistant["id"], secret, make_update(1, text="Позовите живого человека")
+        )
+    answer = telegram.messages_to(CHAT_ID)[-1]
+    assert answer == HUMAN_TRANSFER_UNAVAILABLE
+    assert not answer.startswith("Передал")
+    assert any("admin_ids" in record.message for record in caplog.records)
+
+
+async def test_escalation_all_admins_failed_tells_about_unavailable_admin(
+    client: AsyncClient, superadmin: dict, session_factory, telegram, caplog
+) -> None:
+    """Все отправки администраторам упали: пользователю другой текст и warning в лог."""
+    _, assistant, secret = await setup_assistant(
+        client, superadmin, session_factory, admin_ids=[ADMIN_A]
+    )
+    telegram.blocked_chat_ids = {ADMIN_A}
+    with caplog.at_level(logging.WARNING, logger="app.modules.chat.escalation"):
+        await post_update(
+            client, assistant["id"], secret, make_update(1, text="Хочу живого человека")
+        )
+    assert telegram.messages_to(CHAT_ID)[-1] == HUMAN_TRANSFER_UNAVAILABLE
+    assert any("не получил уведомление" in record.message for record in caplog.records)
+
+
+async def test_escalation_cooldown_is_logged_and_answer_stays_honest(
+    client: AsyncClient, superadmin: dict, session_factory, telegram, caplog
+) -> None:
+    """Повтор в пределах кулдауна: администратор уже уведомлён, это видно в логе."""
+    _, assistant, secret = await setup_assistant(
+        client, superadmin, session_factory, admin_ids=[ADMIN_A]
+    )
+    with caplog.at_level(logging.INFO, logger="app.modules.chat.escalation"):
+        await post_update(
+            client, assistant["id"], secret, make_update(1, text="Позовите живого человека")
+        )
+        await post_update(
+            client, assistant["id"], secret, make_update(2, text="Оператор, пожалуйста")
+        )
+    assert telegram.messages_to(CHAT_ID)[0] == HUMAN_TRANSFER_REPLY
+    assert telegram.messages_to(CHAT_ID)[1] == HUMAN_TRANSFER_REPEAT_REPLY
+    assert len(telegram.messages_to(ADMIN_A)) == 1
+    assert any("кулдаун" in record.message for record in caplog.records)
+
+
+async def test_pipeline_error_without_admin_delivery_changes_answer(
+    client: AsyncClient, superadmin: dict, session_factory, telegram, chat, caplog
+) -> None:
+    """Ошибка пайплайна без доставки уведомления: не утверждаем, что вопрос передан."""
+    _, assistant, secret = await setup_assistant(
+        client, superadmin, session_factory, admin_ids=[ADMIN_A]
+    )
+    telegram.blocked_chat_ids = {ADMIN_A}
+    chat.error = LLMProviderError("provider down")
+    with caplog.at_level(logging.WARNING, logger="app.modules.telegram.handler"):
+        await post_update(client, assistant["id"], secret, make_update(1))
+    answer = telegram.messages_to(CHAT_ID)[-1]
+    assert answer.startswith("Извините")
+    assert "передал" not in answer.lower()
+    assert any("не получил уведомление" in record.message for record in caplog.records)
+
+
 async def test_pipeline_error_neutral_answer_and_escalation(
     client: AsyncClient, superadmin: dict, session_factory, telegram, chat
 ) -> None:
@@ -329,3 +404,123 @@ async def test_tagging_after_fifth_message_keeps_manual_tags(
     assert bot_user.tags == ["доставка", "vip"]
     assert bot_user.tags_manual == ["vip"]
     assert tagging_chat.messages
+
+
+async def test_webhook_on_api_proxy_host_is_error(
+    client: AsyncClient, superadmin: dict, telegram, monkeypatch
+) -> None:
+    """Webhook на хосте прокси Bot API: ошибка в карточке, setWebhook не вызывается."""
+    monkeypatch.setenv("TELEGRAM_API_BASE_URL", API_PROXY_URL)
+    monkeypatch.setenv("TELEGRAM_WEBHOOK_BASE_URL", API_PROXY_URL)
+    get_settings.cache_clear()
+    workspace = await create_workspace(client, superadmin["token"], "Прокси")
+    assistant = await create_assistant(
+        client, superadmin["token"], workspace["id"], name="Прокси", bot_token=VALID_BOT_TOKEN
+    )
+    assert assistant["webhook_status"] == "error"
+    assert "прокси Bot API" in assistant["webhook_error"]
+    assert assistant["is_active"] is False
+    assert "setWebhook" not in telegram.methods
+
+
+async def test_activation_reports_actual_webhook_url(
+    client: AsyncClient, superadmin: dict, telegram
+) -> None:
+    """Расхождение url из getWebhookInfo: ошибка с фактическим адресом в тексте."""
+    workspace = await create_workspace(client, superadmin["token"], "Расхождение")
+    assistant = await create_assistant(
+        client, superadmin["token"], workspace["id"], name="Активация"
+    )
+    base = f"/api/v1/workspaces/{workspace['id']}/assistants/{assistant['id']}"
+    patched = await client.patch(
+        base, json={"bot_token": VALID_BOT_TOKEN}, headers=auth_headers(superadmin["token"])
+    )
+    assert patched.status_code == 200, patched.text
+    telegram.webhook_info_url = f"{API_PROXY_URL}/api/v1/telegram/webhook/{assistant['id']}"
+
+    activated = await client.post(f"{base}/activate", headers=auth_headers(superadmin["token"]))
+    assert activated.status_code == 200, activated.text
+    assert activated.json()["webhook_status"] == "error"
+    assert telegram.webhook_info_url in activated.json()["webhook_error"]
+    assert activated.json()["is_active"] is False
+
+
+async def test_activation_ok_when_telegram_confirms_url(
+    client: AsyncClient, superadmin: dict, telegram
+) -> None:
+    """Совпадение url из getWebhookInfo с ожидаемым: активация успешна."""
+    workspace = await create_workspace(client, superadmin["token"], "Подтверждение")
+    assistant = await create_assistant(
+        client, superadmin["token"], workspace["id"], name="Активация"
+    )
+    base = f"/api/v1/workspaces/{workspace['id']}/assistants/{assistant['id']}"
+    patched = await client.patch(
+        base, json={"bot_token": VALID_BOT_TOKEN}, headers=auth_headers(superadmin["token"])
+    )
+    assert patched.status_code == 200, patched.text
+
+    activated = await client.post(f"{base}/activate", headers=auth_headers(superadmin["token"]))
+    assert activated.status_code == 200, activated.text
+    assert activated.json()["webhook_status"] == "ok"
+    assert activated.json()["webhook_error"] is None
+    assert activated.json()["is_active"] is True
+    assert telegram.webhook_url == f"https://panel.test/api/v1/telegram/webhook/{assistant['id']}"
+    assert "getWebhookInfo" in telegram.methods
+
+
+async def test_test_telegram_returns_webhook_diagnostics(
+    client: AsyncClient, superadmin: dict, telegram
+) -> None:
+    """Проверка в Telegram отдаёт адрес вебхука, очередь апдейтов и ошибку доставки."""
+    workspace = await create_workspace(client, superadmin["token"], "Диагностика")
+    assistant = await create_assistant(
+        client,
+        superadmin["token"],
+        workspace["id"],
+        name="Диагностика",
+        bot_token=VALID_BOT_TOKEN,
+        admin_ids=[CHAT_ID],
+    )
+    telegram.pending_update_count = 2
+    telegram.last_error_message = "Wrong response from the webhook: 404 Not Found"
+
+    response = await client.post(
+        f"/api/v1/workspaces/{workspace['id']}/assistants/{assistant['id']}/test-telegram",
+        headers=auth_headers(superadmin["token"]),
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["ok"] is True
+    assert body["webhook_url"] == f"https://panel.test/api/v1/telegram/webhook/{assistant['id']}"
+    assert body["pending_update_count"] == 2
+    assert body["last_error_message"] == "Wrong response from the webhook: 404 Not Found"
+    assert body["webhook_status"] == "ok"
+
+
+async def test_test_telegram_survives_missing_webhook_info(
+    client: AsyncClient, superadmin: dict, telegram
+) -> None:
+    """getWebhookInfo недоступен через прокси: тест доставки всё равно отвечает 200."""
+    workspace = await create_workspace(client, superadmin["token"], "Без getWebhookInfo")
+    assistant = await create_assistant(
+        client,
+        superadmin["token"],
+        workspace["id"],
+        name="Без getWebhookInfo",
+        bot_token=VALID_BOT_TOKEN,
+        admin_ids=[CHAT_ID],
+    )
+    telegram.webhook_info_fails = True
+
+    response = await client.post(
+        f"/api/v1/workspaces/{workspace['id']}/assistants/{assistant['id']}/test-telegram",
+        headers=auth_headers(superadmin["token"]),
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["ok"] is True
+    assert body["delivered_to"] == [CHAT_ID]
+    assert body["webhook_url"] is None
+    assert body["pending_update_count"] == 0
+    assert body["last_error_message"] is None
+    assert body["webhook_status"] == assistant["webhook_status"]

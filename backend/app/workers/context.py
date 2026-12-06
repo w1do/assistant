@@ -5,6 +5,7 @@ from dataclasses import dataclass
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+import app.core.models  # noqa: F401 — регистрирует все таблицы в Base.metadata
 from app.core.config import Settings, get_settings
 from app.core.db import get_sessionmaker
 from app.core.queue import ArqJobQueue, JobQueue, NullJobQueue

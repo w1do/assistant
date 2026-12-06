@@ -16,6 +16,7 @@ from app.workers.tasks import (
     handle_update,
     index_document,
     reactivation_job,
+    recover_stale_broadcasts,
     send_broadcast,
     send_confirmation_email,
     send_invite_email,
@@ -55,6 +56,8 @@ class WorkerSettings:
     cron_jobs: ClassVar[list] = [
         cron(cleanup_expired_tokens, minute=5),
         cron(reactivation_job, minute=15),
+        # Зависшие рассылки: queued/sending без движения дольше broadcast_stale_minutes
+        cron(recover_stale_broadcasts, minute=set(range(0, 60, 5))),
     ]
     on_startup = startup
     on_shutdown = shutdown

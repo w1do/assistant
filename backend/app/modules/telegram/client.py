@@ -24,6 +24,24 @@ class BotInfo:
     username: str
 
 
+@dataclass(frozen=True)
+class WebhookInfo:
+    """Ответ getWebhookInfo: адрес регистрации, очередь апдейтов и последняя ошибка доставки."""
+
+    url: str | None
+    pending_update_count: int
+    last_error_message: str | None
+    last_error_date: int | None
+    allowed_updates: list[str] | None
+
+
+def _to_int(value: Any) -> int | None:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
 class TelegramClient:
     """Минимальный набор методов Bot API с ретраями на 429/5xx."""
 
@@ -132,6 +150,25 @@ class TelegramClient:
     async def delete_webhook(self) -> bool:
         await self._call("deleteWebhook", {"drop_pending_updates": False})
         return True
+
+    async def get_webhook_info(self) -> WebhookInfo:
+        """Текущая регистрация webhook по данным Telegram (getWebhookInfo)."""
+        result = await self._call("getWebhookInfo")
+        data = result if isinstance(result, dict) else {}
+        url = data.get("url")
+        last_error_message = data.get("last_error_message")
+        allowed_updates = data.get("allowed_updates")
+        return WebhookInfo(
+            url=str(url) if isinstance(url, str) and url else None,
+            pending_update_count=_to_int(data.get("pending_update_count")) or 0,
+            last_error_message=str(last_error_message) if last_error_message else None,
+            last_error_date=_to_int(data.get("last_error_date")),
+            allowed_updates=(
+                [str(item) for item in allowed_updates]
+                if isinstance(allowed_updates, list)
+                else None
+            ),
+        )
 
     async def send_message(self, chat_id: int, text: str) -> dict[str, Any]:
         return await self._call("sendMessage", {"chat_id": chat_id, "text": text})

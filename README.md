@@ -19,7 +19,7 @@
 - `openspec/` — спецификации изменений (OpenSpec).
 - `docker-compose.yml` — локальный стек разработки.
 - `docker-compose.prod.yml` — production-стек для Dokploy.
-- `Makefile`, `.env.example`, `.pre-commit-config.yaml`, `.github/workflows/ci.yml`, `CHANGELOG.md`, `LICENSE`.
+- `Makefile`, `.env.example`, `.pre-commit-config.yaml`, `.github/workflows/ci.yml`, `CHANGELOG.md`, `LICENSE`, `NOTICE`.
 
 ## Локальный запуск
 
@@ -67,13 +67,17 @@ cd frontend && npx playwright install chromium   # браузер для e2e-т�
 | `QDRANT_URL` | да | Адрес Qdrant |
 | `QDRANT_API_KEY` | да в prod | Ключ API Qdrant |
 | `FRONTEND_ORIGIN` | да в prod | Origin фронтенда для CORS |
-| `TELEGRAM_WEBHOOK_BASE_URL` | да в prod | Публичный адрес для webhook Telegram |
+| `TELEGRAM_WEBHOOK_BASE_URL` | да в prod | Публичный https-адрес нашего API для webhook Telegram. Не адрес прокси Bot API: при совпадении хоста с `TELEGRAM_API_BASE_URL` активация вернёт `webhook_status = error` |
+| `TELEGRAM_API_BASE_URL` | нет | Адрес Telegram Bot API. По умолчанию — прокси Bot API для РФ (`https://agents-flow-telegram.wotdenike.workers.dev`); для прямого доступа задайте `https://api.telegram.org`, для локальных заглушек — свой адрес |
 | `OPENCODE_GO_API_KEY` | нет | Глобальный ключ LLM (можно задать ключ Workspace) |
 | `SUPERADMIN_EMAIL` | нет | Email Super-admin для `make seed` |
 | `SUPERADMIN_PASSWORD` | нет | Пароль Super-admin для `make seed` |
 | `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD` | `POSTGRES_PASSWORD` да в prod | Параметры PostgreSQL |
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_FROM_EMAIL`, `SMTP_USE_TLS` | нет | Отправка писем (приглашения, подтверждение) |
 | `RATE_LIMIT_ENABLED`, `RATE_LIMIT_REQUESTS`, `RATE_LIMIT_WINDOW_SECONDS` | нет | Лимиты запросов (нужен Redis) |
+| `BROADCAST_MAX_PER_HOUR`, `BROADCAST_MESSAGES_PER_SECOND` | нет | Лимит рассылок (по умолчанию 1 в час) и скорость отправки |
+| `BROADCAST_STALE_MINUTES` | нет | Порог зависания рассылки в минутах: старше этого времени задача ставится заново (по умолчанию 15). Задаётся через `.env`, действует на backend и worker |
+| `ESCALATION_COOLDOWN_SECONDS` | нет | Кулдаун уведомлений администраторам по одному пользователю (по умолчанию 600 секунд) |
 
 Значения секретов в README и в коммитах не указываются: используйте `.env` (он не попадает в git) или переменные окружения Dokploy.
 
@@ -106,6 +110,14 @@ docker compose -f docker-compose.prod.yml --env-file .env config -q
 
 - **Health-check:** `GET /api/v1/health`. При недоступной БД возвращает `503` с телом `{"status": "degraded", "db": "error"}`.
 - **Логи:** `make logs` локально; в Dokploy — вкладка Logs каждого сервиса (`backend`, `worker`, `migrate`).
+- **Рассылки:** старт и итог каждой рассылки пишутся в лог воркера (`Рассылка <id>: старт…`,
+  `… завершена, sent/failed/blocked`); упавшая задача переводит её в `failed`, а зависшие
+  `queued`/`sending` раз в 5 минут подхватывает cron `recover_stale_broadcasts` и досылает
+  только `pending`-получателей. Неудачная постановка в очередь возвращает `503 queue_unavailable`
+  и сразу помечает рассылку `failed` — висящих записей в `queued` не остаётся.
+- **Эскалация:** результат `notify_admins` (`delivered`/`failed`/`skipped`) логируется; если
+  уведомление ни одному администратору не доставлено, пользователь получает текст о недоступности
+  администратора вместо «Передал ваш вопрос администратору».
 - **Резервное копирование:** сохраняйте Docker-тома `postgres_data` (база), `qdrant_data` (векторный индекс) и `media_data` (загруженные файлы и аватары). Redis (`redis_data`) содержит очереди и кэш, его потеря не критична.
 
 ## Документация
@@ -120,10 +132,11 @@ docker compose -f docker-compose.prod.yml --env-file .env config -q
 - [Архитектурные решения](docs/decisions.md) — принятые решения и компромиссы.
 - [Бэклог](docs/backlog.md) — что осталось за рамками MVP.
 - [Журнал изменений](CHANGELOG.md) — версии и состав изменений.
+- [Лицензирование](docs/licensing.md) — что можно без разрешения и как его запросить.
 - [Лицензия](LICENSE) — условия использования.
 
 ## Лицензия
 
-Проект распространяется по проприетарной лицензии: все права защищены, исходный код открыт для ознакомления. Читать, изучать, запускать и изменять код можно в некоммерческих целях. Коммерческое использование — продажа, платные услуги, SaaS, включение в коммерческий продукт, обучение за плату — допускается только с предварительного письменного разрешения правообладателя (w1do) и по отдельному договору. Распространение копий и сублицензирование без разрешения запрещены. Код предоставляется «как есть», без гарантий.
+Проект распространяется по проприетарной лицензии: все права защищены, исходный код открыт для ознакомления. Читать, изучать, запускать и изменять код можно в некоммерческих целях. Коммерческое использование — продажа, платные услуги, SaaS, включение в коммерческий продукт, обучение за плату — допускается только с предварительного письменного разрешения правообладателя (w1do) и по отдельному договору. Распространение копий и сублицензирование без разрешения запрещены. Использование без предварительного письменного разрешения правообладателя запрещено. Код предоставляется «как есть», без гарантий.
 
-Полные условия — в файле [LICENSE](LICENSE).
+Полные условия — в файле [LICENSE](LICENSE), уведомление — в [NOTICE](NOTICE), памятка — в [docs/licensing.md](docs/licensing.md).

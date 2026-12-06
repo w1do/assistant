@@ -46,6 +46,10 @@
 Локально все сервисы поднимает `docker-compose.yml`; в продакшене — `docker-compose.prod.yml`
 в Dokploy за Traefik. Подробности — в [deployment.md](deployment.md).
 
+Все запросы к Telegram Bot API (`backend` и `worker`) идут через прокси для РФ; адрес задаётся
+переменной `TELEGRAM_API_BASE_URL`, путь запроса — `<base>/bot<token>/<method>`. Токен бота в
+логи не попадает.
+
 ## 2. Backend: слои и структура каталогов
 
 Каждый доменный модуль повторяет одну схему:
@@ -110,8 +114,12 @@ backend/
 | `tag_bot_user` | автотеги пользователя бота |
 | `send_broadcast` | рассылка по пользователям бота |
 
-Cron-задачи (каждый час): `cleanup_expired_tokens` в минуту 5, `reactivation_job` в
-минуту 15. Подробности эксплуатации — в [operations.md](operations.md).
+Cron-задачи: `cleanup_expired_tokens` каждый час в минуту 5, `reactivation_job` каждый час
+в минуту 15, `recover_stale_broadcasts` каждые 5 минут. Всего воркер регистрирует 9 функций:
+6 задач и 3 cron. Подробности эксплуатации — в [operations.md](operations.md).
+
+Модели для воркера регистрируются явно в `backend/app/core/models.py`: без этого `users` не
+загружается, и вставка `broadcasts` падает с `NoReferencedTableError` (FK `created_by_id`).
 
 ## 4. Изоляция данных и векторный поиск
 
@@ -236,3 +244,4 @@ frontend/src/
 - Одна коллекция Qdrant на Workspace даёт эффект «шумного соседа»: большая база одного
   ассистента замедляет поиск у остальных ассистентов того же Workspace.
 - Аудит-лога, тарифов, квот и каналов кроме Telegram нет — см. [backlog.md](backlog.md).
+- Проект проприетарный: использование без предварительного письменного разрешения правообладателя запрещено — см. [LICENSE](../LICENSE) и [NOTICE](../NOTICE).

@@ -5,15 +5,20 @@ from datetime import timedelta
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings, get_settings
-from app.core.errors import BadRequestError, BroadcastRateLimitedError
+from app.core.errors import (
+    BadRequestError,
+    BroadcastRateLimitedError,
+    QueueUnavailableError,
+)
 from app.core.queue import JobQueue, safe_enqueue
 from app.modules.assistants.models import Assistant
 from app.modules.engagement import repository
 from app.modules.engagement.models import Broadcast
 from app.modules.users.models import User
+from app.shared.enums import BroadcastStatus
 from app.shared.time import utcnow
 from app.shared.unit_of_work import UnitOfWork
-from app.workers.jobs import JOB_SEND_BROADCAST
+from app.workers.jobs import JOB_SEND_BROADCAST, broadcast_job_id
 
 
 class CreateBroadcastAction:
@@ -58,5 +63,18 @@ class CreateBroadcastAction:
                 created_by_id=created_by.id,
                 recipients=recipients,
             )
-        await safe_enqueue(self._queue, JOB_SEND_BROADCAST, str(broadcast.id))
+        # Без задачи рассылка не выполнится никогда: не оставляем её висеть в queued.
+        enqueued = await safe_enqueue(
+            self._queue,
+            JOB_SEND_BROADCAST,
+            str(broadcast.id),
+            _job_id=broadcast_job_id(str(broadcast.id)),
+        )
+        if not enqueued:
+            broadcast.status = BroadcastStatus.FAILED
+            broadcast.finished_at = utcnow()
+            await self._session.commit()
+            raise QueueUnavailableError(
+                "Рассылка не поставлена в очередь и помечена failed, попробуйте позже"
+            )
         return broadcast

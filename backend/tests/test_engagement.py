@@ -1,14 +1,23 @@
 """Пользователи бота, теги, сообщения и рассылки."""
 
+import subprocess
+import sys
+from datetime import timedelta
+from pathlib import Path
 from uuid import UUID
 
 import pytest
 from httpx import AsyncClient
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.core.db import Base
+from app.core.queue import get_job_queue
 from app.modules.chat import repository as chat_repository
-from app.modules.engagement.models import BotUser, Broadcast
-from app.shared.enums import BroadcastStatus, MessageRole
+from app.modules.engagement.models import BotUser, Broadcast, BroadcastRecipient
+from app.shared.enums import BroadcastRecipientStatus, BroadcastStatus, MessageRole
+from app.shared.time import utcnow
+from app.workers.tasks import recover_stale_broadcasts
 from tests.conftest import (
     VALID_BOT_TOKEN,
     add_member,
@@ -387,3 +396,243 @@ async def test_tagging_skipped_without_global_key(
     async with session_factory() as session:
         bot_user = await session.get(BotUser, bot_user_id)
     assert bot_user.tags == []
+
+
+class _BrokenQueue:
+    """Очередь, которая не принимает задачи: имитация упавшего Redis."""
+
+    async def enqueue(self, job, *args, **kwargs) -> bool:
+        raise RuntimeError("redis down")
+
+
+class _AcceptingQueue:
+    """Очередь, которая принимает задачу, но не выполняет её (как живой arq)."""
+
+    def __init__(self) -> None:
+        self.jobs: list[tuple] = []
+
+    async def enqueue(self, job, *args, **kwargs) -> bool:
+        self.jobs.append((job, args, kwargs))
+        return True
+
+
+async def add_broadcast_with_recipients(
+    session_factory: async_sessionmaker[AsyncSession],
+    *,
+    assistant_id: str,
+    status: BroadcastStatus,
+    text: str,
+    recipients: list[tuple[int, BroadcastRecipientStatus]],
+    created_at=None,
+    started_at=None,
+) -> UUID:
+    async with session_factory() as session:
+        broadcast = Broadcast(
+            assistant_id=UUID(assistant_id),
+            text=text,
+            status=status,
+            total=len(recipients),
+            created_at=created_at or utcnow(),
+            started_at=started_at,
+        )
+        session.add(broadcast)
+        await session.flush()
+        for telegram_user_id, recipient_status in recipients:
+            bot_user = await session.scalar(
+                select(BotUser).where(
+                    BotUser.assistant_id == UUID(assistant_id),
+                    BotUser.telegram_user_id == telegram_user_id,
+                )
+            )
+            assert bot_user is not None
+            session.add(
+                BroadcastRecipient(
+                    broadcast_id=broadcast.id,
+                    bot_user_id=bot_user.id,
+                    status=recipient_status,
+                )
+            )
+        await session.commit()
+        return broadcast.id
+
+
+async def test_broadcast_marks_done_and_counts_recipients(
+    client: AsyncClient, superadmin: dict, session_factory, telegram
+) -> None:
+    """Успешная рассылка: статус done, счётчики и статусы получателей обновились."""
+    workspace, assistant = await setup(client, superadmin, with_token=True)
+    await add_bot_user(session_factory, assistant_id=assistant["id"], telegram_user_id=1101)
+    await add_bot_user(session_factory, assistant_id=assistant["id"], telegram_user_id=1102)
+    response = await client.post(
+        f"/api/v1/workspaces/{workspace['id']}/assistants/{assistant['id']}/broadcasts",
+        json={"text": "Новая коллекция уже в продаже"},
+        headers=auth_headers(superadmin["token"]),
+    )
+    assert response.status_code == 201, response.text
+    created = response.json()
+    detail = await client.get(
+        f"/api/v1/workspaces/{workspace['id']}/assistants/{assistant['id']}"
+        f"/broadcasts/{created['id']}",
+        headers=auth_headers(superadmin["token"]),
+    )
+    body = detail.json()
+    assert body["status"] == "done"
+    assert (body["total"], body["sent"], body["failed"], body["blocked"]) == (2, 2, 0, 0)
+    assert body["started_at"] is not None
+    assert body["finished_at"] is not None
+    assert telegram.messages_to(1101) == ["Новая коллекция уже в продаже"]
+    assert telegram.messages_to(1102) == ["Новая коллекция уже в продаже"]
+
+    async with session_factory() as session:
+        recipients = list(
+            (
+                await session.scalars(
+                    select(BroadcastRecipient).where(
+                        BroadcastRecipient.broadcast_id == UUID(body["id"])
+                    )
+                )
+            ).all()
+        )
+    assert {recipient.status for recipient in recipients} == {BroadcastRecipientStatus.SENT}
+
+
+async def test_broadcast_recipient_error_does_not_stop_others(
+    client: AsyncClient, superadmin: dict, session_factory, telegram
+) -> None:
+    """Ошибка доставки одному получателю: остальные отправлены, он попал в failed."""
+    workspace, assistant = await setup(client, superadmin, with_token=True)
+    await add_bot_user(session_factory, assistant_id=assistant["id"], telegram_user_id=1201)
+    await add_bot_user(session_factory, assistant_id=assistant["id"], telegram_user_id=1202)
+    telegram.failing_chat_ids = {1201}
+    response = await client.post(
+        f"/api/v1/workspaces/{workspace['id']}/assistants/{assistant['id']}/broadcasts",
+        json={"text": "Распродажа"},
+        headers=auth_headers(superadmin["token"]),
+    )
+    assert response.status_code == 201, response.text
+    created = response.json()
+    detail = await client.get(
+        f"/api/v1/workspaces/{workspace['id']}/assistants/{assistant['id']}"
+        f"/broadcasts/{created['id']}",
+        headers=auth_headers(superadmin["token"]),
+    )
+    body = detail.json()
+    assert body["status"] == "done"
+    assert (body["total"], body["sent"], body["failed"], body["blocked"]) == (2, 1, 1, 0)
+    assert telegram.messages_to(1201) == []
+    assert telegram.messages_to(1202) == ["Распродажа"]
+
+    async with session_factory() as session:
+        failed = await session.scalar(
+            select(BroadcastRecipient).where(
+                BroadcastRecipient.broadcast_id == UUID(body["id"]),
+                BroadcastRecipient.status == BroadcastRecipientStatus.FAILED,
+            )
+        )
+    assert failed.error and "chat not found" in failed.error
+
+
+async def test_broadcast_enqueue_failure_does_not_leave_queued(
+    client: AsyncClient, superadmin: dict, session_factory, app
+) -> None:
+    """Очередь недоступна: 503 и рассылка сразу failed, а не висит в queued."""
+    workspace, assistant = await setup(client, superadmin, with_token=True)
+    await add_bot_user(session_factory, assistant_id=assistant["id"], telegram_user_id=1301)
+    app.dependency_overrides[get_job_queue] = _BrokenQueue
+    base = f"/api/v1/workspaces/{workspace['id']}/assistants/{assistant['id']}/broadcasts"
+    response = await client.post(
+        base,
+        json={"text": "Не уйдёт"},
+        headers=auth_headers(superadmin["token"]),
+    )
+    assert response.status_code == 503
+    assert response.json()["error"]["code"] == "queue_unavailable"
+
+    listing = await client.get(base, headers=auth_headers(superadmin["token"]))
+    assert [item["status"] for item in listing.json()] == ["failed"]
+
+    # failed не блокирует новый запуск: лимит 1/час считается только по живым рассылкам.
+    app.dependency_overrides[get_job_queue] = _AcceptingQueue
+    retried = await client.post(
+        base,
+        json={"text": "Уйдёт со второй попытки"},
+        headers=auth_headers(superadmin["token"]),
+    )
+    assert retried.status_code == 201, retried.text
+    assert retried.json()["status"] == "queued"
+
+
+async def test_recover_stale_broadcasts_sends_only_pending(
+    client: AsyncClient, superadmin: dict, session_factory, telegram, worker_deps, job_queue
+) -> None:
+    """Зависшая рассылка возвращается в очередь и не дублирует доставленное."""
+    _, assistant = await setup(client, superadmin, with_token=True)
+    await add_bot_user(session_factory, assistant_id=assistant["id"], telegram_user_id=1401)
+    await add_bot_user(session_factory, assistant_id=assistant["id"], telegram_user_id=1402)
+    stale = utcnow() - timedelta(minutes=30)
+    broadcast_id = await add_broadcast_with_recipients(
+        session_factory,
+        assistant_id=assistant["id"],
+        status=BroadcastStatus.SENDING,
+        text="Досылка",
+        recipients=[
+            (1401, BroadcastRecipientStatus.SENT),
+            (1402, BroadcastRecipientStatus.PENDING),
+        ],
+        created_at=stale,
+        started_at=stale,
+    )
+
+    await recover_stale_broadcasts({"deps": worker_deps})
+
+    assert telegram.messages_to(1401) == []  # уже доставленное не повторяем
+    assert telegram.messages_to(1402) == ["Досылка"]
+    assert len(job_queue.jobs("send_broadcast")) == 1
+    async with session_factory() as session:
+        broadcast = await session.get(Broadcast, broadcast_id)
+    assert broadcast.status == BroadcastStatus.DONE
+    assert broadcast.sent == 1
+
+
+async def test_recover_stale_broadcasts_skips_fresh(
+    client: AsyncClient, superadmin: dict, session_factory, telegram, worker_deps, job_queue
+) -> None:
+    """Свежая рассылка в queued не трогается: задачу могли ещё не взять в работу."""
+    _, assistant = await setup(client, superadmin, with_token=True)
+    await add_bot_user(session_factory, assistant_id=assistant["id"], telegram_user_id=1501)
+    broadcast_id = await add_broadcast_with_recipients(
+        session_factory,
+        assistant_id=assistant["id"],
+        status=BroadcastStatus.QUEUED,
+        text="Ещё в очереди",
+        recipients=[(1501, BroadcastRecipientStatus.PENDING)],
+    )
+
+    await recover_stale_broadcasts({"deps": worker_deps})
+
+    assert job_queue.jobs("send_broadcast") == []
+    assert telegram.messages_to(1501) == []
+    async with session_factory() as session:
+        broadcast = await session.get(Broadcast, broadcast_id)
+    assert broadcast.status == BroadcastStatus.QUEUED
+
+
+def test_worker_registers_all_models() -> None:
+    """Воркер поднимает подмножество приложения: все таблицы обязаны попасть в metadata.
+
+    Без таблицы users flush рассылки падал с NoReferencedTableError и она висела в queued.
+    """
+    code = (
+        "import app.workers.main\n"
+        "from app.core.db import Base\n"
+        "print(' '.join(sorted(Base.metadata.tables)))\n"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", code],
+        cwd=Path(__file__).resolve().parents[1],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert result.stdout.split() == sorted(Base.metadata.tables)
+    assert "users" in result.stdout.split()

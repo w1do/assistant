@@ -1,9 +1,11 @@
 import {
   mapAssistant,
   mapValidateBotToken,
+  mapWebhookStatus,
   type AssistantDto,
   type AssistantUpdateInput,
   type AssistantCreateInput,
+  type WebhookStatus,
   type ValidateBotTokenDto,
 } from '@/entities/assistant'
 import type { Assistant } from '@/entities/assistant'
@@ -197,6 +199,10 @@ export interface TestTelegramResult {
   ok: boolean
   deliveredTo: number[]
   failed: { chatId: number; error: string }[]
+  webhookUrl: string | null
+  pendingUpdateCount: number
+  lastErrorMessage: string | null
+  webhookStatus: WebhookStatus
 }
 
 export async function testTelegram(
@@ -207,6 +213,10 @@ export async function testTelegram(
     ok: boolean
     delivered_to?: number[]
     failed?: { chat_id: number; error: string }[]
+    webhook_url?: string | null
+    pending_update_count?: number
+    last_error_message?: string | null
+    webhook_status?: string
   }>(
     endpoints.assistants.testTelegram(workspaceId, assistantId),
     { method: 'POST' },
@@ -219,5 +229,9 @@ export async function testTelegram(
       chatId: failure.chat_id,
       error: failure.error,
     })),
+    webhookUrl: data.webhook_url ?? null,
+    pendingUpdateCount: data.pending_update_count ?? 0,
+    lastErrorMessage: data.last_error_message ?? null,
+    webhookStatus: mapWebhookStatus(data.webhook_status ?? 'none'),
   }
 }

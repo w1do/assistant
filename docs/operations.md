@@ -71,6 +71,7 @@ Cron-задачи выполняются каждый час (время UTC):
 |---|---|---|
 | `cleanup_expired_tokens` | :05 | удаляет refresh-токены, истёкшие более суток назад или отозванные более суток назад; токены подтверждения email, истёкшие сейчас или использованные более суток назад; `processed_updates` старше `PROCESSED_UPDATE_RETENTION_DAYS` (7 дней) |
 | `reactivation_job` | :15 | рассылает сообщения пользователям, молчащим дольше `reactivation_days` у ассистентов с включённой реактивацией; одно сообщение на период молчания |
+| `recover_stale_broadcasts` | каждые 5 минут (:00, :05, …) | ставит заново рассылки в `queued`/`sending` без движения дольше `BROADCAST_STALE_MINUTES` (по умолчанию 15); отправка идёт только по `pending`-получателям |
 
 Если Redis недоступен, приложение работает без очереди: `NullJobQueue` (`app.state.job_queue`)
 ничего не ставит, фоновые задачи не выполняются, ответы вебхука всё равно `{"ok": true}`.
@@ -156,6 +157,7 @@ docker compose exec worker arq --check app.workers.main.WorkerSettings
 |---|---|
 | `503` на `/api/v1/health` | доступность `postgres`, `DATABASE_URL`, успешность `migrate` (раздел 1) |
 | Бот не отвечает, в Telegram тишина | `webhook_status` и `webhook_error` в карточке ассистента; `TELEGRAM_WEBHOOK_BASE_URL` — публичный https; секрет вебхука; жив ли `worker` (`arq --check`); доступен ли Redis |
+| `webhook_status = ok`, но пользователи бота не появляются | Telegram отвечает `200` на `setWebhook` при любом адресе, поэтому проверяйте фактическую регистрацию через `getWebhookInfo`. Вызов: `curl <TELEGRAM_API_BASE_URL>/bot<token>/getWebhookInfo`. Поля `url` (адрес, на который Telegram шлёт апдейты, должен совпадать с `<TELEGRAM_WEBHOOK_BASE_URL>/api/v1/telegram/webhook/<assistant_id>`), `pending_update_count` (сколько апдейтов ждёт доставки) и `last_error_message` (последняя ошибка доставки, например `404` или `Connection refused`). Адрес вебхука не должен совпадать с адресом прокси Bot API: в этом случае активация уже вернёт `webhook_status = error` |
 | Вебхук отвечает `403` | не совпадает `assistant.webhook_secret`: токен бота перевыпущен или ассистент пересоздан — перерегистрировать webhook (выключить и включить ассистента) |
 | Вебхук отвечает `404` | в URL другой `assistant_id`, чем в базе; после удаления ассистента Telegram продолжает доставлять обновления |
 | Ответы «Извините, временно не могу ответить…» | не задан ключ LLM: проверить ключ Workspace и `OPENCODE_GO_API_KEY`, а также `OPENCODE_GO_BASE_URL`; в логах — эскалация с причиной `llm_not_configured` |
@@ -164,10 +166,74 @@ docker compose exec worker arq --check app.workers.main.WorkerSettings
 | Документ долго в `processing` | воркер не выполняет задачи: Redis, очередь, `max_tries`; смотреть логи `worker` |
 | `429 rate_limited` на входе или регистрации | лимиты `RATE_LIMIT_REQUESTS` / `RATE_LIMIT_WINDOW_SECONDS`, всплеск с одного IP; при недоступном Redis лимиты не работают |
 | Рассылка `failed` или часть получателей `blocked` | токен бота не читается (см. `ENCRYPTION_KEY`), пользователи заблокировали бота — это ожидаемо, рассылка продолжается для остальных |
-| `409 broadcast_rate_limited` | прошло меньше часа с предыдущей рассылки этого ассистента |
+| `409 broadcast_rate_limited` | прошло меньше часа с предыдущей рассылки этого ассистента; `failed`, `cancelled` и `draft` лимит не блокируют |
+| `503 queue_unavailable` при создании рассылки | Redis или arq недоступны: постановка не удалась, рассылка сразу помечена `failed` — создать заново после восстановления Redis |
+| Рассылка висит в `queued` или `sending` дольше 15 минут | worker не разбирает очередь или не может выполнить задачу; cron `recover_stale_broadcasts` поставит её заново сам — в логе `worker` строка `Рассылка <id> зависла в статусе … задача … поставлена заново` (если задача уже в очереди или работе, — `… уже в очереди или в работе`); повторно создавать рассылку не нужно |
+| Пользователь получает «Не смог передать вопрос администратору» | ни одному администратору не доставлено уведомление: в логе `backend` при `no_admins` — строка `Эскалация: у ассистента <id> не заданы admin_ids`; если все отправки упали — строки `Эскалация ассистента <id>: администратор <admin_id> не получил уведомление: <ошибка>` |
+| Пользователь получает «уже передан администратору», хотя ответа нет | кулдаун `ESCALATION_COOLDOWN_SECONDS` (600 с) подавляет повторные уведомления по одному пользователю; это штатно |
 | Сессия «слетает» | срок refresh-сессии, путь cookie `/api/v1/auth`, флаг `Secure` при работе по http, смена `SECRET_KEY` |
 | Очередь не разбирается после рестарта | невыполненные задачи с `max_tries` уже исчерпаны — повторить действие вручную (переиндексация документа, повторная рассылка) |
 | Растёт база | история диалогов хранится бессрочно; чистятся только токены и `processed_updates` — см. [backlog.md](backlog.md) |
+
+### Диагностика регистрации webhook
+
+Активация ассистента проверяет регистрацию так (`backend/app/modules/telegram/webhook.py`):
+
+1. Если хост `TELEGRAM_WEBHOOK_BASE_URL` совпадает с хостом `TELEGRAM_API_BASE_URL`, `setWebhook`
+   не вызывается, а ассистент получает `webhook_status = error` с текстом «TELEGRAM_WEBHOOK_BASE_URL
+   указывает на прокси Bot API, а не на API приложения: вебхук зарегистрирован на чужой адрес».
+2. Иначе вызывается `setWebhook`, затем `getWebhookInfo`. Если `url` пуст или отличается от
+   ожидаемого адреса, ассистент получает `webhook_status = error`, а `webhook_error` содержит
+   фактический адрес и, при наличии, `last_error_message` от Telegram (не длиннее 500 символов).
+
+Кнопка «Проверить в Telegram» (`POST .../test-telegram`) дополнительно показывает адрес
+вебхука, число ожидающих апдейтов, `last_error_message` и статус регистрации. Ошибка
+`getWebhookInfo` не блокирует отправку тестового сообщения.
+
+#### Локальная проверка через временный туннель
+
+Telegram не достучится до `localhost`, поэтому для локального стенда нужен публичный адрес.
+Пример с quick tunnel Cloudflare:
+
+```bash
+docker run -d --name assistent-tunnel --add-host=host.docker.internal:host-gateway \
+  cloudflare/cloudflared:latest tunnel --url http://host.docker.internal:8011
+docker logs assistent-tunnel 2>&1 | grep -o 'https://[a-z0-9-]*\.trycloudflare\.com'
+```
+
+Полученный адрес задайте в `TELEGRAM_WEBHOOK_BASE_URL` (`.env`), затем:
+
+```bash
+docker compose up -d backend
+```
+
+и заново активируйте ассистента в панели. Адрес `*.trycloudflare.com` меняется при пересоздании
+контейнера туннеля: после каждого пересоздания его нужно снова прописать в `.env` и повторно
+активировать ассистента, иначе webhook останется зарегистрирован на старый адрес. Туннель после
+проверки остановите и удалите: `docker rm -f assistent-tunnel`.
+
+### Диагностика рассылок
+
+Жизненный цикл: `draft` → `queued` (запись создана, задача в очереди) → `sending` (воркер
+взял задачу) → `done` / `failed` / `cancelled`. Старт и итог пишутся в лог воркера:
+
+```bash
+docker compose logs worker | grep "Рассылка <broadcast_id>"
+```
+
+Строки: `Рассылка <id>: старт, получателей N из M`, `Рассылка <id>: завершена, sent=… failed=… blocked=…`.
+Исключение логируется с traceback, после чего рассылка становится `failed`. Ошибки отдельных
+получателей — `failed` (ошибка Bot API) или `blocked` (бот заблокирован пользователем).
+
+Проверить состояние в базе:
+
+```sql
+SELECT id, status, total, sent, failed, blocked, created_at, started_at, finished_at
+FROM broadcasts ORDER BY created_at DESC LIMIT 20;
+```
+
+Повторный запуск задачи (вручную или через cron) досылает только получателей со статусом
+`pending`, уже доставленные сообщения не отправляются повторно.
 
 ## 7. Регулярные проверки
 

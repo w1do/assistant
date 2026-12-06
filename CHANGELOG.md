@@ -3,6 +3,44 @@
 Формат — [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/). Версия соответствует
 состоянию MVP платформы; проект не публикуется в пакетных реестрах.
 
+## [Unreleased]
+
+### Fixed
+
+- **Рассылки не выполнялись.** Задача `send_broadcast` падала на первом же `commit` с
+  `NoReferencedTableError: broadcasts.created_by_id → users.id`: воркер поднимает подмножество
+  приложения, и таблица `users` не попадала в `Base.metadata`. Модели теперь регистрируются
+  централизованно (`app/core/models.py`), а тест сверяет набор таблиц воркера с полным.
+- **Наблюдаемость рассылок.** Старт и завершение пишутся в лог (`id`, число получателей,
+  `sent/failed/blocked`), исключение логируется с traceback, а рассылка переводится в `failed`
+  вместо вечного `queued`. Неудачная постановка задачи в очередь (`safe_enqueue` теперь возвращает
+  `bool`, `NullJobQueue` бросает `QueueUnavailableError`) возвращает `503 queue_unavailable` и
+  сразу помечает рассылку `failed`.
+- **Восстановление зависших рассылок.** Cron `recover_stale_broadcasts` каждые 5 минут берёт
+  `queued`/`sending` без движения дольше `BROADCAST_STALE_MINUTES` (по умолчанию 15) и ставит
+  задачу с постоянным `_job_id`; отправка идёт только по `pending`-получателям, поэтому дублей нет.
+- **Лимит 1/час.** `failed`-рассылка больше не блокирует новый запуск, как и `cancelled`/`draft`.
+- **Честный ответ при эскалации.** Текст пользователю выбирается по `EscalationOutcome`: если
+  уведомление ни одному администратору не доставлено (`admin_ids` пуст или все отправки упали),
+  бот сообщает о недоступности администратора и пишет warning в лог; при кулдауне — «уже передан».
+  `notify_admins` логирует доставку, ошибки по каждому `admin_id` и пропуск по кулдауну.
+- **Проверка регистрации webhook.** Telegram отвечает `200` на `setWebhook` при любом адресе, поэтому
+  ассистент получал `webhook_status = ok`, пока апдейты уходили на `404`. Теперь после `setWebhook`
+  вызывается `getWebhookInfo`, и адрес сверяется с ожидаемым. При пустом или чужом адресе статус
+  `error`, а `webhook_error` содержит фактический адрес и `last_error_message` (не длиннее 500 символов).
+- **Прокси Bot API в `TELEGRAM_WEBHOOK_BASE_URL`.** Если хост этой переменной совпадает с хостом
+  `TELEGRAM_API_BASE_URL`, `setWebhook` не вызывается, а ассистент получает `webhook_status = error`
+  с пояснением.
+- **«Проверить в Telegram».** Ответ `test-telegram` дополнен полями `webhook_url`,
+  `pending_update_count`, `last_error_message` и `webhook_status`; ошибка `getWebhookInfo` не блокирует
+  отправку тестового сообщения.
+
+### Docs
+
+- `docs/operations.md`: диагностика webhook и локальный туннель; `docs/api.md`: поля `test-telegram`
+  и регистрация webhook; `README.md`, `docs/deployment.md`, `.env.example`: уточнено назначение
+  `TELEGRAM_WEBHOOK_BASE_URL`.
+
 ## [0.3.0] - 2026-12-05
 
 ### Added
@@ -54,6 +92,9 @@
   CI дополнительно прогоняет цикл upgrade → downgrade → upgrade на sqlite.
 - REST API собрано под префиксом `/api/v1`, все ошибки приходят в едином конверте
   `{"error": {"code", "message", "details"}}`.
+- Доступ к Telegram Bot API идёт через прокси для РФ. Адрес задаёт переменная
+  `TELEGRAM_API_BASE_URL`, по умолчанию — прокси `https://agents-flow-telegram.wotdenike.workers.dev`;
+  прямой доступ `https://api.telegram.org` включается переопределением переменной.
 
 ### Security
 
