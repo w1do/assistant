@@ -1,0 +1,138 @@
+[
+  {
+    "relativePath": "README.md",
+    "summary": "Обзор проекта Assistent: стек, структура репозитория, локальный запуск, переменные окружения, тесты, развёртывание в Dokploy, документация и лицензия (проприетарная).",
+    "role": "doc",
+    "contentHash": "c8aded9e0d568b8a51b34058f78e078909a23b628014e54f362ff1511695096f",
+    "author": "agent",
+    "updatedAt": "2026-12-06T01:44:05.499Z"
+  },
+  {
+    "relativePath": "backend/app/core/rbac.py",
+    "summary": "RBAC: текущий пользователь, доступ к Workspace по членству, зависимости WorkspaceMember/Admin/Owner; superadmin = owner везде.",
+    "role": "module",
+    "contentHash": "b1170bacea8c84b18267229f9eddffb1372f0c9d34dcb8fd312e4879441274c6",
+    "author": "agent",
+    "updatedAt": "2026-12-05T17:35:36.484Z"
+  },
+  {
+    "relativePath": "backend/app/main.py",
+    "summary": "FastAPI entrypoint: подключает роутеры модулей под /api/v1, обработчики ошибок {error:{code,message,details}}, health (503 degraded).",
+    "role": "entry",
+    "contentHash": "11b21b62db24e7e938c8816f4fac0fac5c58916740865dd4c17dece623378a45",
+    "author": "agent",
+    "updatedAt": "2026-12-05T17:35:36.473Z"
+  },
+  {
+    "relativePath": "backend/app/modules/telegram/client.py",
+    "summary": "HTTP-клиент Bot API: методы getMe, setWebhook, deleteWebhook, getWebhookInfo, sendMessage; токен не попадает в логи и тексты ошибок.",
+    "role": "module",
+    "contentHash": "b8775822959005e5614235160e72b061eead216c13478582a3226fea2d31c686",
+    "author": "agent",
+    "updatedAt": "2026-12-06T00:26:15.274Z"
+  },
+  {
+    "relativePath": "backend/app/modules/telegram/webhook.py",
+    "summary": "Регистрация webhook: отказ при совпадении хоста с прокси Bot API и сверка фактического url через getWebhookInfo; ошибки пишет в карточку ассистента.",
+    "role": "module",
+    "contentHash": "c11df9e5a3b50f05704d9b967234470ed65afdbf8317b88d9e89864a86d5b1f9",
+    "author": "agent",
+    "updatedAt": "2026-12-06T00:26:15.246Z"
+  },
+  {
+    "relativePath": "backend/app/workers/main.py",
+    "summary": "arq worker: индексация документов, автотеги, рассылки; cron чистки токенов (мин. 5) и реактивации (мин. 15) каждый час.",
+    "role": "entry",
+    "contentHash": "e15293c7134c4bd1e25abe925d3ac61052c4d7b87f8da48b183d851086e3f127",
+    "author": "agent",
+    "updatedAt": "2026-12-05T17:35:36.491Z"
+  },
+  {
+    "relativePath": "backend/tests/test_telegram_client_base_url.py",
+    "summary": "Офлайн-тесты базового URL Bot API: путь /bot<token>/getMe через MockTransport, хвостовой слеш, дефолт Settings = прокси для РФ.",
+    "role": "test",
+    "contentHash": "ed0fb6bd0e3793f205bf1c9c6b74fdc9fb9aade444f48e60f1933768dd5942bc",
+    "author": "agent",
+    "updatedAt": "2026-12-05T23:55:04.731Z"
+  },
+  {
+    "relativePath": "docker-compose.prod.yml",
+    "summary": "Прод-стек для Dokploy: postgres, redis, qdrant, migrate one-shot, backend, worker, frontend; Traefik в dokploy-network, без ports.",
+    "role": "config",
+    "contentHash": "c54a28aae951bf63c34588a0ba73f02ba65d69a4e05711fa98801f54873344ec",
+    "author": "agent",
+    "updatedAt": "2026-12-05T17:35:36.498Z"
+  },
+  {
+    "relativePath": "docs/api.md",
+    "summary": "Справочник REST API: 47 маршрутов по модулям, роли, формат ошибок, пагинация, схема аутентификации.",
+    "role": "doc",
+    "contentHash": "8b754614683a91bc87063494a6ed83dc880ee9b8136651c5971937ad131e7853",
+    "author": "agent",
+    "updatedAt": "2026-12-05T19:07:46.469Z"
+  },
+  {
+    "relativePath": "docs/architecture.md",
+    "summary": "Архитектура: модули backend, воркеры arq, PostgreSQL/Redis/Qdrant, фронтенд FSD, поток сообщения Telegram, изоляция ws_{id}.",
+    "role": "doc",
+    "contentHash": "051ed2b5ff96c7dcf67fc29c0f52c5d65bb377583211b34e0a1bb31a2fa23023",
+    "author": "agent",
+    "updatedAt": "2026-12-05T19:07:46.457Z"
+  },
+  {
+    "relativePath": "docs/deployment.md",
+    "summary": "Деплой dev и prod в Dokploy: env, one-shot миграции, Traefik и dokploy-network, сид superadmin, чек-лист и откат.",
+    "role": "doc",
+    "contentHash": "b35b3ba26fa4cd943bdbaaf6756b93cca3b720c12a3daa0317fe1e36a4396822",
+    "author": "agent",
+    "updatedAt": "2026-12-05T19:07:46.480Z"
+  },
+  {
+    "relativePath": "docs/licensing.md",
+    "summary": "Памятка по лицензированию: что разрешено без согласования, что требует письменного разрешения w1do, как его запросить через GitHub, чек-лист и сторонние зависимости.",
+    "role": "doc",
+    "contentHash": "3348afe7a1030d7c72b622325d0e333d749a01dcbb57bd3c43a864c8e03b4c70",
+    "author": "agent",
+    "updatedAt": "2026-12-06T01:44:05.487Z"
+  },
+  {
+    "relativePath": "docs/operations.md",
+    "summary": "Эксплуатация: health и 503, логи, cron, ретраи, бэкапы томов, ротация SECRET_KEY и ENCRYPTION_KEY, инциденты.",
+    "role": "doc",
+    "contentHash": "56494c38a5f7fb08e61a737f0667591a5bd19edae48bb943e79019fae61d8420",
+    "author": "agent",
+    "updatedAt": "2026-12-05T19:07:46.490Z"
+  },
+  {
+    "relativePath": "docs/security.md",
+    "summary": "Модель безопасности: шифрование токенов, хеши refresh, RBAC, rate limit, секреты и gitleaks, прод-требования.",
+    "role": "doc",
+    "contentHash": "8e79709d35f7fe5b965532693f6a33fce6a7244fbc27a524c008b13e792bfc72",
+    "author": "agent",
+    "updatedAt": "2026-12-05T19:07:46.500Z"
+  },
+  {
+    "relativePath": "docs/testing.md",
+    "summary": "Тесты и проверки: pytest, vitest, Playwright, lint и typecheck, CI с лимитом 10 минут, pre-commit; что не покрыто.",
+    "role": "doc",
+    "contentHash": "eea9bb0b884e79e25e34bbd0f23209071b48c6ab6e897312037d063713a445d7",
+    "author": "agent",
+    "updatedAt": "2026-12-05T19:07:46.508Z"
+  },
+  {
+    "relativePath": "frontend/src/features/assistants/ui/telegram-test-button.tsx",
+    "summary": "Кнопка «Проверить в Telegram»: тестовая отправка и диагностика webhook (адрес, очередь апдейтов, ошибка доставки, статус).",
+    "role": "module",
+    "contentHash": "f13f4d888865ec113f00db259eb8c409b3b6fd924dcc13f4c3b9dbe1e5c57e52",
+    "author": "agent",
+    "updatedAt": "2026-12-06T00:26:15.300Z"
+  },
+  {
+    "relativePath": "frontend/src/pages/assistant.tsx",
+    "summary": "Страница ассистента: вкладки настроек, базы знаний, тест-чата, пользователей, рассылок, реактивации; Editor видит урезанный набор.",
+    "role": "module",
+    "contentHash": "c6be69b26a117539e5a68dbe3829ef1318e2c0290c62f5f06213b74e5ae341a2",
+    "author": "agent",
+    "updatedAt": "2026-12-05T17:35:36.513Z"
+  }
+]
