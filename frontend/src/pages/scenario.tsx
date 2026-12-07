@@ -89,8 +89,8 @@ export function ScenarioPage() {
   const canManage = workspaceQuery.data ? workspaceQuery.data.role !== 'editor' : false
 
   return (
-    <div className="space-y-6">
-      <div>
+    <div className="flex flex-col gap-3 lg:min-h-0 lg:flex-1">
+      <div className="shrink-0">
         <Link
           to={`/workspaces/${workspaceId}?tab=scenarios`}
           className="inline-flex items-center gap-1.5 text-xs text-muted-foreground transition-colors hover:text-foreground"
@@ -99,14 +99,14 @@ export function ScenarioPage() {
           Сценарии проекта
         </Link>
 
-        <div className="mt-4 flex flex-wrap items-center gap-4">
-          <span className="flex size-12 items-center justify-center rounded-2xl border border-white/12 bg-linear-to-br from-primary/35 to-sky-400/15 text-primary">
+        <div className="mt-2 flex items-center gap-3">
+          <span className="flex size-10 items-center justify-center rounded-xl border border-white/12 bg-linear-to-br from-primary/35 to-sky-400/15 text-primary">
             <Workflow className="size-5" aria-hidden />
           </span>
 
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2.5">
-              <h1 className="truncate text-2xl font-semibold tracking-tight text-foreground">
+              <h1 className="truncate text-xl font-semibold tracking-tight text-foreground">
                 {scenario.name}
               </h1>
               <Badge

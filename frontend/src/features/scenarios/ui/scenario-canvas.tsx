@@ -260,8 +260,8 @@ export function ScenarioCanvas({ workspaceId, scenario, canManage }: ScenarioCan
   const publishDisabled = isSaving || isPublishBlocked || scenario.isReadOnly
 
   return (
-    <div className="space-y-4">
-      <div className="glass-panel flex flex-wrap items-center justify-between gap-2 rounded-2xl p-2.5">
+    <div className="flex flex-col gap-3 lg:min-h-0 lg:flex-1">
+      <div className="glass-panel flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-2xl p-2.5">
         <div className="flex flex-wrap items-center gap-1.5">
           {canEdit ? (
             <>
@@ -399,25 +399,25 @@ export function ScenarioCanvas({ workspaceId, scenario, canManage }: ScenarioCan
       </div>
 
       {canManage && scenario.isReadOnly ? (
-        <FieldHint className="mt-0">
+        <FieldHint className="mt-0 shrink-0">
           Сценарий доступен только для чтения: лимит тарифа понижен. Правка графа, сохранение и
           публикация недоступны — тест-чат работает с текущим черновиком.
         </FieldHint>
       ) : canManage ? (
-        <FieldHint className="mt-0">
+        <FieldHint className="mt-0 shrink-0">
           Потяните линию от кнопки или от нижнего выхода ноды к следующей ноде. Режим связи и
           ветвление меняются в панели свойств справа. Публикация заблокирована, пока панель проверки
           находит ошибки.
         </FieldHint>
       ) : (
-        <FieldHint className="mt-0">
+        <FieldHint className="mt-0 shrink-0">
           Роль «Редактор»: холст доступен только для просмотра — правка и публикация скрыты.
           Тест-чат запускается с текущего графа.
         </FieldHint>
       )}
 
-      <div className="flex flex-col gap-4 lg:flex-row">
-        <div className="h-[68vh] min-h-[540px] flex-1 overflow-hidden rounded-3xl border border-white/10 bg-white/[0.02]">
+      <div className="flex flex-col gap-3 lg:min-h-0 lg:flex-1 lg:flex-row">
+        <div className="h-[55vh] min-h-[320px] overflow-hidden rounded-2xl border border-white/10 bg-white/[0.02] lg:h-auto lg:min-h-0 lg:flex-1">
           <ReactFlow<BuilderNode, BuilderEdge>
             nodes={graph.nodes}
             edges={graph.edges}
@@ -465,7 +465,7 @@ export function ScenarioCanvas({ workspaceId, scenario, canManage }: ScenarioCan
           </ReactFlow>
         </div>
 
-        <aside className="flex w-full shrink-0 flex-col gap-4 lg:w-80">
+        <aside className="flex w-full shrink-0 flex-col gap-3 lg:w-80 lg:min-h-0">
           <ScenarioValidationPanel
             issues={issues}
             canManage={canEdit}

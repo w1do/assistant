@@ -1,4 +1,4 @@
-import { ChevronRight, Menu } from 'lucide-react'
+import { ChevronRight, Menu, PanelLeftClose, PanelLeftOpen } from 'lucide-react'
 import { useParams } from 'react-router-dom'
 
 import { useWorkspaces } from '@/features/workspaces/hooks'
@@ -6,7 +6,13 @@ import { Button } from '@/shared/ui/button'
 
 import { ProfileMenu } from './app-sidebar'
 
-export function AppTopbar({ onOpenSidebar }: { onOpenSidebar: () => void }) {
+interface AppTopbarProps {
+  onOpenSidebar: () => void
+  sidebarCollapsed: boolean
+  onToggleSidebar: () => void
+}
+
+export function AppTopbar({ onOpenSidebar, sidebarCollapsed, onToggleSidebar }: AppTopbarProps) {
   const { workspaceId } = useParams<{ workspaceId: string }>()
   const { data: workspaces } = useWorkspaces()
   const current = workspaces?.find((workspace) => workspace.id === workspaceId)
@@ -16,11 +22,23 @@ export function AppTopbar({ onOpenSidebar }: { onOpenSidebar: () => void }) {
       <Button
         variant="ghost"
         size="icon"
-        className="md:hidden"
+        className="lg:hidden"
         onClick={onOpenSidebar}
         aria-label="Открыть навигацию"
       >
         <Menu />
+      </Button>
+
+      <Button
+        variant="ghost"
+        size="icon"
+        className="hidden lg:inline-flex"
+        onClick={onToggleSidebar}
+        aria-label={sidebarCollapsed ? 'Развернуть боковую панель' : 'Свернуть боковую панель'}
+        aria-expanded={!sidebarCollapsed}
+        aria-controls="app-sidebar"
+      >
+        {sidebarCollapsed ? <PanelLeftOpen aria-hidden /> : <PanelLeftClose aria-hidden />}
       </Button>
 
       <div className="flex min-w-0 items-center gap-2 text-sm">
@@ -38,7 +56,7 @@ export function AppTopbar({ onOpenSidebar }: { onOpenSidebar: () => void }) {
         )}
       </div>
 
-      <div className="ml-auto flex items-center gap-2 md:hidden">
+      <div className="ml-auto flex items-center gap-2 lg:hidden">
         <ProfileMenu compact />
       </div>
     </header>
