@@ -51,6 +51,11 @@ class Settings(BaseSettings):
     history_limit: int = 10
     escalation_cooldown_seconds: int = 600
 
+    # Сценарии ответов: классификатор интентов работает с таймаутом и кэшем
+    scenario_intent_timeout_seconds: float = 2.5
+    scenario_intent_cache_ttl_seconds: int = 300
+    scenario_intent_min_confidence: float = 0.5
+
     # Rate limit (fixed window в Redis)
     rate_limit_enabled: bool = True
     rate_limit_requests: int = 10

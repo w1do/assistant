@@ -176,20 +176,35 @@ class TelegramClient:
             ),
         )
 
-    async def send_message(self, chat_id: int, text: str) -> dict[str, Any]:
-        """Отправляет markdown как HTML Bot API; длинный текст — несколькими сообщениями."""
+    async def send_message(
+        self,
+        chat_id: int,
+        text: str,
+        *,
+        reply_markup: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Отправляет markdown как HTML Bot API; длинный текст — несколькими сообщениями.
+
+        Клавиатура сценария крепится к последней части, иначе она повиснет на обрезке.
+        """
+        parts = split_message_html(markdown_to_telegram_html(text))
         result: dict[str, Any] = {}
-        for part in split_message_html(markdown_to_telegram_html(text)):
-            answer = await self._send_html_part(chat_id, part)
+        for index, part in enumerate(parts):
+            markup = reply_markup if index == len(parts) - 1 else None
+            answer = await self._send_html_part(chat_id, part, markup)
             result = answer if isinstance(answer, dict) else {}
         return result
 
-    async def _send_html_part(self, chat_id: int, html_text: str) -> Any:
+    async def _send_html_part(
+        self, chat_id: int, html_text: str, reply_markup: dict[str, Any] | None = None
+    ) -> Any:
         payload: dict[str, Any] = {
             "chat_id": chat_id,
             "text": html_text,
             "parse_mode": "HTML",
         }
+        if reply_markup is not None:
+            payload["reply_markup"] = reply_markup
         try:
             return await self._call("sendMessage", payload)
         except TelegramError as exc:
@@ -199,8 +214,23 @@ class TelegramClient:
             "Telegram API: разметка не разобрана в чате %s, повтор без parse_mode", chat_id
         )
         return await self._call(
-            "sendMessage", {"chat_id": chat_id, "text": html_to_plain(html_text)}
+            "sendMessage",
+            {
+                "chat_id": chat_id,
+                "text": html_to_plain(html_text),
+                **({"reply_markup": reply_markup} if reply_markup is not None else {}),
+            },
         )
+
+    async def answer_callback_query(
+        self, callback_query_id: str, text: str | None = None
+    ) -> dict[str, Any]:
+        """Гасит индикатор загрузки и ошибку Telegram «query is too old» не поднимает."""
+        payload: dict[str, Any] = {"callback_query_id": callback_query_id}
+        if text:
+            payload["text"] = text
+        result = await self._call("answerCallbackQuery", payload)
+        return result if isinstance(result, dict) else {}
 
     async def send_chat_action(self, chat_id: int, action: str = "typing") -> dict[str, Any]:
         return await self._call("sendChatAction", {"chat_id": chat_id, "action": action})

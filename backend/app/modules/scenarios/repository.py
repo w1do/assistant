@@ -1,11 +1,18 @@
 """Запросы к таблицам сценариев."""
 
+from datetime import datetime
 from uuid import UUID
 
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.modules.scenarios.models import Scenario, ScenarioActivation, ScenarioVersion
+from app.modules.scenarios.models import (
+    IntentLog,
+    Scenario,
+    ScenarioActivation,
+    ScenarioDialogState,
+    ScenarioVersion,
+)
 from app.shared.enums import ScenarioStatus
 
 
@@ -111,3 +118,79 @@ async def create_activation(session: AsyncSession, **fields) -> ScenarioActivati
     session.add(activation)
     await session.flush()
     return activation
+
+
+def active_scenarios_stmt(workspace_id: UUID, assistant_id: UUID):
+    """Опубликованные и включённые у ассистента сценарии с их активной версией."""
+    return (
+        select(ScenarioActivation, Scenario, ScenarioVersion)
+        .join(Scenario, Scenario.id == ScenarioActivation.scenario_id)
+        .join(
+            ScenarioVersion,
+            and_(
+                ScenarioVersion.scenario_id == Scenario.id,
+                ScenarioVersion.version_number == Scenario.current_version,
+            ),
+        )
+        .where(
+            ScenarioActivation.workspace_id == workspace_id,
+            ScenarioActivation.assistant_id == assistant_id,
+            ScenarioActivation.is_enabled.is_(True),
+            Scenario.status == ScenarioStatus.PUBLISHED,
+        )
+        .order_by(ScenarioActivation.position.asc(), ScenarioActivation.created_at.asc())
+    )
+
+
+async def list_active_scenarios(
+    session: AsyncSession, *, workspace_id: UUID, assistant_id: UUID
+) -> list[tuple[ScenarioActivation, Scenario, ScenarioVersion]]:
+    rows = await session.execute(active_scenarios_stmt(workspace_id, assistant_id))
+    return [(activation, scenario, version) for activation, scenario, version in rows.all()]
+
+
+async def create_intent_log(session: AsyncSession, **fields) -> IntentLog:
+    entry = IntentLog(**fields)
+    session.add(entry)
+    await session.flush()
+    return entry
+
+
+async def save_dialog_snapshot(
+    session: AsyncSession,
+    *,
+    workspace_id: UUID,
+    assistant_id: UUID,
+    scenario_id: UUID | None,
+    chat_id: int,
+    current_node_id: str | None,
+    collected_fields: dict[str, str],
+    expires_at: datetime | None,
+) -> ScenarioDialogState:
+    """Заявка из сценария: собранные поля сохраняются в снимке состояния диалога."""
+    state = await session.scalar(
+        select(ScenarioDialogState).where(
+            ScenarioDialogState.assistant_id == assistant_id,
+            ScenarioDialogState.chat_id == chat_id,
+        )
+    )
+    if state is None:
+        state = ScenarioDialogState(
+            workspace_id=workspace_id,
+            assistant_id=assistant_id,
+            scenario_id=scenario_id,
+            chat_id=chat_id,
+            current_node_id=current_node_id,
+            awaiting_input=False,
+            collected_fields=dict(collected_fields),
+            expires_at=expires_at,
+        )
+        session.add(state)
+    else:
+        state.scenario_id = scenario_id
+        state.current_node_id = current_node_id
+        state.awaiting_input = False
+        state.collected_fields = dict(collected_fields)
+        state.expires_at = expires_at
+    await session.flush()
+    return state

@@ -25,6 +25,11 @@ from app.modules.chat.prompts import (
 )
 from app.modules.engagement import repository as engagement_repository
 from app.modules.engagement.models import BotUser
+from app.modules.scenarios.runtime import (
+    ScenarioDeps,
+    handle_scenario_callback,
+    handle_scenario_message,
+)
 from app.modules.telegram.client import TelegramClient
 from app.modules.workspaces.models import Workspace
 from app.shared.cache import Cache
@@ -87,6 +92,13 @@ async def handle_update(deps: HandlerDeps, assistant_id: UUID, update: dict) -> 
             await _apply_membership(session, assistant, update["my_chat_member"])
             return
 
+        callback = update.get("callback_query")
+        if isinstance(callback, dict):
+            await _handle_scenario_callback(
+                deps, session, assistant, workspace, client, callback, settings
+            )
+            return
+
         message = update.get("message")
         if not isinstance(message, dict):
             return
@@ -128,6 +140,25 @@ async def handle_update(deps: HandlerDeps, assistant_id: UUID, update: dict) -> 
             content=text,
         )
         await session.commit()
+
+        # Сначала сценарии: активный диалог или классификатор интентов. Если сценарий
+        # не сработал, ниже сообщение обрабатывает RAG-пайплайн как прежде.
+        if await handle_scenario_message(
+            ScenarioDeps(
+                session=session,
+                assistant=assistant,
+                workspace=workspace,
+                bot_user=bot_user,
+                chat_id=chat_id,
+                client=client,
+                cache=deps.cache,
+                chat_factory=deps.chat_client_factory,
+                settings=settings,
+            ),
+            text,
+        ):
+            await _maybe_enqueue_tagging(deps, bot_user, settings)
+            return
 
         await _typing(client, chat_id)
         pipeline = ChatPipeline(
@@ -226,6 +257,54 @@ async def _apply_membership(session: AsyncSession, assistant: Assistant, payload
         return
     bot_user.is_blocked = True
     await session.commit()
+
+
+async def _handle_scenario_callback(
+    deps: HandlerDeps,
+    session: AsyncSession,
+    assistant: Assistant,
+    workspace: Workspace,
+    client: TelegramClient,
+    callback: dict,
+    settings: Settings,
+) -> None:
+    """Кнопка сценария: переход по нажатию, без ответа RAG-пайплайна."""
+    user_payload = callback.get("from")
+    if not isinstance(user_payload, dict) or user_payload.get("is_bot"):
+        return
+    if not isinstance(user_payload.get("id"), int):
+        return
+    message = callback.get("message")
+    chat_payload = message.get("chat") if isinstance(message, dict) else None
+    chat_id = chat_payload.get("id") if isinstance(chat_payload, dict) else None
+    data = callback.get("data")
+    if not isinstance(chat_id, int) or not isinstance(data, str):
+        return
+
+    bot_user = await _upsert_bot_user(session, assistant, user_payload)
+    await session.commit()
+    handled = await handle_scenario_callback(
+        ScenarioDeps(
+            session=session,
+            assistant=assistant,
+            workspace=workspace,
+            bot_user=bot_user,
+            chat_id=chat_id,
+            client=client,
+            cache=deps.cache,
+            chat_factory=deps.chat_client_factory,
+            settings=settings,
+        ),
+        data,
+    )
+    callback_id = callback.get("id")
+    if isinstance(callback_id, str):
+        try:
+            await client.answer_callback_query(callback_id)
+        except TelegramError:
+            logger.debug("Не удалось погасить callback_query %s", callback_id)
+    if handled:
+        await _maybe_enqueue_tagging(deps, bot_user, settings)
 
 
 async def _upsert_bot_user(session: AsyncSession, assistant: Assistant, payload: dict) -> BotUser:

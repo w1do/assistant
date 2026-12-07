@@ -31,6 +31,8 @@ REASON_LABELS = {
     "human_request": "пользователь просит живого человека",
     "llm_not_configured": "LLM не настроен",
     "pipeline_error": "техническая ошибка обработки",
+    "scenario_handoff": "сценарий передал диалог оператору",
+    "scenario_lead": "сценарий собрал контакт или заявку",
 }
 
 
