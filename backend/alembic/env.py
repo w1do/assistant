@@ -24,6 +24,13 @@ from app.modules.engagement.models import (  # noqa: F401
     BroadcastRecipient,
 )
 from app.modules.knowledge.models import Document  # noqa: F401
+from app.modules.scenarios.models import (  # noqa: F401
+    IntentLog,
+    Scenario,
+    ScenarioActivation,
+    ScenarioDialogState,
+    ScenarioVersion,
+)
 from app.modules.telegram.models import ProcessedUpdate  # noqa: F401
 from app.modules.users.models import User  # noqa: F401
 from app.modules.workspaces.models import Invite, Membership, Workspace  # noqa: F401

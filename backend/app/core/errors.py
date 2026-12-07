@@ -93,6 +93,21 @@ class DocumentsLimitReachedError(ConflictError):
     default_message = "Достигнут лимит документов ассистента"
 
 
+class ScenarioInvalidError(ConflictError):
+    code = "scenario_invalid"
+    default_message = "Сценарий не прошёл валидацию графа"
+
+
+class ScenarioNotPublishedError(ConflictError):
+    code = "scenario_not_published"
+    default_message = "Активировать можно только опубликованный сценарий"
+
+
+class ActivationOrderError(BadRequestError):
+    code = "activation_order_mismatch"
+    default_message = "Список сценариев не совпадает с активированными у ассистента"
+
+
 class InvalidBotTokenError(BadRequestError):
     code = "invalid_bot_token"
     default_message = "Telegram не принял токен бота"

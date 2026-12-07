@@ -1,0 +1,266 @@
+"""Сервис конструктора сценариев: CRUD, публикация, история и активация."""
+
+from uuid import UUID
+
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.errors import (
+    ActivationOrderError,
+    NotFoundError,
+    ScenarioInvalidError,
+    ScenarioNotPublishedError,
+)
+from app.modules.scenarios import repository
+from app.modules.scenarios.models import Scenario, ScenarioActivation
+from app.modules.scenarios.schemas import (
+    ScenarioActivationRead,
+    ScenarioCreate,
+    ScenarioDetail,
+    ScenarioRead,
+    ScenarioUpdate,
+    ScenarioVersionRead,
+    parse_graph,
+)
+from app.modules.scenarios.validation import validate_graph
+from app.modules.users.models import User
+from app.modules.workspaces.models import Workspace
+from app.shared.enums import ScenarioStatus
+from app.shared.pagination import Page, PageParams, paginate
+from app.shared.unit_of_work import UnitOfWork
+
+
+def scenario_read(scenario: Scenario) -> ScenarioRead:
+    return ScenarioRead(
+        id=scenario.id,
+        workspace_id=scenario.workspace_id,
+        name=scenario.name,
+        status=scenario.status,
+        current_version=scenario.current_version,
+        priority=scenario.priority,
+        created_by_id=scenario.created_by_id,
+        created_at=scenario.created_at,
+        updated_at=scenario.updated_at,
+    )
+
+
+async def scenario_detail(session: AsyncSession, scenario: Scenario) -> ScenarioDetail:
+    """Сценарий с черновиком, активной версией и предупреждениями валидатора."""
+    active = None
+    if scenario.current_version:
+        version = await repository.get_version(
+            session, scenario_id=scenario.id, version_number=scenario.current_version
+        )
+        if version is not None:
+            active = parse_graph(version.graph)
+    draft = parse_graph(scenario.draft_graph)
+    return ScenarioDetail(
+        **scenario_read(scenario).model_dump(),
+        draft_graph=draft,
+        active_graph=active,
+        validation=validate_graph(draft),
+    )
+
+
+def version_read(version) -> ScenarioVersionRead:
+    return ScenarioVersionRead(
+        id=version.id,
+        scenario_id=version.scenario_id,
+        version_number=version.version_number,
+        graph=parse_graph(version.graph),
+        created_by_id=version.created_by_id,
+        created_at=version.created_at,
+    )
+
+
+def activation_read(activation: ScenarioActivation, scenario: Scenario) -> ScenarioActivationRead:
+    return ScenarioActivationRead(
+        id=activation.id,
+        workspace_id=activation.workspace_id,
+        assistant_id=activation.assistant_id,
+        scenario_id=activation.scenario_id,
+        scenario_name=scenario.name,
+        scenario_status=scenario.status,
+        position=activation.position,
+        is_enabled=activation.is_enabled,
+        created_at=activation.created_at,
+    )
+
+
+async def get_scenario_or_404(
+    session: AsyncSession, *, workspace_id: UUID, scenario_id: UUID
+) -> Scenario:
+    scenario = await repository.get_scenario(
+        session, workspace_id=workspace_id, scenario_id=scenario_id
+    )
+    if scenario is None:
+        raise NotFoundError("Сценарий не найден")
+    return scenario
+
+
+async def list_scenarios(
+    session: AsyncSession,
+    workspace_id: UUID,
+    params: PageParams,
+    status: ScenarioStatus | None = None,
+) -> Page[ScenarioRead]:
+    page = await paginate(session, repository.scenarios_stmt(workspace_id, status), params)
+    return Page(
+        items=[scenario_read(scenario) for scenario in page.items],
+        total=page.total,
+        page=page.page,
+        page_size=page.page_size,
+    )
+
+
+async def create_scenario(
+    session: AsyncSession, *, workspace: Workspace, user: User, payload: ScenarioCreate
+) -> Scenario:
+    async with UnitOfWork(session):
+        return await repository.create_scenario(
+            session,
+            workspace_id=workspace.id,
+            name=payload.name,
+            priority=payload.priority,
+            status=ScenarioStatus.DRAFT,
+            created_by_id=user.id,
+        )
+
+
+async def update_scenario(
+    session: AsyncSession, scenario: Scenario, payload: ScenarioUpdate
+) -> Scenario:
+    """Правка черновика: граф сохраняется даже с ошибками, публикация их не пропустит."""
+    changes = payload.model_dump(exclude_unset=True, exclude={"graph"})
+    async with UnitOfWork(session):
+        if "name" in changes:
+            scenario.name = changes["name"]
+        if "priority" in changes:
+            scenario.priority = changes["priority"]
+        if "graph" in payload.model_fields_set:
+            graph = payload.graph
+            scenario.draft_graph = graph.model_dump(mode="json") if graph is not None else None
+        await session.flush()
+    return scenario
+
+
+async def delete_scenario(session: AsyncSession, scenario: Scenario) -> None:
+    async with UnitOfWork(session):
+        await repository.delete_scenario(session, scenario)
+
+
+async def publish_scenario(session: AsyncSession, scenario: Scenario, *, user: User) -> Scenario:
+    """Публикация: валидатор блокирует граф с ошибками, версия становится неизменяемой."""
+    draft = parse_graph(scenario.draft_graph)
+    issues = validate_graph(draft)
+    if issues:
+        raise ScenarioInvalidError(details=[issue.model_dump() for issue in issues])
+    version_number = await repository.next_version_number(session, scenario.id)
+    async with UnitOfWork(session):
+        await repository.create_version(
+            session,
+            scenario_id=scenario.id,
+            workspace_id=scenario.workspace_id,
+            version_number=version_number,
+            graph=draft.model_dump(mode="json"),
+            created_by_id=user.id,
+        )
+        scenario.current_version = version_number
+        scenario.status = ScenarioStatus.PUBLISHED
+        await session.flush()
+    return scenario
+
+
+async def rollback_scenario(
+    session: AsyncSession, scenario: Scenario, version_number: int
+) -> Scenario:
+    """Откат переключает активную версию, история версий не перезаписывается."""
+    version = await repository.get_version(
+        session, scenario_id=scenario.id, version_number=version_number
+    )
+    if version is None:
+        raise NotFoundError("Версия сценария не найдена")
+    async with UnitOfWork(session):
+        scenario.current_version = version_number
+        scenario.status = ScenarioStatus.PUBLISHED
+        await session.flush()
+    return scenario
+
+
+async def list_versions(session: AsyncSession, scenario: Scenario) -> list[ScenarioVersionRead]:
+    result = await session.scalars(repository.versions_stmt(scenario.id))
+    return [version_read(version) for version in result.all()]
+
+
+async def list_activations(
+    session: AsyncSession, *, workspace_id: UUID, assistant_id: UUID
+) -> list[ScenarioActivationRead]:
+    rows = await repository.list_activations(
+        session, workspace_id=workspace_id, assistant_id=assistant_id
+    )
+    return [activation_read(activation, scenario) for activation, scenario in rows]
+
+
+async def activate_scenario(
+    session: AsyncSession, *, assistant_id: UUID, scenario: Scenario
+) -> ScenarioActivation:
+    """Включает сценарий у ассистента; уже активированный — включает без дубля."""
+    if scenario.status is not ScenarioStatus.PUBLISHED:
+        raise ScenarioNotPublishedError()
+    existing = await repository.get_activation(
+        session, assistant_id=assistant_id, scenario_id=scenario.id
+    )
+    if existing is not None:
+        async with UnitOfWork(session):
+            existing.is_enabled = True
+            await session.flush()
+        return existing
+    position = await repository.next_activation_position(session, assistant_id)
+    async with UnitOfWork(session):
+        return await repository.create_activation(
+            session,
+            workspace_id=scenario.workspace_id,
+            assistant_id=assistant_id,
+            scenario_id=scenario.id,
+            position=position,
+        )
+
+
+async def get_activation_or_404(
+    session: AsyncSession, *, assistant_id: UUID, scenario_id: UUID
+) -> ScenarioActivation:
+    activation = await repository.get_activation(
+        session, assistant_id=assistant_id, scenario_id=scenario_id
+    )
+    if activation is None:
+        raise NotFoundError("Сценарий не активирован у ассистента")
+    return activation
+
+
+async def set_activation_enabled(
+    session: AsyncSession, activation: ScenarioActivation, *, is_enabled: bool
+) -> ScenarioActivation:
+    async with UnitOfWork(session):
+        activation.is_enabled = is_enabled
+        await session.flush()
+    return activation
+
+
+async def reorder_activations(
+    session: AsyncSession,
+    *,
+    workspace_id: UUID,
+    assistant_id: UUID,
+    scenario_ids: list[UUID],
+) -> list[ScenarioActivationRead]:
+    """Пакетно задаёт порядок приоритета; список должен содержать все активации бота."""
+    rows = await repository.list_activations(
+        session, workspace_id=workspace_id, assistant_id=assistant_id
+    )
+    by_scenario = {activation.scenario_id: activation for activation, _ in rows}
+    if len(scenario_ids) != len(by_scenario) or set(scenario_ids) != set(by_scenario):
+        raise ActivationOrderError()
+    async with UnitOfWork(session):
+        for position, scenario_id in enumerate(scenario_ids):
+            by_scenario[scenario_id].position = position
+        await session.flush()
+    return await list_activations(session, workspace_id=workspace_id, assistant_id=assistant_id)

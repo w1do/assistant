@@ -1,0 +1,113 @@
+"""Запросы к таблицам сценариев."""
+
+from uuid import UUID
+
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.modules.scenarios.models import Scenario, ScenarioActivation, ScenarioVersion
+from app.shared.enums import ScenarioStatus
+
+
+def scenarios_stmt(workspace_id: UUID, status: ScenarioStatus | None = None):
+    stmt = select(Scenario).where(Scenario.workspace_id == workspace_id)
+    if status is not None:
+        stmt = stmt.where(Scenario.status == status)
+    return stmt.order_by(Scenario.priority.desc(), Scenario.created_at.asc())
+
+
+async def get_scenario(
+    session: AsyncSession, *, workspace_id: UUID, scenario_id: UUID
+) -> Scenario | None:
+    return await session.scalar(
+        select(Scenario).where(Scenario.id == scenario_id, Scenario.workspace_id == workspace_id)
+    )
+
+
+async def create_scenario(session: AsyncSession, **fields) -> Scenario:
+    scenario = Scenario(**fields)
+    session.add(scenario)
+    await session.flush()
+    return scenario
+
+
+async def delete_scenario(session: AsyncSession, scenario: Scenario) -> None:
+    await session.delete(scenario)
+    await session.flush()
+
+
+def versions_stmt(scenario_id: UUID):
+    return (
+        select(ScenarioVersion)
+        .where(ScenarioVersion.scenario_id == scenario_id)
+        .order_by(ScenarioVersion.version_number.desc())
+    )
+
+
+async def get_version(
+    session: AsyncSession, *, scenario_id: UUID, version_number: int
+) -> ScenarioVersion | None:
+    return await session.scalar(
+        select(ScenarioVersion).where(
+            ScenarioVersion.scenario_id == scenario_id,
+            ScenarioVersion.version_number == version_number,
+        )
+    )
+
+
+async def next_version_number(session: AsyncSession, scenario_id: UUID) -> int:
+    current = await session.scalar(
+        select(func.max(ScenarioVersion.version_number)).where(
+            ScenarioVersion.scenario_id == scenario_id
+        )
+    )
+    return int(current or 0) + 1
+
+
+async def create_version(session: AsyncSession, **fields) -> ScenarioVersion:
+    version = ScenarioVersion(**fields)
+    session.add(version)
+    await session.flush()
+    return version
+
+
+async def get_activation(
+    session: AsyncSession, *, assistant_id: UUID, scenario_id: UUID
+) -> ScenarioActivation | None:
+    return await session.scalar(
+        select(ScenarioActivation).where(
+            ScenarioActivation.assistant_id == assistant_id,
+            ScenarioActivation.scenario_id == scenario_id,
+        )
+    )
+
+
+async def list_activations(
+    session: AsyncSession, *, workspace_id: UUID, assistant_id: UUID
+) -> list[tuple[ScenarioActivation, Scenario]]:
+    rows = await session.execute(
+        select(ScenarioActivation, Scenario)
+        .join(Scenario, Scenario.id == ScenarioActivation.scenario_id)
+        .where(
+            ScenarioActivation.workspace_id == workspace_id,
+            ScenarioActivation.assistant_id == assistant_id,
+        )
+        .order_by(ScenarioActivation.position.asc(), ScenarioActivation.created_at.asc())
+    )
+    return [(activation, scenario) for activation, scenario in rows.all()]
+
+
+async def next_activation_position(session: AsyncSession, assistant_id: UUID) -> int:
+    current = await session.scalar(
+        select(func.max(ScenarioActivation.position)).where(
+            ScenarioActivation.assistant_id == assistant_id
+        )
+    )
+    return 0 if current is None else int(current) + 1
+
+
+async def create_activation(session: AsyncSession, **fields) -> ScenarioActivation:
+    activation = ScenarioActivation(**fields)
+    session.add(activation)
+    await session.flush()
+    return activation

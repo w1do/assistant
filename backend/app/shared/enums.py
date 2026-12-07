@@ -38,6 +38,13 @@ class DocumentStatus(StrEnum):
     ERROR = "error"
 
 
+class ScenarioStatus(StrEnum):
+    """Статус сценария ответов: черновик не участвует в маршрутизации."""
+
+    DRAFT = "draft"
+    PUBLISHED = "published"
+
+
 class MessageRole(StrEnum):
     USER = "user"
     ASSISTANT = "assistant"

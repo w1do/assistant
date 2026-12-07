@@ -11,6 +11,13 @@ from app.modules.auth.models import EmailConfirmationToken, RefreshToken
 from app.modules.chat.models import Conversation, Message
 from app.modules.engagement.models import BotUser, Broadcast, BroadcastRecipient
 from app.modules.knowledge.models import Document
+from app.modules.scenarios.models import (
+    IntentLog,
+    Scenario,
+    ScenarioActivation,
+    ScenarioDialogState,
+    ScenarioVersion,
+)
 from app.modules.telegram.models import ProcessedUpdate
 from app.modules.users.models import User
 from app.modules.workspaces.models import Invite, Membership, Workspace
@@ -23,11 +30,16 @@ __all__ = [
     "Conversation",
     "Document",
     "EmailConfirmationToken",
+    "IntentLog",
     "Invite",
     "Membership",
     "Message",
     "ProcessedUpdate",
     "RefreshToken",
+    "Scenario",
+    "ScenarioActivation",
+    "ScenarioDialogState",
+    "ScenarioVersion",
     "User",
     "Workspace",
 ]

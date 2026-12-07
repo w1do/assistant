@@ -25,6 +25,7 @@ from app.modules.auth.router import router as auth_router
 from app.modules.chat.router import router as chat_router
 from app.modules.engagement.router import router as engagement_router
 from app.modules.knowledge.router import router as knowledge_router
+from app.modules.scenarios.router import router as scenarios_router
 from app.modules.telegram.router import router as telegram_router
 from app.modules.workspaces.router import invites_router
 from app.modules.workspaces.router import router as workspaces_router
@@ -99,6 +100,7 @@ def create_app() -> FastAPI:
     app.include_router(assistants_router)
     app.include_router(chat_router)
     app.include_router(knowledge_router)
+    app.include_router(scenarios_router)
     app.include_router(telegram_router)
     app.include_router(engagement_router)
     return app
