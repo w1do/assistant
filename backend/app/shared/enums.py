@@ -51,6 +51,38 @@ class MessageRole(StrEnum):
     SYSTEM = "system"
 
 
+class Channel(StrEnum):
+    """Канал, через который пользователь общается с ассистентом."""
+
+    TELEGRAM = "telegram"
+    API = "api"
+    AVITO = "avito"
+    MAX = "max"
+
+
+class RequestStatus(StrEnum):
+    """Статус обработки запроса к ассистенту и асинхронной задачи по task_id."""
+
+    PENDING = "pending"
+    SUCCEEDED = "succeeded"
+    FAILED = "failed"
+
+
+class BalanceTransactionKind(StrEnum):
+    """Движение по балансу аккаунта."""
+
+    TOPUP = "topup"
+    BONUS = "bonus"
+    CHARGE = "charge"
+
+
+class PromoCodeKind(StrEnum):
+    """Тип промокода: бонус к пополнению или скидка на стоимость запроса."""
+
+    BONUS = "bonus"
+    DISCOUNT = "discount"
+
+
 class BroadcastStatus(StrEnum):
     DRAFT = "draft"
     QUEUED = "queued"

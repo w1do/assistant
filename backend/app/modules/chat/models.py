@@ -1,31 +1,61 @@
-"""Диалоги с пользователями бота."""
+"""Диалоги с пользователями по каналам, сообщения и журнал запросов."""
 
 import uuid
 from datetime import datetime
 
-from sqlalchemy import JSON, Boolean, Enum, ForeignKey, Text, Uuid
+from sqlalchemy import (
+    JSON,
+    Boolean,
+    Enum,
+    ForeignKey,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+    Uuid,
+)
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.db import Base
-from app.shared.enums import MessageRole, enum_values
-from app.shared.models import UTCDateTime
+from app.shared.enums import Channel, MessageRole, RequestStatus, enum_values
+from app.shared.models import TimestampMixin, UTCDateTime, channel_type
 from app.shared.time import utcnow
+
+request_status_type = Enum(
+    RequestStatus,
+    name="request_status",
+    native_enum=False,
+    length=20,
+    values_callable=enum_values,
+)
 
 
 class Conversation(Base):
+    """Диалог: ассистент + канал + внешний идентификатор пользователя."""
+
     __tablename__ = "conversations"
+    __table_args__ = (
+        UniqueConstraint(
+            "assistant_id", "channel", "external_user_id", name="uq_conversations_dialog"
+        ),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
     assistant_id: Mapped[uuid.UUID] = mapped_column(
         Uuid, ForeignKey("assistants.id", ondelete="CASCADE"), nullable=False, index=True
     )
-    bot_user_id: Mapped[uuid.UUID] = mapped_column(
+    # Пользователь бота Telegram; у остальных каналов связи с bot_users нет.
+    bot_user_id: Mapped[uuid.UUID | None] = mapped_column(
         Uuid,
         ForeignKey("bot_users.id", ondelete="CASCADE"),
-        nullable=False,
+        nullable=True,
         unique=True,
         index=True,
     )
+    channel: Mapped[Channel] = mapped_column(
+        channel_type, nullable=False, default=Channel.TELEGRAM, server_default="telegram"
+    )
+    external_user_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow, nullable=False)
 
 
@@ -54,4 +84,51 @@ class Message(Base):
     is_escalation: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default="false"
     )
+    channel: Mapped[Channel] = mapped_column(
+        channel_type, nullable=False, default=Channel.TELEGRAM, server_default="telegram"
+    )
+    external_user_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow, nullable=False)
+
+
+class RequestLog(TimestampMixin, Base):
+    """Запрос к ассистенту и ответ на него; для асинхронного режима — задача по task_id."""
+
+    __tablename__ = "request_logs"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    workspace_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("workspaces.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    assistant_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("assistants.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    api_key_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("api_keys.id", ondelete="SET NULL"), nullable=True
+    )
+    channel: Mapped[Channel] = mapped_column(channel_type, nullable=False)
+    external_user_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    question: Mapped[str] = mapped_column(Text, nullable=False)
+    answer: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Полный ответ API (текст, кнопки, ссылки, действия) для опроса задачи и панели.
+    response_payload: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    status: Mapped[RequestStatus] = mapped_column(
+        request_status_type, nullable=False, default=RequestStatus.PENDING
+    )
+    error_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    error_message: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    scenario_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("scenario.id", ondelete="SET NULL"), nullable=True
+    )
+    node_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    is_fallback: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="false"
+    )
+    duration_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    base_price_minor: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+    price_minor: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    charged_minor: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )

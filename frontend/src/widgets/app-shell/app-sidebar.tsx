@@ -1,5 +1,5 @@
 import type { LucideIcon } from 'lucide-react'
-import { BookOpen, Bot, LayoutGrid, Send, Users, Workflow } from 'lucide-react'
+import { BookOpen, Bot, LayoutGrid, Send, ShieldCheck, Users, Workflow } from 'lucide-react'
 import { Link, NavLink, useLocation, useParams, useSearchParams } from 'react-router-dom'
 
 import { useAuth } from '@/features/auth/auth-context'
@@ -85,6 +85,7 @@ export function AppSidebar({ onNavigate }: { onNavigate?: () => void }) {
   const location = useLocation()
   const [searchParams] = useSearchParams()
   const { data: workspaces } = useWorkspaces()
+  const { user } = useAuth()
   const currentWorkspace = workspaces?.find((workspace) => workspace.id === workspaceId)
   const canManageEngagement = currentWorkspace ? currentWorkspace.role !== 'editor' : true
   const activeTab = searchParams.get('tab')
@@ -183,6 +184,31 @@ export function AppSidebar({ onNavigate }: { onNavigate?: () => void }) {
             </>
           ) : null}
         </div>
+
+        {user?.isSuperadmin ? (
+          <div className="space-y-1">
+            <p className="px-3 pb-1 text-[11px] tracking-[0.18em] text-muted-foreground/70 uppercase">
+              Платформа
+            </p>
+            <NavLink
+              to="/admin"
+              onClick={onNavigate}
+              className={({ isActive }) =>
+                cn(
+                  'group flex items-center gap-3 rounded-xl border border-transparent px-3 py-2.5 text-sm transition-colors',
+                  isActive
+                    ? 'border-white/10 bg-white/[0.07] text-foreground shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]'
+                    : 'text-muted-foreground hover:bg-white/[0.04] hover:text-foreground',
+                )
+              }
+            >
+              <span className="flex size-7 items-center justify-center rounded-lg border border-white/10 bg-white/[0.04]">
+                <ShieldCheck className="size-3.5" aria-hidden />
+              </span>
+              Админ-панель
+            </NavLink>
+          </div>
+        ) : null}
       </nav>
 
       <div className="border-t border-white/8 pt-3">

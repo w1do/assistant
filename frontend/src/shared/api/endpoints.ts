@@ -84,6 +84,36 @@ export const endpoints = {
     cancelBroadcast: (workspaceId: string, assistantId: string, broadcastId: string) =>
       `/workspaces/${workspaceId}/assistants/${assistantId}/broadcasts/${broadcastId}/cancel`,
   },
+  apiKeys: {
+    list: (workspaceId: string, assistantId: string) =>
+      `/workspaces/${workspaceId}/assistants/${assistantId}/api-keys`,
+    rotate: (workspaceId: string, assistantId: string) =>
+      `/workspaces/${workspaceId}/assistants/${assistantId}/api-keys/rotate`,
+    revoke: (workspaceId: string, assistantId: string, keyId: string) =>
+      `/workspaces/${workspaceId}/assistants/${assistantId}/api-keys/${keyId}/revoke`,
+  },
+  requestLogs: (workspaceId: string, assistantId: string) =>
+    `/workspaces/${workspaceId}/assistants/${assistantId}/request-logs`,
+  billing: {
+    byWorkspace: (workspaceId: string) => `/workspaces/${workspaceId}/billing`,
+    transactions: (workspaceId: string) => `/workspaces/${workspaceId}/billing/transactions`,
+    promoCode: (workspaceId: string) => `/workspaces/${workspaceId}/billing/promo-code`,
+  },
+  admin: {
+    billingSettings: '/admin/billing/settings',
+    accounts: '/admin/accounts',
+    accountBalance: (workspaceId: string) => `/admin/accounts/${workspaceId}/balance`,
+    promoCodes: '/admin/promo-codes',
+    promoCode: (promoId: string) => `/admin/promo-codes/${promoId}`,
+  },
 } as const
 
 export const apiBaseUrl = (import.meta.env.VITE_API_BASE_URL || '/api/v1').replace(/\/$/, '')
+
+/** Адрес публичного эндпоинта для примеров запросов. */
+export const publicApiQueryUrl = `${apiBaseUrl}/public/assistant/query`
+
+/** Swagger живёт на бэкенде рядом с API, а не в SPA. */
+export const apiDocsUrl = apiBaseUrl.startsWith('http')
+  ? `${apiBaseUrl.replace(/\/api\/v1$/, '')}/docs`
+  : '/docs'

@@ -1,23 +1,38 @@
-"""История диалогов: беседа на пользователя и сообщения."""
+"""История диалогов по каналам, сообщения и журнал запросов."""
 
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import Select, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.modules.chat.models import Conversation, Message
-from app.shared.enums import MessageRole
+from app.modules.chat.models import Conversation, Message, RequestLog
+from app.shared.enums import Channel, MessageRole, RequestStatus
 
 
 async def get_or_create_conversation(
-    session: AsyncSession, *, assistant_id: UUID, bot_user_id: UUID
+    session: AsyncSession,
+    *,
+    assistant_id: UUID,
+    channel: Channel,
+    external_user_id: str,
+    bot_user_id: UUID | None = None,
 ) -> Conversation:
+    """Диалог определяется ассистентом, каналом и внешним идентификатором пользователя."""
     conversation = await session.scalar(
-        select(Conversation).where(Conversation.bot_user_id == bot_user_id)
+        select(Conversation).where(
+            Conversation.assistant_id == assistant_id,
+            Conversation.channel == channel,
+            Conversation.external_user_id == external_user_id,
+        )
     )
     if conversation is not None:
         return conversation
-    conversation = Conversation(assistant_id=assistant_id, bot_user_id=bot_user_id)
+    conversation = Conversation(
+        assistant_id=assistant_id,
+        channel=channel,
+        external_user_id=external_user_id,
+        bot_user_id=bot_user_id,
+    )
     session.add(conversation)
     await session.flush()
     return conversation
@@ -41,6 +56,8 @@ async def create_message(
     conversation_id: UUID,
     role: MessageRole,
     content: str,
+    channel: Channel,
+    external_user_id: str,
     sources: list[dict] | None = None,
     is_fallback: bool = False,
     is_escalation: bool = False,
@@ -52,6 +69,8 @@ async def create_message(
         sources=sources or [],
         is_fallback=is_fallback,
         is_escalation=is_escalation,
+        channel=channel,
+        external_user_id=external_user_id,
     )
     session.add(message)
     await session.flush()
@@ -84,3 +103,28 @@ async def history_dicts(
         for message in messages
         if message.role in (MessageRole.USER, MessageRole.ASSISTANT)
     ]
+
+
+async def create_request_log(session: AsyncSession, **fields) -> RequestLog:
+    log = RequestLog(**fields)
+    session.add(log)
+    await session.flush()
+    return log
+
+
+async def get_request_log(session: AsyncSession, log_id: UUID) -> RequestLog | None:
+    return await session.get(RequestLog, log_id)
+
+
+def request_logs_stmt(
+    assistant_id: UUID,
+    *,
+    channel: Channel | None = None,
+    status: RequestStatus | None = None,
+) -> Select:
+    stmt = select(RequestLog).where(RequestLog.assistant_id == assistant_id)
+    if channel is not None:
+        stmt = stmt.where(RequestLog.channel == channel)
+    if status is not None:
+        stmt = stmt.where(RequestLog.status == status)
+    return stmt.order_by(RequestLog.created_at.desc())

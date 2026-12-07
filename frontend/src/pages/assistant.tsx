@@ -2,8 +2,10 @@ import {
   ArrowLeft,
   BookOpen,
   FlaskConical,
+  KeyRound,
   RefreshCw,
   Repeat,
+  ScrollText,
   Send,
   Settings2,
   TriangleAlert,
@@ -20,6 +22,7 @@ import {
   webhookStatusLabels,
 } from '@/entities/assistant'
 import { useAssistant } from '@/features/assistants/hooks'
+import { ApiAccessPanel } from '@/features/api-access/ui/api-access-panel'
 import { AssistantAvatar, AvatarUploader } from '@/features/assistants/ui/assistant-avatar'
 import { AssistantReactivationForm } from '@/features/assistants/ui/reactivation-form'
 import { AssistantSettingsForm } from '@/features/assistants/ui/assistant-settings-form'
@@ -29,6 +32,7 @@ import { AssistantBroadcastsPanel } from '@/features/engagement/ui/assistant-bro
 import { AssistantUsersPanel } from '@/features/engagement/ui/assistant-users-panel'
 import { AssistantKnowledgePanel } from '@/features/knowledge/ui/assistant-knowledge-panel'
 import { AssistantScenariosPanel } from '@/features/scenarios/ui/assistant-scenarios-panel'
+import { RequestLogsPanel } from '@/features/request-logs/ui/request-logs-panel'
 import { useWorkspace } from '@/features/workspaces/hooks'
 import { getErrorMessage } from '@/shared/api/errors'
 import { cn } from '@/shared/lib/cn'
@@ -45,6 +49,8 @@ const ALL_TABS = [
   { value: 'knowledge', label: 'База знаний', icon: BookOpen },
   { value: 'users', label: 'Пользователи', icon: Users },
   { value: 'broadcasts', label: 'Рассылки', icon: Send },
+  { value: 'api', label: 'API-доступ', icon: KeyRound },
+  { value: 'logs', label: 'Журнал запросов', icon: ScrollText },
   { value: 'test', label: 'Тест', icon: FlaskConical },
   { value: 'reactivation', label: 'Реактивация', icon: Repeat },
 ] as const
@@ -168,7 +174,9 @@ export function AssistantPage() {
   const canManageKnowledge = Boolean(workspaceQuery.data)
   const availableTabs = canManage
     ? ALL_TABS
-    : ALL_TABS.filter((tab) => tab.value !== 'users' && tab.value !== 'broadcasts')
+    : ALL_TABS.filter(
+        (tab) => tab.value !== 'users' && tab.value !== 'broadcasts' && tab.value !== 'api',
+      )
   const activeTab: TabValue =
     isTabValue(requestedTab) && availableTabs.some((tab) => tab.value === requestedTab)
       ? requestedTab
@@ -327,6 +335,32 @@ export function AssistantPage() {
               assistantId={assistant.id}
               canManage={canManage}
             />
+          </GlassCard>
+        </TabsContent>
+
+        <TabsContent value="api">
+          <GlassCard className="p-6">
+            <SectionHeading
+              icon={KeyRound}
+              title="API-доступ"
+              description="Ключ для запросов к ассистенту из Avito, MAX и своих сервисов. Ключ показывается один раз при создании и перевыпуске."
+            />
+            <ApiAccessPanel
+              workspaceId={workspaceId}
+              assistantId={assistant.id}
+              canManage={canManage}
+            />
+          </GlassCard>
+        </TabsContent>
+
+        <TabsContent value="logs">
+          <GlassCard className="p-6">
+            <SectionHeading
+              icon={ScrollText}
+              title="Журнал запросов"
+              description="Запросы и ответы по всем каналам: статус, длительность и списанная сумма."
+            />
+            <RequestLogsPanel workspaceId={workspaceId} assistantId={assistant.id} />
           </GlassCard>
         </TabsContent>
 

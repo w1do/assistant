@@ -31,6 +31,7 @@ from app.workers.context import WorkerDeps
 from app.workers.tasks import (
     handle_update,
     index_document,
+    process_api_request,
     send_broadcast,
     send_confirmation_email,
     send_invite_email,
@@ -329,11 +330,24 @@ def media_root(tmp_path, monkeypatch) -> Any:
     monkeypatch.setenv("MEDIA_ROOT", str(tmp_path / "media"))
     monkeypatch.setenv("RATE_LIMIT_REQUESTS", "10000")
     monkeypatch.setenv("RATE_LIMIT_WINDOW_SECONDS", "60")
+    # Базовый прогон идёт в grace-периоде биллинга: списание и блокировка по балансу
+    # выключены, поэтому новые аккаунты отвечают без пополнения. Тесты биллинга
+    # включают BILLING_ENFORCED=true и кладут баланс сами.
+    monkeypatch.setenv("BILLING_ENFORCED", "false")
     get_settings.cache_clear()
     get_cipher.cache_clear()
     yield tmp_path / "media"
     get_settings.cache_clear()
     get_cipher.cache_clear()
+
+
+@pytest.fixture
+def billing_enforced(monkeypatch) -> Any:
+    """Включает списание и блокировку по балансу для тестов биллинга."""
+    monkeypatch.setenv("BILLING_ENFORCED", "true")
+    get_settings.cache_clear()
+    yield
+    get_settings.cache_clear()
 
 
 @pytest_asyncio.fixture
@@ -421,6 +435,7 @@ async def job_queue(worker_deps: WorkerDeps) -> InlineJobQueue:
             "send_confirmation_email": send_confirmation_email,
             "index_document": index_document,
             "handle_update": handle_update,
+            "process_api_request": process_api_request,
             "tag_bot_user": tag_bot_user,
             "send_broadcast": send_broadcast,
         },
@@ -579,6 +594,41 @@ async def create_assistant(
         headers=auth_headers(token),
     )
     assert response.status_code == 201, response.text
+    return response.json()
+
+
+async def create_api_key(
+    client: AsyncClient,
+    token: str,
+    workspace_id: str,
+    assistant_id: str,
+) -> dict[str, Any]:
+    """Ключ API из карточки ассистента: полное значение приходит только в этом ответе."""
+    response = await client.post(
+        f"/api/v1/workspaces/{workspace_id}/assistants/{assistant_id}/api-keys",
+        headers=auth_headers(token),
+    )
+    assert response.status_code == 201, response.text
+    return response.json()
+
+
+async def top_up_balance(
+    client: AsyncClient,
+    superadmin_token: str,
+    workspace_id: str,
+    *,
+    amount_minor: int,
+    promo_code: str | None = None,
+) -> dict[str, Any]:
+    payload: dict[str, Any] = {"amount_minor": amount_minor}
+    if promo_code is not None:
+        payload["promo_code"] = promo_code
+    response = await client.post(
+        f"/api/v1/admin/accounts/{workspace_id}/balance",
+        json=payload,
+        headers=auth_headers(superadmin_token),
+    )
+    assert response.status_code == 200, response.text
     return response.json()
 
 

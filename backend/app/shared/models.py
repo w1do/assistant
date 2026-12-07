@@ -2,12 +2,21 @@
 
 from datetime import datetime
 
-from sqlalchemy import DateTime, func
+from sqlalchemy import DateTime, Enum, func
 from sqlalchemy.engine import Dialect
 from sqlalchemy.orm import Mapped, mapped_column
 from sqlalchemy.types import TypeDecorator
 
+from app.shared.enums import Channel, enum_values
 from app.shared.time import ensure_utc, utcnow
+
+channel_type = Enum(
+    Channel,
+    name="dialog_channel",
+    native_enum=False,
+    length=20,
+    values_callable=enum_values,
+)
 
 
 class UTCDateTime(TypeDecorator[datetime]):

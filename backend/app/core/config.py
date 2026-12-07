@@ -51,6 +51,16 @@ class Settings(BaseSettings):
     history_limit: int = 10
     escalation_cooldown_seconds: int = 600
 
+    # Публичный API: TTL асинхронных задач по task_id
+    api_task_ttl_minutes: int = 60
+
+    # Биллинг: цена запроса по умолчанию (копейки) до первого изменения в админке
+    billing_request_price_minor: int = 10
+    # false — grace-период: баланс не проверяется и не списывается ни в одном канале
+    billing_enforced: bool = True
+    # Уведомление владельцу о нулевом балансе в Telegram не чаще раза в N часов
+    billing_no_funds_notify_hours: int = 24
+
     # Сценарии ответов: классификатор интентов работает с таймаутом и кэшем
     scenario_intent_timeout_seconds: float = 2.5
     scenario_intent_cache_ttl_seconds: int = 300

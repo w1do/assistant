@@ -5,7 +5,7 @@ from uuid import UUID
 
 from pydantic import Field
 
-from app.shared.enums import MessageRole, WebhookStatus
+from app.shared.enums import Channel, MessageRole, RequestStatus, WebhookStatus
 from app.shared.schemas import APIModel
 
 
@@ -54,6 +54,26 @@ class MessageRead(APIModel):
     sources: list[dict] = Field(default_factory=list)
     is_fallback: bool
     is_escalation: bool
+    created_at: datetime
+
+
+class RequestLogRead(APIModel):
+    """Запрос к ассистенту и ответ на него для раздела логов панели."""
+
+    id: UUID
+    channel: Channel
+    external_user_id: str | None = None
+    question: str
+    answer: str | None = None
+    status: RequestStatus
+    error_code: str | None = None
+    duration_ms: int | None = None
+    base_price_minor: int = 0
+    price_minor: int = 0
+    charged_minor: int = 0
+    scenario_id: UUID | None = None
+    node_id: str | None = None
+    is_fallback: bool = False
     created_at: datetime
 
 

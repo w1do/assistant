@@ -162,6 +162,27 @@ class RateLimitedError(AppError):
     default_message = "Слишком много запросов, попробуйте позже"
 
 
+class InsufficientFundsError(AppError):
+    code = "insufficient_funds"
+    status_code = 402
+    default_message = "Недостаточно средств на балансе: пополните баланс аккаунта"
+
+
+class PromoCodeInvalidError(BadRequestError):
+    code = "promo_code_invalid"
+    default_message = "Промокод недействителен"
+
+
+class TaskNotFoundError(NotFoundError):
+    code = "task_not_found"
+    default_message = "Задача не найдена"
+
+
+class TaskExpiredError(NotFoundError):
+    code = "task_expired"
+    default_message = "Срок жизни задачи истёк, повторите запрос"
+
+
 class QueueUnavailableError(AppError):
     code = "queue_unavailable"
     status_code = 503
@@ -176,6 +197,7 @@ class BroadcastRateLimitedError(ConflictError):
 STATUS_TO_CODE = {
     400: "bad_request",
     401: "unauthenticated",
+    402: "insufficient_funds",
     403: "forbidden",
     404: "not_found",
     405: "bad_request",

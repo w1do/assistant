@@ -1,0 +1,128 @@
+"""Публичный REST API ассистента: синхронный и асинхронный режимы.
+
+Авторизация — ключ ассистента в заголовке `Authorization: Bearer`. Коды ошибок:
+400 (некорректный запрос), 401 (неверный или отозванный ключ), 402 (баланс исчерпан),
+403 (ключ выдан другому ассистенту), 404 (задача не найдена или истёк её TTL).
+"""
+
+from typing import Annotated
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, status
+
+from app.core.config import get_settings
+from app.core.errors import QueueUnavailableError
+from app.core.queue import JobQueue, get_job_queue, safe_enqueue
+from app.core.rbac import SessionDep
+from app.modules.orchestrator.dto import AssistantReplyDTO, build_reply_dto
+from app.modules.public_api import service
+from app.modules.public_api.keys import ApiIdentityDep
+from app.modules.public_api.schemas import (
+    PublicQueryRequest,
+    PublicTaskAccepted,
+    PublicTaskStatus,
+)
+from app.shared.cache import CacheDep
+from app.shared.enums import RequestStatus
+from app.shared.llm.deps import ChatClientFactoryDep, EmbedderFactoryDep
+from app.shared.responses import ErrorResponse
+from app.shared.vector.base import VectorStore
+from app.shared.vector.deps import get_vector_store
+from app.workers.jobs import JOB_PROCESS_API_REQUEST
+
+router = APIRouter(prefix="/api/v1/public", tags=["assistant-public-api"])
+
+VectorStoreDep = Annotated[VectorStore, Depends(get_vector_store)]
+JobQueueDep = Annotated[JobQueue, Depends(get_job_queue)]
+
+ERROR_RESPONSES = {
+    401: {"model": ErrorResponse, "description": "Неверный или отозванный ключ"},
+    402: {"model": ErrorResponse, "description": "Баланс аккаунта исчерпан"},
+    403: {"model": ErrorResponse, "description": "Ключ выдан другому ассистенту"},
+}
+
+
+@router.post(
+    "/assistant/query",
+    response_model=AssistantReplyDTO,
+    summary="Синхронный запрос к ассистенту",
+    responses=ERROR_RESPONSES,
+)
+async def query_assistant(
+    payload: PublicQueryRequest,
+    identity: ApiIdentityDep,
+    session: SessionDep,
+    cache: CacheDep,
+    chat_factory: ChatClientFactoryDep,
+    embedder_factory: EmbedderFactoryDep,
+    vector_store: VectorStoreDep,
+) -> AssistantReplyDTO:
+    """Синхронный запрос с assistant_id и вопросом.
+
+    ```bash
+    curl -X POST https://panel.example.ru/api/v1/public/assistant/query \\
+      -H "Authorization: Bearer ast_…" \\
+      -H "Content-Type: application/json" \\
+      -d '{"assistant_id": "<uuid>", "message": "Сколько идёт доставка?",
+           "external_user_id": "avito-user-42", "channel": "avito"}'
+    ```
+    """
+    reply = await service.run_query(
+        session=session,
+        identity=identity,
+        payload=payload,
+        cache=cache,
+        chat_factory=chat_factory,
+        embedder_factory=embedder_factory,
+        vector_store=vector_store,
+    )
+    await session.commit()
+    return build_reply_dto(reply)
+
+
+@router.post(
+    "/assistant/tasks",
+    response_model=PublicTaskAccepted,
+    status_code=status.HTTP_202_ACCEPTED,
+    summary="Асинхронный запрос: создать задачу",
+    responses=ERROR_RESPONSES,
+)
+async def create_task(
+    payload: PublicQueryRequest,
+    identity: ApiIdentityDep,
+    session: SessionDep,
+    queue: JobQueueDep,
+) -> PublicTaskAccepted:
+    """Возвращает 202 и task_id: результат забирается опросом статуса задачи."""
+    log = await service.create_task(session=session, identity=identity, payload=payload)
+    await session.commit()
+    enqueued = await safe_enqueue(queue, JOB_PROCESS_API_REQUEST, str(log.id))
+    if not enqueued:
+        log.status = RequestStatus.FAILED
+        log.error_code = "queue_unavailable"
+        log.error_message = "Очередь фоновых задач недоступна"
+        await session.commit()
+        raise QueueUnavailableError()
+    return PublicTaskAccepted(task_id=log.id, status=log.status)
+
+
+@router.get(
+    "/assistant/tasks/{task_id}",
+    response_model=PublicTaskStatus,
+    summary="Статус и результат задачи",
+    responses={
+        403: ERROR_RESPONSES[403],
+        404: {"model": ErrorResponse, "description": "Задача не найдена или истёк её TTL"},
+    },
+)
+async def get_task(
+    task_id: UUID,
+    identity: ApiIdentityDep,
+    session: SessionDep,
+) -> PublicTaskStatus:
+    return await service.task_status(
+        session=session,
+        identity=identity,
+        task_id=task_id,
+        settings=get_settings(),
+    )

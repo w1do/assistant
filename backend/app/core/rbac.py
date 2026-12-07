@@ -45,6 +45,9 @@ async def get_current_superadmin(user: CurrentUser) -> User:
     return user
 
 
+SuperAdmin = Annotated[User, Depends(get_current_superadmin)]
+
+
 @dataclass(frozen=True)
 class WorkspaceAccess:
     """Workspace и эффективная роль пользователя в нём."""

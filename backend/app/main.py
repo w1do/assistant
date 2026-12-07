@@ -22,9 +22,13 @@ from app.core.logging import configure_logging
 from app.core.queue import ArqJobQueue, NullJobQueue
 from app.modules.assistants.router import router as assistants_router
 from app.modules.auth.router import router as auth_router
+from app.modules.billing.admin_router import router as billing_admin_router
+from app.modules.billing.router import router as billing_router
 from app.modules.chat.router import router as chat_router
 from app.modules.engagement.router import router as engagement_router
 from app.modules.knowledge.router import router as knowledge_router
+from app.modules.public_api.panel_router import router as api_keys_router
+from app.modules.public_api.router import router as public_api_router
 from app.modules.scenarios.router import router as scenarios_router
 from app.modules.telegram.router import router as telegram_router
 from app.modules.workspaces.router import invites_router
@@ -35,6 +39,43 @@ from app.shared.vector.deps import close_vector_store
 logger = logging.getLogger(__name__)
 
 API_V1_PREFIX = "/api/v1"
+
+OPENAPI_DESCRIPTION = """
+Платформа AI-ассистентов: панель управления, Telegram-боты и публичный API.
+
+Публичный API ассистента (`/api/v1/public/*`) авторизуется ключом ассистента:
+`Authorization: Bearer ast_…`. Коды ошибок публичного API:
+
+- `400` — некорректный запрос или LLM не настроен;
+- `401` — ключ не передан, неизвестен или отозван;
+- `402` — баланс аккаунта исчерпан, пополните баланс;
+- `403` — ключ выдан другому ассистенту;
+- `404` — задача по `task_id` не найдена или истёк её срок жизни;
+- `422` — ошибка валидации полей запроса;
+- `502` — LLM-провайдер недоступен, списание не производится.
+"""
+
+OPENAPI_TAGS = [
+    {"name": "health", "description": "Проверка доступности API и базы данных"},
+    {"name": "auth", "description": "Регистрация, вход и сессии пользователей панели"},
+    {"name": "workspaces", "description": "Проекты (аккаунты) и их настройки"},
+    {"name": "assistants", "description": "Карточка ассистента и его Telegram-бот"},
+    {
+        "name": "assistant-api-keys",
+        "description": "Ключ доступа к публичному API ассистента: генерация, отзыв, перевыпуск",
+    },
+    {
+        "name": "assistant-public-api",
+        "description": "Публичный API ассистента для сторонних сервисов (Авито, MAX и др.)",
+    },
+    {"name": "chat", "description": "Тест-чат панели и логи запросов к ассистенту"},
+    {"name": "billing", "description": "Баланс аккаунта, транзакции и промокоды в панели"},
+    {"name": "admin", "description": "Админ-API супер-администратора: цена запроса и аккаунты"},
+    {"name": "knowledge", "description": "База знаний ассистента"},
+    {"name": "scenarios", "description": "Конструктор сценариев ответов"},
+    {"name": "telegram", "description": "Вебхук Telegram"},
+    {"name": "engagement", "description": "Пользователи ботов, теги и рассылки"},
+]
 
 
 @asynccontextmanager
@@ -70,7 +111,9 @@ def create_app() -> FastAPI:
 
     app = FastAPI(
         title="Telegram AI Assistants Platform",
-        version="0.3.0",
+        version="0.4.0",
+        description=OPENAPI_DESCRIPTION,
+        openapi_tags=OPENAPI_TAGS,
         lifespan=lifespan,
     )
     app.state.job_queue = NullJobQueue()
@@ -103,6 +146,10 @@ def create_app() -> FastAPI:
     app.include_router(scenarios_router)
     app.include_router(telegram_router)
     app.include_router(engagement_router)
+    app.include_router(billing_router)
+    app.include_router(billing_admin_router)
+    app.include_router(api_keys_router)
+    app.include_router(public_api_router)
     return app
 
 

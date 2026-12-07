@@ -17,13 +17,19 @@ from app.modules.auth.models import (
     EmailConfirmationToken,  # noqa: F401
     RefreshToken,  # noqa: F401
 )
-from app.modules.chat.models import Conversation, Message  # noqa: F401
+from app.modules.billing.models import (  # noqa: F401
+    BalanceTransaction,
+    BillingSetting,
+    PromoCode,
+)
+from app.modules.chat.models import Conversation, Message, RequestLog  # noqa: F401
 from app.modules.engagement.models import (  # noqa: F401
     BotUser,
     Broadcast,
     BroadcastRecipient,
 )
 from app.modules.knowledge.models import Document  # noqa: F401
+from app.modules.public_api.models import ApiKey  # noqa: F401
 from app.modules.scenarios.models import (  # noqa: F401
     IntentLog,
     Scenario,
@@ -39,7 +45,9 @@ from app.modules.workspaces.models import Invite, Membership, Workspace  # noqa:
 config = context.config
 
 if config.config_file_name is not None:
-    fileConfig(config.config_file_name)
+    # Миграции запускаются и внутри процесса (тесты, служебные команды): чужие логгеры
+    # при этом глушить нельзя, иначе логи приложения перестают писаться после прогона.
+    fileConfig(config.config_file_name, disable_existing_loggers=False)
 
 database_url = os.getenv("ALEMBIC_DATABASE_URL") or get_settings().database_url
 config.set_main_option("sqlalchemy.url", normalize_async_database_url(database_url))

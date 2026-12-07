@@ -14,13 +14,16 @@ from app.core.queue import safe_enqueue
 from app.modules.assistants.models import Assistant
 from app.modules.auth.models import EmailConfirmationToken, RefreshToken
 from app.modules.chat import repository as chat_repository
+from app.modules.chat.models import RequestLog
 from app.modules.engagement import repository as engagement_repository
 from app.modules.engagement.models import BotUser, Broadcast
 from app.modules.engagement.tagging import build_tagging_messages, parse_tags
 from app.modules.knowledge.indexing import index_document as run_indexing
 from app.modules.knowledge.models import Document
+from app.modules.orchestrator.orchestrator import AssistantOrchestrator, OrchestratorDeps
 from app.modules.telegram.handler import handle_update as process_update
 from app.modules.telegram.models import ProcessedUpdate
+from app.modules.workspaces.models import Workspace
 from app.shared.email.messages import (
     build_confirmation_email,
     build_invite_email,
@@ -31,6 +34,7 @@ from app.shared.enums import (
     BroadcastRecipientStatus,
     BroadcastStatus,
     MessageRole,
+    RequestStatus,
 )
 from app.shared.time import utcnow
 from app.workers.context import WorkerDeps
@@ -80,6 +84,56 @@ async def index_document(ctx: dict, document_id: str) -> None:
 
 async def handle_update(ctx: dict, assistant_id: str, update: dict) -> None:
     await process_update(ctx["deps"], UUID(assistant_id), update)
+
+
+async def process_api_request(ctx: dict, request_log_id: str) -> None:
+    """Асинхронный запрос публичного API: результат остаётся в журнале для опроса по task_id."""
+    deps: WorkerDeps = ctx["deps"]
+    settings = get_settings()
+    async with deps.session_factory() as session:
+        log = await chat_repository.get_request_log(session, UUID(request_log_id))
+        if log is None or log.status != RequestStatus.PENDING:
+            return
+        assistant = await session.get(Assistant, log.assistant_id)
+        workspace = await session.get(Workspace, assistant.workspace_id) if assistant else None
+        if assistant is None or workspace is None:
+            await _fail_api_task(deps, log.id, "not_found", "Ассистент удалён")
+            return
+        orchestrator = AssistantOrchestrator(
+            OrchestratorDeps(
+                session=session,
+                assistant=assistant,
+                workspace=workspace,
+                channel=log.channel,
+                external_user_id=log.external_user_id or "",
+                cache=deps.cache,
+                chat_factory=deps.chat_client_factory,
+                embedder_factory=deps.embedder_factory,
+                vector_store=deps.vector_store,
+                settings=settings,
+                api_key_id=log.api_key_id,
+            )
+        )
+        try:
+            await orchestrator.answer(log.question, request_log=log)
+        except AppError as exc:
+            # Ответ не сформирован: оркестратор уже записал отказ в журнал, повторов нет.
+            logger.info("Задача API %s: ответ не сформирован (%s)", log.id, exc.code)
+        except Exception:
+            logger.exception("Задача API %s: неожиданная ошибка", request_log_id)
+            await _fail_api_task(deps, log.id, "internal_error", "Внутренняя ошибка обработки")
+
+
+async def _fail_api_task(deps: WorkerDeps, log_id: UUID, code: str, message: str) -> None:
+    """Закрывает задачу отдельной сессией: сессия обработки могла остаться сломанной."""
+    async with deps.session_factory() as session:
+        log = await session.get(RequestLog, log_id)
+        if log is None or log.status != RequestStatus.PENDING:
+            return
+        log.status = RequestStatus.FAILED
+        log.error_code = code
+        log.error_message = message[:500]
+        await session.commit()
 
 
 async def tag_bot_user(ctx: dict, bot_user_id: str) -> None:

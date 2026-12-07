@@ -20,7 +20,7 @@ from app.modules.scenarios.models import (
     ScenarioVersion,
 )
 from app.modules.scenarios.state import DialogKey
-from app.shared.enums import MessageRole, ScenarioStatus
+from app.shared.enums import Channel, MessageRole, ScenarioStatus
 from tests.conftest import (
     VALID_BOT_TOKEN,
     create_assistant,
@@ -453,7 +453,13 @@ async def test_expired_state_falls_back_to_knowledge_base(
     await post_update(client, assistant["id"], secret, make_update(1, text="Привет"))
 
     # Имитация истечения TTL ожидания ввода: состояние в Redis пропало.
-    await cache.delete(DialogKey(assistant_id=UUID(assistant["id"]), chat_id=CHAT_ID).redis_key)
+    await cache.delete(
+        DialogKey(
+            assistant_id=UUID(assistant["id"]),
+            channel=Channel.TELEGRAM,
+            external_user_id=str(CHAT_ID),
+        ).redis_key
+    )
     routing_chat.classifier_answers = {}
     await post_update(client, assistant["id"], secret, make_update(2, text="А сколько стоит?"))
 

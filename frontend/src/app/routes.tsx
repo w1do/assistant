@@ -28,6 +28,9 @@ const ScenarioPage = lazy(() =>
 const InvitePage = lazy(() =>
   import('@/pages/invite').then((module) => ({ default: module.InvitePage })),
 )
+const AdminPage = lazy(() =>
+  import('@/pages/admin').then((module) => ({ default: module.AdminPage })),
+)
 const ConfirmEmailPage = lazy(() =>
   import('@/pages/confirm-email').then((module) => ({ default: module.ConfirmEmailPage })),
 )
@@ -60,6 +63,7 @@ export function AppRoutes() {
               path="/workspaces/:workspaceId/scenarios/:scenarioId"
               element={<ScenarioPage />}
             />
+            <Route path="/admin" element={<AdminPage />} />
           </Route>
         </Route>
 

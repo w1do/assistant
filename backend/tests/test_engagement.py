@@ -15,7 +15,12 @@ from app.core.db import Base
 from app.core.queue import get_job_queue
 from app.modules.chat import repository as chat_repository
 from app.modules.engagement.models import BotUser, Broadcast, BroadcastRecipient
-from app.shared.enums import BroadcastRecipientStatus, BroadcastStatus, MessageRole
+from app.shared.enums import (
+    BroadcastRecipientStatus,
+    BroadcastStatus,
+    Channel,
+    MessageRole,
+)
 from app.shared.time import utcnow
 from app.workers.tasks import recover_stale_broadcasts
 from tests.conftest import (
@@ -166,19 +171,27 @@ async def test_user_messages_endpoint(
     )
     async with session_factory() as session:
         conversation = await chat_repository.get_or_create_conversation(
-            session, assistant_id=UUID(assistant["id"]), bot_user_id=bot_user_id
+            session,
+            assistant_id=UUID(assistant["id"]),
+            channel=Channel.TELEGRAM,
+            external_user_id="1001",
+            bot_user_id=bot_user_id,
         )
         await chat_repository.create_message(
             session,
             conversation_id=conversation.id,
             role=MessageRole.USER,
             content="Есть ли скидки?",
+            channel=Channel.TELEGRAM,
+            external_user_id="1001",
         )
         await chat_repository.create_message(
             session,
             conversation_id=conversation.id,
             role=MessageRole.ASSISTANT,
             content="Да, есть.",
+            channel=Channel.TELEGRAM,
+            external_user_id="1001",
             is_fallback=True,
         )
         await session.commit()
@@ -378,13 +391,19 @@ async def test_tagging_skipped_without_global_key(
     )
     async with session_factory() as session:
         conversation = await chat_repository.get_or_create_conversation(
-            session, assistant_id=UUID(assistant["id"]), bot_user_id=bot_user_id
+            session,
+            assistant_id=UUID(assistant["id"]),
+            channel=Channel.TELEGRAM,
+            external_user_id="1001",
+            bot_user_id=bot_user_id,
         )
         await chat_repository.create_message(
             session,
             conversation_id=conversation.id,
             role=MessageRole.USER,
             content="Хочу вернуть заказ",
+            channel=Channel.TELEGRAM,
+            external_user_id="1001",
         )
         await session.commit()
 

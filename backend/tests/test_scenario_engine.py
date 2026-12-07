@@ -10,6 +10,7 @@ from app.modules.scenarios.state import (
     DialogState,
     MemoryDialogStateStore,
 )
+from app.shared.enums import Channel
 
 
 def node(
@@ -93,7 +94,7 @@ async def start_engine(
 ) -> tuple[ScenarioEngine, DialogKey, MemoryDialogStateStore]:
     store = store or MemoryDialogStateStore()
     engine = ScenarioEngine(store)
-    key = DialogKey(assistant_id=uuid4(), chat_id=42)
+    key = DialogKey(assistant_id=uuid4(), channel=Channel.TELEGRAM, external_user_id="42")
     return engine, key, store
 
 

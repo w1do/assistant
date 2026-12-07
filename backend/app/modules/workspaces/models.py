@@ -3,7 +3,7 @@
 import uuid
 from datetime import datetime
 
-from sqlalchemy import Enum, ForeignKey, String, Text, UniqueConstraint, Uuid, func
+from sqlalchemy import Enum, ForeignKey, Integer, String, Text, UniqueConstraint, Uuid, func
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.db import Base
@@ -30,6 +30,14 @@ class Workspace(TimestampMixin, Base):
         Uuid, ForeignKey("users.id", ondelete="CASCADE"), nullable=False
     )
     llm_api_key_encrypted: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Единый баланс аккаунта в копейках, общий для всех ассистентов и каналов.
+    balance_minor: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+    discount_promo_code_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("promo_codes.id", ondelete="SET NULL"), nullable=True
+    )
+    discount_until: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
 
 
 class Membership(Base):

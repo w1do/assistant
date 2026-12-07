@@ -14,6 +14,7 @@ from uuid import UUID
 
 from app.modules.scenarios.schemas import AWAIT_INPUT_TTL_MINUTES
 from app.shared.cache import Cache
+from app.shared.enums import Channel
 
 STATE_TTL_SECONDS = AWAIT_INPUT_TTL_MINUTES * 60
 STATE_KEY_PREFIX = "scenario:dialog"
@@ -21,14 +22,15 @@ STATE_KEY_PREFIX = "scenario:dialog"
 
 @dataclass(frozen=True)
 class DialogKey:
-    """Адрес диалога: ассистент и чат Telegram."""
+    """Адрес диалога сценария: ассистент, канал и внешний идентификатор пользователя."""
 
     assistant_id: UUID
-    chat_id: int
+    channel: Channel
+    external_user_id: str
 
     @property
     def redis_key(self) -> str:
-        return f"{STATE_KEY_PREFIX}:{self.assistant_id}:{self.chat_id}"
+        return f"{STATE_KEY_PREFIX}:{self.assistant_id}:{self.channel}:{self.external_user_id}"
 
 
 @dataclass

@@ -1,0 +1,271 @@
+"""Общий оркестратор ответа: сценарии → RAG, единый биллинг и журнал для всех каналов."""
+
+import logging
+import time
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, replace
+from uuid import UUID
+
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.config import Settings
+from app.core.errors import AppError
+from app.modules.assistants.models import Assistant
+from app.modules.billing import service as billing
+from app.modules.chat import repository as chat_repository
+from app.modules.chat.models import RequestLog
+from app.modules.chat.pipeline import ChatAnswer, ChatPipeline
+from app.modules.orchestrator.dto import (
+    AssistantReply,
+    ReplyButton,
+    ReplyPart,
+    build_reply_dto,
+)
+from app.modules.scenarios import runtime as scenario_runtime
+from app.modules.workspaces.models import Workspace
+from app.shared.cache import Cache
+from app.shared.enums import Channel, MessageRole, RequestStatus
+from app.shared.llm.deps import ChatClientFactory, EmbedderFactory
+from app.shared.vector.base import VectorStore
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass
+class OrchestratorDeps:
+    """Всё внешнее для одного хода ассистента в конкретном канале."""
+
+    session: AsyncSession
+    assistant: Assistant
+    workspace: Workspace
+    channel: Channel
+    external_user_id: str
+    cache: Cache
+    chat_factory: ChatClientFactory
+    embedder_factory: EmbedderFactory
+    vector_store: VectorStore
+    settings: Settings
+    bot_user_id: UUID | None = None
+    chat_id: int | None = None
+    api_key_id: UUID | None = None
+
+
+class AssistantOrchestrator:
+    """Один пайплайн ответа для Telegram и публичного API."""
+
+    def __init__(self, deps: OrchestratorDeps) -> None:
+        self._deps = deps
+
+    async def answer(
+        self,
+        message: str,
+        *,
+        request_log: RequestLog | None = None,
+        on_thinking: Callable[[], Awaitable[None]] | None = None,
+    ) -> AssistantReply:
+        """Проверяет баланс, строит ответ и списывает цену только за успешный результат."""
+        deps = self._deps
+        session = deps.session
+        started = time.monotonic()
+        log = request_log or await chat_repository.create_request_log(
+            session,
+            workspace_id=deps.workspace.id,
+            assistant_id=deps.assistant.id,
+            api_key_id=deps.api_key_id,
+            channel=deps.channel,
+            external_user_id=deps.external_user_id,
+            question=message,
+            status=RequestStatus.PENDING,
+        )
+        try:
+            if deps.settings.billing_enforced:
+                billing.ensure_funds(deps.workspace)
+            conversation = await chat_repository.get_or_create_conversation(
+                session,
+                assistant_id=deps.assistant.id,
+                channel=deps.channel,
+                external_user_id=deps.external_user_id,
+                bot_user_id=deps.bot_user_id,
+            )
+            history = await chat_repository.history_dicts(
+                session, conversation.id, deps.settings.history_limit
+            )
+            await chat_repository.create_message(
+                session,
+                conversation_id=conversation.id,
+                role=MessageRole.USER,
+                content=message,
+                channel=deps.channel,
+                external_user_id=deps.external_user_id,
+            )
+            await session.commit()
+            reply = await self._generate(
+                message=message,
+                history=history,
+                conversation_id=conversation.id,
+                on_thinking=on_thinking,
+            )
+            await save_reply_history(session, reply)
+        except AppError as exc:
+            await _mark_failed(session, log, exc, started)
+            raise
+
+        charge = billing.Charge.free()
+        if deps.settings.billing_enforced:
+            charge = await billing.charge_request(session, deps.workspace, request_log_id=log.id)
+        dto = build_reply_dto(reply)
+        log.status = RequestStatus.SUCCEEDED
+        log.answer = dto.text
+        log.response_payload = dto.model_dump(mode="json")
+        log.scenario_id = reply.scenario_id
+        log.node_id = dto.node_id
+        log.is_fallback = reply.fallback
+        log.duration_ms = _elapsed_ms(started)
+        log.base_price_minor = charge.base_price_minor
+        log.price_minor = charge.price_minor
+        log.charged_minor = charge.charged_minor
+        await session.commit()
+        return replace(reply, request_log_id=log.id)
+
+    async def _generate(
+        self,
+        *,
+        message: str,
+        history: list[dict[str, str]],
+        conversation_id: UUID,
+        on_thinking: Callable[[], Awaitable[None]] | None,
+    ) -> AssistantReply:
+        deps = self._deps
+        context = scenario_runtime.ScenarioContext(
+            session=deps.session,
+            assistant=deps.assistant,
+            workspace=deps.workspace,
+            channel=deps.channel,
+            external_user_id=deps.external_user_id,
+            chat_id=deps.chat_id,
+            cache=deps.cache,
+            chat_factory=deps.chat_factory,
+            settings=deps.settings,
+        )
+        channel, external_user_id = deps.channel, deps.external_user_id
+        turn = await scenario_runtime.handle_scenario_message(context, message)
+        if turn is not None:
+            return reply_from_turn(
+                turn,
+                conversation_id,
+                channel=channel,
+                external_user_id=external_user_id,
+            )
+
+        if on_thinking is not None:
+            await on_thinking()
+        pipeline = ChatPipeline(
+            settings=deps.settings,
+            embedder_factory=deps.embedder_factory,
+            chat_factory=deps.chat_factory,
+            vector_store=deps.vector_store,
+        )
+        result = await pipeline.answer(
+            assistant=deps.assistant,
+            workspace=deps.workspace,
+            question=message,
+            history=history,
+        )
+        return _reply_from_chat(
+            result, conversation_id, channel=channel, external_user_id=external_user_id
+        )
+
+
+def reply_from_turn(
+    turn: scenario_runtime.ScenarioTurn,
+    conversation_id: UUID,
+    *,
+    channel: Channel,
+    external_user_id: str,
+) -> AssistantReply:
+    """Ответ сценария в общем виде: части, кнопки, ожидающая ввода нода и действия."""
+    parts = tuple(
+        ReplyPart(
+            text=output.text,
+            node_id=output.node_id,
+            buttons=tuple(
+                ReplyButton(id=button_id, label=label) for button_id, label in output.buttons
+            ),
+            action=output.action,
+        )
+        for output in turn.outputs
+    )
+    return AssistantReply(
+        conversation_id=conversation_id,
+        channel=channel,
+        external_user_id=external_user_id,
+        parts=parts,
+        scenario_id=turn.scenario_id,
+        awaiting_node_id=turn.awaiting_node_id,
+        handoff=turn.handoff,
+        collected=dict(turn.collected),
+    )
+
+
+def _reply_from_chat(
+    result: ChatAnswer,
+    conversation_id: UUID,
+    *,
+    channel: Channel,
+    external_user_id: str,
+) -> AssistantReply:
+    return AssistantReply(
+        conversation_id=conversation_id,
+        channel=channel,
+        external_user_id=external_user_id,
+        parts=(ReplyPart(text=result.answer),),
+        sources=tuple(result.sources),
+        fallback=result.fallback,
+        escalated=result.escalated,
+        escalation_reason=result.escalation_reason,
+    )
+
+
+async def save_reply_history(session: AsyncSession, reply: AssistantReply) -> None:
+    """История общая для всех каналов: каждая часть хода сохраняется с меткой канала."""
+    last_index = len(reply.parts) - 1
+    for index, part in enumerate(reply.parts):
+        is_last = index == last_index
+        await chat_repository.create_message(
+            session,
+            conversation_id=reply.conversation_id,
+            role=MessageRole.ASSISTANT,
+            content=part.text,
+            channel=reply.channel,
+            external_user_id=reply.external_user_id,
+            sources=(
+                [
+                    {"filename": source.filename, "page": source.page, "score": source.score}
+                    for source in reply.sources
+                ]
+                if is_last
+                else None
+            ),
+            is_fallback=reply.fallback if is_last else False,
+            is_escalation=reply.escalated if is_last else False,
+        )
+    await session.commit()
+
+
+async def _mark_failed(
+    session: AsyncSession, log: RequestLog, exc: AppError, started: float
+) -> None:
+    """Ошибка генерации: журнал фиксирует отказ, списания нет."""
+    log.status = RequestStatus.FAILED
+    log.error_code = exc.code
+    log.error_message = exc.message[:500]
+    log.duration_ms = _elapsed_ms(started)
+    try:
+        await session.commit()
+    except Exception:  # сессия могла остаться в нерабочем состоянии
+        logger.warning("Не удалось обновить журнал запроса %s после ошибки", log.id, exc_info=True)
+        await session.rollback()
+
+
+def _elapsed_ms(started: float) -> int:
+    return int((time.monotonic() - started) * 1000)

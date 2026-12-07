@@ -7,6 +7,7 @@ import {
   Settings2,
   TriangleAlert,
   Users,
+  Wallet,
   Workflow,
 } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
@@ -14,6 +15,7 @@ import { Link, useParams, useSearchParams } from 'react-router-dom'
 
 import type { WorkspaceDetails } from '@/entities/workspace'
 import { AssistantsPanel } from '@/features/assistants/ui/assistants-panel'
+import { WorkspaceBillingPanel } from '@/features/billing/ui/workspace-billing-panel'
 import { WorkspaceBroadcastsPanel } from '@/features/engagement/ui/workspace-broadcasts-panel'
 import { WorkspaceUsersPanel } from '@/features/engagement/ui/workspace-users-panel'
 import { WorkspaceKnowledgePanel } from '@/features/knowledge/ui/workspace-knowledge-panel'
@@ -38,6 +40,7 @@ const TABS = [
   { value: 'knowledge', label: 'База знаний', icon: BookOpen },
   { value: 'users', label: 'Пользователи', icon: Users },
   { value: 'broadcasts', label: 'Рассылки', icon: Send },
+  { value: 'billing', label: 'Баланс', icon: Wallet },
   { value: 'settings', label: 'Настройки', icon: Settings2 },
 ] as const
 
@@ -184,6 +187,20 @@ function WorkspaceContent({ workspace }: { workspace: WorkspaceDetails }) {
 
       <TabsContent value="broadcasts">
         <WorkspaceBroadcastsPanel workspaceId={workspace.id} canManage={canManage} />
+      </TabsContent>
+
+      <TabsContent value="billing">
+        <GlassCard className="p-6">
+          <SectionHeading
+            icon={Wallet}
+            title="Баланс и списания"
+            description="Один баланс на аккаунт для всех ассистентов и каналов. Стоимость запроса списывается после успешного ответа."
+          />
+          <WorkspaceBillingPanel
+            workspaceId={workspace.id}
+            canManagePromo={workspace.role === 'owner'}
+          />
+        </GlassCard>
       </TabsContent>
 
       <TabsContent value="settings">

@@ -8,32 +8,44 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings, get_settings
 from app.core.crypto import get_cipher
-from app.core.errors import AppError, LLMNotConfiguredError, TelegramError
+from app.core.errors import (
+    AppError,
+    InsufficientFundsError,
+    LLMNotConfiguredError,
+    TelegramError,
+)
 from app.core.queue import JobQueue, safe_enqueue
 from app.modules.assistants.models import Assistant
+from app.modules.billing.notifications import notify_balance_exhausted
 from app.modules.chat import repository as chat_repository
-from app.modules.chat.escalation import EscalationOutcome, notify_admins
-from app.modules.chat.pipeline import ChatPipeline
+from app.modules.chat.escalation import notify_admins
 from app.modules.chat.prompts import (
-    HUMAN_TRANSFER_REPEAT_REPLY,
-    HUMAN_TRANSFER_UNAVAILABLE,
     NEUTRAL_ERROR,
     NEUTRAL_ERROR_UNAVAILABLE,
+    NEUTRAL_NO_BALANCE,
     NEUTRAL_NO_LLM,
     NEUTRAL_NO_LLM_UNAVAILABLE,
     build_welcome_message,
 )
 from app.modules.engagement import repository as engagement_repository
 from app.modules.engagement.models import BotUser
-from app.modules.scenarios.runtime import (
-    ScenarioDeps,
-    handle_scenario_callback,
-    handle_scenario_message,
+from app.modules.orchestrator.orchestrator import (
+    AssistantOrchestrator,
+    OrchestratorDeps,
+    reply_from_turn,
+    save_reply_history,
 )
+from app.modules.scenarios import runtime as scenario_runtime
 from app.modules.telegram.client import TelegramClient
+from app.modules.telegram.delivery import (
+    deliver_reply,
+    escalation_reply_text,
+    reply_text,
+    save_assistant_message,
+)
 from app.modules.workspaces.models import Workspace
 from app.shared.cache import Cache
-from app.shared.enums import MessageRole
+from app.shared.enums import Channel
 from app.shared.time import utcnow
 from app.shared.vector.base import VectorStore
 from app.workers.jobs import JOB_TAG_BOT_USER
@@ -41,25 +53,6 @@ from app.workers.jobs import JOB_TAG_BOT_USER
 logger = logging.getLogger(__name__)
 
 NOT_TEXT_REPLY = "Пока понимаю только текст — напишите вопрос словами, и я помогу."
-
-
-def _escalation_reply(
-    outcome: EscalationOutcome,
-    *,
-    notified: str,
-    unavailable: str,
-    already: str | None = None,
-) -> str:
-    """Текст пользователю по факту доставки: не обещаем передачу, которой не было."""
-    if outcome.delivered:
-        return notified
-    if outcome.skip_reason == "cooldown":
-        return already or notified
-    logger.warning(
-        "Эскалация: администратор не получил уведомление (%s), сообщаем о недоступности",
-        outcome.skip_reason or "все отправки упали",
-    )
-    return unavailable
 
 
 class HandlerDeps(Protocol):
@@ -115,64 +108,42 @@ async def handle_update(deps: HandlerDeps, assistant_id: UUID, update: dict) -> 
         await session.commit()
 
         if not isinstance(text, str):
-            await _reply(session, client, chat_id, bot_user, NOT_TEXT_REPLY)
-            await _save_assistant_message(session, assistant, bot_user, NOT_TEXT_REPLY, settings)
+            await reply_text(session, client, chat_id, bot_user, NOT_TEXT_REPLY)
+            await save_assistant_message(session, assistant, bot_user, NOT_TEXT_REPLY)
             await _maybe_enqueue_tagging(deps, bot_user, settings)
             return
 
         if text.strip().startswith("/start"):
             greeting = build_welcome_message(assistant)
-            await _reply(session, client, chat_id, bot_user, greeting)
-            await _save_assistant_message(session, assistant, bot_user, greeting, settings)
+            await reply_text(session, client, chat_id, bot_user, greeting)
+            await save_assistant_message(session, assistant, bot_user, greeting)
             await _maybe_enqueue_tagging(deps, bot_user, settings)
             return
 
-        conversation = await chat_repository.get_or_create_conversation(
-            session, assistant_id=assistant.id, bot_user_id=bot_user.id
-        )
-        history = await chat_repository.history_dicts(
-            session, conversation.id, settings.history_limit
-        )
-        await chat_repository.create_message(
-            session,
-            conversation_id=conversation.id,
-            role=MessageRole.USER,
-            content=text,
-        )
-        await session.commit()
-
-        # Сначала сценарии: активный диалог или классификатор интентов. Если сценарий
-        # не сработал, ниже сообщение обрабатывает RAG-пайплайн как прежде.
-        if await handle_scenario_message(
-            ScenarioDeps(
+        orchestrator = AssistantOrchestrator(
+            OrchestratorDeps(
                 session=session,
                 assistant=assistant,
                 workspace=workspace,
-                bot_user=bot_user,
-                chat_id=chat_id,
-                client=client,
+                channel=Channel.TELEGRAM,
+                external_user_id=str(bot_user.telegram_user_id),
                 cache=deps.cache,
                 chat_factory=deps.chat_client_factory,
+                embedder_factory=deps.embedder_factory,
+                vector_store=deps.vector_store,
                 settings=settings,
-            ),
-            text,
-        ):
-            await _maybe_enqueue_tagging(deps, bot_user, settings)
-            return
-
-        await _typing(client, chat_id)
-        pipeline = ChatPipeline(
-            settings=settings,
-            embedder_factory=deps.embedder_factory,
-            chat_factory=deps.chat_client_factory,
-            vector_store=deps.vector_store,
+                bot_user_id=bot_user.id,
+                chat_id=chat_id,
+            )
         )
         try:
-            result = await pipeline.answer(
-                assistant=assistant,
-                workspace=workspace,
-                question=text,
-                history=history,
+            reply = await orchestrator.answer(text, on_thinking=lambda: _typing(client, chat_id))
+        except InsufficientFundsError:
+            # Баланса нет: LLM не вызываем, пользователю — короткий отказ, владельцу — счёт.
+            await reply_text(session, client, chat_id, bot_user, NEUTRAL_NO_BALANCE)
+            await save_assistant_message(session, assistant, bot_user, NEUTRAL_NO_BALANCE)
+            await notify_balance_exhausted(
+                client=client, assistant=assistant, cache=deps.cache, settings=settings
             )
         except LLMNotConfiguredError:
             outcome = await notify_admins(
@@ -184,13 +155,11 @@ async def handle_update(deps: HandlerDeps, assistant_id: UUID, update: dict) -> 
                 cache=deps.cache,
                 settings=settings,
             )
-            answer = _escalation_reply(
+            answer = escalation_reply_text(
                 outcome, notified=NEUTRAL_NO_LLM, unavailable=NEUTRAL_NO_LLM_UNAVAILABLE
             )
-            await _reply(session, client, chat_id, bot_user, answer)
-            await _save_assistant_message(
-                session, assistant, bot_user, answer, settings, is_escalation=True
-            )
+            await reply_text(session, client, chat_id, bot_user, answer)
+            await save_assistant_message(session, assistant, bot_user, answer, is_escalation=True)
         except AppError:
             logger.warning("Диалог: ошибка пайплайна у ассистента %s", assistant.id, exc_info=True)
             outcome = await notify_admins(
@@ -202,44 +171,22 @@ async def handle_update(deps: HandlerDeps, assistant_id: UUID, update: dict) -> 
                 cache=deps.cache,
                 settings=settings,
             )
-            answer = _escalation_reply(
+            answer = escalation_reply_text(
                 outcome, notified=NEUTRAL_ERROR, unavailable=NEUTRAL_ERROR_UNAVAILABLE
             )
-            await _reply(session, client, chat_id, bot_user, answer)
-            await _save_assistant_message(
-                session, assistant, bot_user, answer, settings, is_escalation=True
-            )
+            await reply_text(session, client, chat_id, bot_user, answer)
+            await save_assistant_message(session, assistant, bot_user, answer, is_escalation=True)
         else:
-            answer = result.answer
-            if result.escalated:
-                outcome = await notify_admins(
-                    client=client,
-                    assistant=assistant,
-                    bot_user=bot_user,
-                    question=text,
-                    reason=result.escalation_reason or "human_request",
-                    cache=deps.cache,
-                    settings=settings,
-                )
-                answer = _escalation_reply(
-                    outcome,
-                    notified=result.answer,
-                    already=HUMAN_TRANSFER_REPEAT_REPLY,
-                    unavailable=HUMAN_TRANSFER_UNAVAILABLE,
-                )
-            await _reply(session, client, chat_id, bot_user, answer)
-            await _save_assistant_message(
-                session,
-                assistant,
-                bot_user,
-                answer,
-                settings,
-                sources=[
-                    {"filename": source.filename, "page": source.page, "score": source.score}
-                    for source in result.sources
-                ],
-                is_fallback=result.fallback,
-                is_escalation=result.escalated,
+            await deliver_reply(
+                session=session,
+                assistant=assistant,
+                bot_user=bot_user,
+                client=client,
+                chat_id=chat_id,
+                reply=reply,
+                question=text,
+                cache=deps.cache,
+                settings=settings,
             )
         await _maybe_enqueue_tagging(deps, bot_user, settings)
 
@@ -283,28 +230,53 @@ async def _handle_scenario_callback(
 
     bot_user = await _upsert_bot_user(session, assistant, user_payload)
     await session.commit()
-    handled = await handle_scenario_callback(
-        ScenarioDeps(
-            session=session,
-            assistant=assistant,
-            workspace=workspace,
-            bot_user=bot_user,
-            chat_id=chat_id,
-            client=client,
-            cache=deps.cache,
-            chat_factory=deps.chat_client_factory,
-            settings=settings,
-        ),
-        data,
+    context = scenario_runtime.ScenarioContext(
+        session=session,
+        assistant=assistant,
+        workspace=workspace,
+        channel=Channel.TELEGRAM,
+        external_user_id=str(bot_user.telegram_user_id),
+        chat_id=chat_id,
+        cache=deps.cache,
+        chat_factory=deps.chat_client_factory,
+        settings=settings,
     )
+    turn = await scenario_runtime.handle_scenario_callback(context, data)
     callback_id = callback.get("id")
     if isinstance(callback_id, str):
         try:
             await client.answer_callback_query(callback_id)
         except TelegramError:
             logger.debug("Не удалось погасить callback_query %s", callback_id)
-    if handled:
-        await _maybe_enqueue_tagging(deps, bot_user, settings)
+    if turn is None:
+        return
+
+    conversation = await chat_repository.get_or_create_conversation(
+        session,
+        assistant_id=assistant.id,
+        channel=Channel.TELEGRAM,
+        external_user_id=str(bot_user.telegram_user_id),
+        bot_user_id=bot_user.id,
+    )
+    reply = reply_from_turn(
+        turn,
+        conversation.id,
+        channel=Channel.TELEGRAM,
+        external_user_id=str(bot_user.telegram_user_id),
+    )
+    await save_reply_history(session, reply)
+    await deliver_reply(
+        session=session,
+        assistant=assistant,
+        bot_user=bot_user,
+        client=client,
+        chat_id=chat_id,
+        reply=reply,
+        question=turn.question,
+        cache=deps.cache,
+        settings=settings,
+    )
+    await _maybe_enqueue_tagging(deps, bot_user, settings)
 
 
 async def _upsert_bot_user(session: AsyncSession, assistant: Assistant, payload: dict) -> BotUser:
@@ -340,50 +312,6 @@ async def _typing(client: TelegramClient, chat_id: int) -> None:
         await client.send_chat_action(chat_id, "typing")
     except TelegramError:
         logger.debug("Не удалось отправить typing в чат %s", chat_id)
-
-
-async def _reply(
-    session: AsyncSession,
-    client: TelegramClient,
-    chat_id: int,
-    bot_user: BotUser,
-    text: str,
-) -> bool:
-    try:
-        await client.send_message(chat_id, text)
-    except TelegramError as exc:
-        if "blocked" in exc.message.lower():
-            bot_user.is_blocked = True
-            await session.commit()
-        logger.warning("Telegram не доставил сообщение в чат %s", chat_id)
-        return False
-    return True
-
-
-async def _save_assistant_message(
-    session: AsyncSession,
-    assistant: Assistant,
-    bot_user: BotUser,
-    text: str,
-    settings: Settings,
-    *,
-    sources: list[dict] | None = None,
-    is_fallback: bool = False,
-    is_escalation: bool = False,
-) -> None:
-    conversation = await chat_repository.get_or_create_conversation(
-        session, assistant_id=assistant.id, bot_user_id=bot_user.id
-    )
-    await chat_repository.create_message(
-        session,
-        conversation_id=conversation.id,
-        role=MessageRole.ASSISTANT,
-        content=text,
-        sources=sources or [],
-        is_fallback=is_fallback,
-        is_escalation=is_escalation,
-    )
-    await session.commit()
 
 
 async def _maybe_enqueue_tagging(deps: HandlerDeps, bot_user: BotUser, settings: Settings) -> None:

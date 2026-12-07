@@ -29,6 +29,11 @@ const CODE_MESSAGES: Record<string, string> = {
   scenario_generation_failed: 'Модель не вернула сценарий по схеме. Переформулируйте промпт',
   activation_order_mismatch: 'Список сценариев изменился. Обновите страницу и повторите',
   rate_limited: 'Слишком много запросов. Подождите немного и попробуйте снова',
+  insufficient_funds: 'На балансе аккаунта недостаточно средств — пополните баланс',
+  promo_code_invalid: 'Промокод недействителен или отключён',
+  conflict: 'Действие конфликтует с текущим состоянием — обновите данные и повторите',
+  bad_request: 'Сервер отклонил запрос: проверьте введённые данные',
+  validation_failed: 'Проверьте заполнение полей',
 }
 
 export class ApiError extends Error {

@@ -4,7 +4,7 @@ import logging
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 
 from app.core.config import get_settings
 from app.core.crypto import get_cipher
@@ -16,10 +16,12 @@ from app.core.errors import (
 )
 from app.core.rbac import SessionDep, WorkspaceAdmin, WorkspaceMember
 from app.modules.assistants.service import get_assistant_or_404
+from app.modules.chat import repository as chat_repository
 from app.modules.chat.pipeline import ChatPipeline
 from app.modules.chat.prompts import NEUTRAL_ERROR, NEUTRAL_NO_LLM
 from app.modules.chat.schemas import (
     ChatSourceRead,
+    RequestLogRead,
     TestChatRequest,
     TestChatResponse,
     TestTelegramFailure,
@@ -27,13 +29,14 @@ from app.modules.chat.schemas import (
 )
 from app.modules.telegram.deps import TelegramClientFactory, get_telegram_client_factory
 from app.modules.telegram.webhook import webhook_url
-from app.shared.enums import WebhookStatus
+from app.shared.enums import Channel, RequestStatus, WebhookStatus
 from app.shared.llm.deps import (
     ChatClientFactory,
     EmbedderFactory,
     get_chat_client_factory,
     get_embedder_factory,
 )
+from app.shared.pagination import PageParams, page_params, paginate
 from app.shared.vector.base import VectorStore
 from app.shared.vector.deps import get_vector_store
 
@@ -163,3 +166,27 @@ async def test_telegram(
         last_error_message=last_error_message,
         webhook_status=webhook_status,
     )
+
+
+@router.get(
+    "/{workspace_id}/assistants/{assistant_id}/request-logs",
+    response_model=list[RequestLogRead],
+)
+async def get_request_logs(
+    access: WorkspaceMember,
+    session: SessionDep,
+    params: Annotated[PageParams, Depends(page_params)],
+    assistant_id: UUID,
+    channel: Annotated[Channel | None, Query()] = None,
+    status: Annotated[RequestStatus | None, Query()] = None,
+) -> list[RequestLogRead]:
+    """Логи запросов и ответов ассистента с фильтрами по каналу и статусу."""
+    assistant = await get_assistant_or_404(
+        session, workspace_id=access.workspace.id, assistant_id=assistant_id
+    )
+    page = await paginate(
+        session,
+        chat_repository.request_logs_stmt(assistant.id, channel=channel, status=status),
+        params,
+    )
+    return [RequestLogRead.model_validate(log) for log in page.items]

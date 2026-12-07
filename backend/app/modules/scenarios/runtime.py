@@ -1,14 +1,17 @@
-"""Маршрутизация сообщений по сценариям и исполнение диалога в Telegram.
+"""Маршрутизация сообщений по сценариям: канало-независимое исполнение диалога.
 
 Порядок обработки: активный диалог сценария → триггерные фразы сценариев →
 классификатор интентов → Fallback-нода ассистента → (при отсутствии сценария) база
 знаний. Совпадение триггера запускает сценарий без вызова LLM. Ошибка классификатора
-не мешает диалогу: возвращаем `False`, и пайплайн отвечает по базе знаний. Пустая
-библиотека или отсутствие активаций тоже дают `False` — поведение бота не меняется.
+не мешает диалогу: возвращаем `None`, и пайплайн отвечает по базе знаний. Пустая
+библиотека или отсутствие активаций тоже дают `None` — поведение бота не меняется.
+
+Транспорт здесь не участвует: результат возвращается как `ScenarioTurn` с текстами
+нод, кнопками и действиями, а доставку в канал (Telegram, API) делает адаптер.
 """
 
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import timedelta
 from uuid import UUID
 
@@ -17,11 +20,8 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
-from app.core.errors import AppError, TelegramError
+from app.core.errors import AppError
 from app.modules.assistants.models import Assistant
-from app.modules.chat import repository as chat_repository
-from app.modules.chat.escalation import notify_admins
-from app.modules.engagement.models import BotUser
 from app.modules.scenarios import repository
 from app.modules.scenarios.classifier import (
     IntentClassifier,
@@ -35,10 +35,9 @@ from app.modules.scenarios.engine import EngineResult, NodeOutput, ScenarioEngin
 from app.modules.scenarios.schemas import AWAIT_INPUT_TTL_MINUTES, ScenarioGraph, parse_graph
 from app.modules.scenarios.state import DialogKey, RedisDialogStateStore
 from app.modules.scenarios.triggers import TriggerMatch, match_triggers
-from app.modules.telegram.client import TelegramClient
 from app.modules.workspaces.models import Workspace
 from app.shared.cache import Cache
-from app.shared.enums import MessageRole
+from app.shared.enums import Channel
 from app.shared.llm.deps import ChatClientFactory
 from app.shared.llm.resolver import resolve_llm_credentials
 from app.shared.time import utcnow
@@ -46,33 +45,53 @@ from app.shared.time import utcnow
 logger = logging.getLogger(__name__)
 
 CALLBACK_PREFIX = "scn"
-CALLBACK_DATA_LIMIT = 64
 
 
 @dataclass
-class ScenarioDeps:
-    """Всё внешнее для исполнения сценария в одном сообщении."""
+class ScenarioContext:
+    """Всё внешнее для исполнения сценария в одном сообщении любого канала."""
 
     session: AsyncSession
     assistant: Assistant
     workspace: Workspace
-    bot_user: BotUser
-    chat_id: int
-    client: TelegramClient
+    channel: Channel
+    external_user_id: str
     cache: Cache
     chat_factory: ChatClientFactory
     settings: Settings
+    # Чат Telegram для журналов; у не-Telegram каналов его нет.
+    chat_id: int | None = None
+
+    @property
+    def dialog_key(self) -> DialogKey:
+        return DialogKey(
+            assistant_id=self.assistant.id,
+            channel=self.channel,
+            external_user_id=self.external_user_id,
+        )
 
 
-async def handle_scenario_message(deps: ScenarioDeps, text: str) -> bool:
-    """Обрабатывает сообщение сценарием; `False` — дальше работает база знаний."""
-    candidates = await _load_candidates(deps.session, deps.assistant)
+@dataclass
+class ScenarioTurn:
+    """Ответ сценария на сообщение или нажатие кнопки: что показать и куда идти дальше."""
+
+    scenario_id: UUID
+    question: str
+    outputs: list[NodeOutput] = field(default_factory=list)
+    awaiting_node_id: str | None = None
+    handoff: bool = False
+    collected: dict[str, str] = field(default_factory=dict)
+
+
+async def handle_scenario_message(ctx: ScenarioContext, text: str) -> ScenarioTurn | None:
+    """Обрабатывает сообщение сценарием; `None` — дальше работает база знаний."""
+    candidates = await _load_candidates(ctx.session, ctx.assistant)
     if not candidates:
-        return False
+        return None
 
-    store = RedisDialogStateStore(deps.cache)
+    store = RedisDialogStateStore(ctx.cache)
     engine = ScenarioEngine(store)
-    key = DialogKey(assistant_id=deps.assistant.id, chat_id=deps.chat_id)
+    key = ctx.dialog_key
 
     state = await store.load(key)
     if state is not None:
@@ -85,17 +104,16 @@ async def handle_scenario_message(deps: ScenarioDeps, text: str) -> bool:
                 state=state,
                 key=key,
                 text=text,
-                intent_matcher=_edge_matcher(deps),
+                intent_matcher=_edge_matcher(ctx),
             )
             if result.outputs or result.collected or result.handoff:
                 await _log_intent(
-                    deps,
+                    ctx,
                     scenario_id=state.scenario_id,
                     intent="input",
                     confidence=1.0,
                 )
-                await _finish_turn(deps, result, scenario_id=state.scenario_id, text=text)
-                return True
+                return await _finish_turn(ctx, result, scenario_id=state.scenario_id, text=text)
             # Тупик в ветке: сообщение маршрутизируем заново, ниже — база знаний.
 
     triggered = _trigger_decision(candidates, text)
@@ -103,77 +121,77 @@ async def handle_scenario_message(deps: ScenarioDeps, text: str) -> bool:
         selected, match = triggered
         result = await engine.start(selected.graph, scenario_id=selected.scenario_id, key=key)
         await _log_intent(
-            deps,
+            ctx,
             scenario_id=selected.scenario_id,
             intent=f"trigger:{match.phrase}",
             confidence=match.weight,
         )
-        await _finish_turn(deps, result, scenario_id=selected.scenario_id, text=text)
-        return True
+        return await _finish_turn(ctx, result, scenario_id=selected.scenario_id, text=text)
 
-    decision = await _classify(deps, candidates, text)
+    decision = await _classify(ctx, candidates, text)
     if decision is None:
-        return False
+        return None
     if decision.selected is not None:
         selected = decision.selected
         result = await engine.start(selected.graph, scenario_id=selected.scenario_id, key=key)
         await _log_intent(
-            deps,
+            ctx,
             scenario_id=selected.scenario_id,
             intent=selected.name,
             confidence=decision.confidence,
         )
-        await _finish_turn(deps, result, scenario_id=selected.scenario_id, text=text)
-        return True
+        return await _finish_turn(ctx, result, scenario_id=selected.scenario_id, text=text)
 
-    fallback_id = await _run_fallback(deps, engine, candidates, key, text)
-    if fallback_id is not None:
+    fallback = await _run_fallback(ctx, engine, candidates, key, text)
+    if fallback is not None:
+        scenario_id, result = fallback
         await _log_intent(
-            deps,
-            scenario_id=fallback_id,
+            ctx,
+            scenario_id=scenario_id,
             intent="fallback",
             confidence=decision.confidence,
         )
-        return True
+        return await _finish_turn(ctx, result, scenario_id=scenario_id, text=text)
 
-    await _log_intent(deps, scenario_id=None, intent="none", confidence=decision.confidence)
-    return False
+    await _log_intent(ctx, scenario_id=None, intent="none", confidence=decision.confidence)
+    return None
 
 
-async def handle_scenario_callback(deps: ScenarioDeps, data: str) -> bool:
-    """Нажатие кнопки сценария: `scn:<button_id>` в callback_data inline-клавиатуры."""
+async def handle_scenario_callback(ctx: ScenarioContext, data: str) -> ScenarioTurn | None:
+    """Нажатие кнопки сценария: `scn:<button_id>` в данных кнопки канала."""
     if not data.startswith(f"{CALLBACK_PREFIX}:"):
-        return False
+        return None
     button_id = data[len(CALLBACK_PREFIX) + 1 :]
     if not button_id:
-        return False
+        return None
 
-    candidates = await _load_candidates(deps.session, deps.assistant)
+    candidates = await _load_candidates(ctx.session, ctx.assistant)
     if not candidates:
-        return False
+        return None
 
-    store = RedisDialogStateStore(deps.cache)
+    store = RedisDialogStateStore(ctx.cache)
     engine = ScenarioEngine(store)
-    key = DialogKey(assistant_id=deps.assistant.id, chat_id=deps.chat_id)
+    key = ctx.dialog_key
     state = await store.load(key)
     if state is None:
-        return False
+        return None
     graph = _graph_for(candidates, state.scenario_id)
     if graph is None:
         await store.clear(key)
-        return False
+        return None
 
     result = await engine.advance(graph, state=state, key=key, button_id=button_id)
     if not (result.outputs or result.collected or result.handoff):
-        return False
+        return None
     await _log_intent(
-        deps,
+        ctx,
         scenario_id=state.scenario_id,
         intent=f"button:{button_id}"[:255],
         confidence=1.0,
     )
-    await _finish_turn(deps, result, scenario_id=state.scenario_id, text=f"кнопка {button_id}")
-    return True
+    return await _finish_turn(
+        ctx, result, scenario_id=state.scenario_id, text=f"кнопка {button_id}"
+    )
 
 
 async def _load_candidates(session: AsyncSession, assistant: Assistant) -> list[ScenarioCandidate]:
@@ -221,49 +239,49 @@ def _trigger_decision(
 
 
 async def _classify(
-    deps: ScenarioDeps, candidates: list[ScenarioCandidate], text: str
+    ctx: ScenarioContext, candidates: list[ScenarioCandidate], text: str
 ) -> RoutingDecision | None:
     try:
-        credentials = resolve_llm_credentials(deps.workspace, deps.settings)
+        credentials = resolve_llm_credentials(ctx.workspace, ctx.settings)
     except AppError:
         logger.warning(
             "Сценарии ассистента %s: LLM недоступен, отвечаем по базе знаний",
-            deps.assistant.id,
+            ctx.assistant.id,
         )
         return None
     classifier = IntentClassifier(
-        chat=deps.chat_factory(credentials),
+        chat=ctx.chat_factory(credentials),
         model=credentials.tagging_model,
-        cache=deps.cache,
-        settings=deps.settings,
+        cache=ctx.cache,
+        settings=ctx.settings,
     )
-    decision = await classifier.classify(text, candidates, assistant_id=deps.assistant.id)
+    decision = await classifier.classify(text, candidates, assistant_id=ctx.assistant.id)
     if decision.degraded:
-        await _log_intent(deps, scenario_id=None, intent="unavailable", confidence=0.0)
+        await _log_intent(ctx, scenario_id=None, intent="unavailable", confidence=0.0)
         return None
     return decision
 
 
-def _edge_matcher(deps: ScenarioDeps) -> SemanticEdgeMatcher | None:
+def _edge_matcher(ctx: ScenarioContext) -> SemanticEdgeMatcher | None:
     """Выбор ветки по смыслу; без ключа LLM остаётся только кнопка."""
     try:
-        credentials = resolve_llm_credentials(deps.workspace, deps.settings)
+        credentials = resolve_llm_credentials(ctx.workspace, ctx.settings)
     except AppError:
         return None
     return SemanticEdgeMatcher(
-        chat=deps.chat_factory(credentials),
+        chat=ctx.chat_factory(credentials),
         model=credentials.tagging_model,
-        settings=deps.settings,
+        settings=ctx.settings,
     )
 
 
 async def _run_fallback(
-    deps: ScenarioDeps,
+    ctx: ScenarioContext,
     engine: ScenarioEngine,
     candidates: list[ScenarioCandidate],
     key: DialogKey,
     text: str,
-) -> UUID | None:
+) -> tuple[UUID, EngineResult] | None:
     """Fallback-нода первого по приоритету сценария, где она задана."""
     for candidate in candidates:
         fallback_node_id = candidate.graph.meta.fallback_node_id
@@ -277,102 +295,47 @@ async def _run_fallback(
         )
         if not result.outputs:
             continue
-        await _finish_turn(deps, result, scenario_id=candidate.scenario_id, text=text)
-        return candidate.scenario_id
+        return candidate.scenario_id, result
     return None
 
 
 async def _finish_turn(
-    deps: ScenarioDeps, result: EngineResult, *, scenario_id: UUID, text: str
-) -> None:
+    ctx: ScenarioContext, result: EngineResult, *, scenario_id: UUID, text: str
+) -> ScenarioTurn:
     if result.collected:
-        await _save_lead(deps, scenario_id, result)
-    if result.handoff:
-        await notify_admins(
-            client=deps.client,
-            assistant=deps.assistant,
-            bot_user=deps.bot_user,
-            question=text,
-            reason="scenario_handoff",
-            cache=deps.cache,
-            settings=deps.settings,
-        )
-    await _deliver(deps, result)
-
-
-async def _deliver(deps: ScenarioDeps, result: EngineResult) -> None:
-    awaiting_node = None
+        await _save_lead(ctx, scenario_id, result)
+    awaiting_node_id = None
     if result.state is not None and result.state.awaiting_input:
-        awaiting_node = result.state.node_id
-    for output in result.outputs:
-        markup = _buttons_markup(output) if output.node_id == awaiting_node else None
-        try:
-            await deps.client.send_message(deps.chat_id, output.text, reply_markup=markup)
-        except TelegramError:
-            logger.warning(
-                "Сценарий ассистента %s: Telegram не доставил ответ",
-                deps.assistant.id,
-            )
-        await _save_assistant_message(deps, output.text)
-
-
-def _buttons_markup(output: NodeOutput) -> dict | None:
-    """Inline-кнопки с callback_data; слишком длинные id уходят в reply-клавиатуру."""
-    if not output.buttons:
-        return None
-    inline = [
-        [{"text": label, "callback_data": f"{CALLBACK_PREFIX}:{button_id}"}]
-        for button_id, label in output.buttons
-    ]
-    if all(len(row[0]["callback_data"]) <= CALLBACK_DATA_LIMIT for row in inline):
-        return {"inline_keyboard": inline}
-    return {
-        "keyboard": [[{"text": label} for _, label in output.buttons]],
-        "resize_keyboard": True,
-        "one_time_keyboard": True,
-    }
-
-
-async def _save_assistant_message(deps: ScenarioDeps, text: str) -> None:
-    conversation = await chat_repository.get_or_create_conversation(
-        deps.session, assistant_id=deps.assistant.id, bot_user_id=deps.bot_user.id
-    )
-    await chat_repository.create_message(
-        deps.session,
-        conversation_id=conversation.id,
-        role=MessageRole.ASSISTANT,
-        content=text,
-    )
-    await deps.session.commit()
-
-
-async def _save_lead(deps: ScenarioDeps, scenario_id: UUID, result: EngineResult) -> None:
-    """Заявка сохраняется в снимке состояния, администраторы получают уведомление."""
-    await repository.save_dialog_snapshot(
-        deps.session,
-        workspace_id=deps.assistant.workspace_id,
-        assistant_id=deps.assistant.id,
+        awaiting_node_id = result.state.node_id
+    return ScenarioTurn(
         scenario_id=scenario_id,
-        chat_id=deps.chat_id,
+        question=text,
+        outputs=list(result.outputs),
+        awaiting_node_id=awaiting_node_id,
+        handoff=result.handoff,
+        collected=dict(result.collected),
+    )
+
+
+async def _save_lead(ctx: ScenarioContext, scenario_id: UUID, result: EngineResult) -> None:
+    """Заявка сохраняется в снимке состояния диалога канала."""
+    await repository.save_dialog_snapshot(
+        ctx.session,
+        workspace_id=ctx.assistant.workspace_id,
+        assistant_id=ctx.assistant.id,
+        scenario_id=scenario_id,
+        channel=ctx.channel,
+        external_user_id=ctx.external_user_id,
+        chat_id=ctx.chat_id,
         current_node_id=result.state.node_id if result.state else None,
         collected_fields=result.collected_fields,
         expires_at=utcnow() + timedelta(minutes=AWAIT_INPUT_TTL_MINUTES),
     )
-    await deps.session.commit()
-    summary = "; ".join(f"{key}: {value}" for key, value in result.collected.items())
-    await notify_admins(
-        client=deps.client,
-        assistant=deps.assistant,
-        bot_user=deps.bot_user,
-        question=summary,
-        reason="scenario_lead",
-        cache=deps.cache,
-        settings=deps.settings,
-    )
+    await ctx.session.commit()
 
 
 async def _log_intent(
-    deps: ScenarioDeps,
+    ctx: ScenarioContext,
     *,
     scenario_id: UUID | None,
     intent: str,
@@ -381,18 +344,20 @@ async def _log_intent(
     """Журнал маршрутизации: без ключей, только интент, уверенность и сценарий."""
     try:
         await repository.create_intent_log(
-            deps.session,
-            workspace_id=deps.assistant.workspace_id,
-            assistant_id=deps.assistant.id,
+            ctx.session,
+            workspace_id=ctx.assistant.workspace_id,
+            assistant_id=ctx.assistant.id,
             scenario_id=scenario_id,
-            chat_id=deps.chat_id,
+            chat_id=ctx.chat_id,
+            channel=ctx.channel,
+            external_user_id=ctx.external_user_id,
             intent=intent[:255],
             confidence=confidence,
         )
-        await deps.session.commit()
+        await ctx.session.commit()
     except SQLAlchemyError:
-        await deps.session.rollback()
-        logger.warning("Не удалось записать intent_log ассистента %s", deps.assistant.id)
+        await ctx.session.rollback()
+        logger.warning("Не удалось записать intent_log ассистента %s", ctx.assistant.id)
 
 
 def _graph_for(candidates: list[ScenarioCandidate], scenario_id: UUID) -> ScenarioGraph | None:

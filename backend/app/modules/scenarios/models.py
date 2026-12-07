@@ -18,8 +18,8 @@ from sqlalchemy import (
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.db import Base
-from app.shared.enums import ScenarioStatus, enum_values
-from app.shared.models import TimestampMixin, UTCDateTime
+from app.shared.enums import Channel, ScenarioStatus, enum_values
+from app.shared.models import TimestampMixin, UTCDateTime, channel_type
 from app.shared.time import utcnow
 
 
@@ -110,11 +110,13 @@ class ScenarioActivation(TimestampMixin, Base):
 
 
 class ScenarioDialogState(TimestampMixin, Base):
-    """Состояние исполнения сценария в чате (нужно движку, в этом срезе не используется)."""
+    """Состояние исполнения сценария в диалоге канала."""
 
     __tablename__ = "scenario_dialog_state"
     __table_args__ = (
-        UniqueConstraint("assistant_id", "chat_id", name="uq_scenario_dialog_state_chat"),
+        UniqueConstraint(
+            "assistant_id", "channel", "external_user_id", name="uq_scenario_dialog_state_dialog"
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
@@ -127,7 +129,11 @@ class ScenarioDialogState(TimestampMixin, Base):
     scenario_id: Mapped[uuid.UUID | None] = mapped_column(
         Uuid, ForeignKey("scenario.id", ondelete="SET NULL"), nullable=True
     )
-    chat_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    chat_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    channel: Mapped[Channel] = mapped_column(
+        channel_type, nullable=False, default=Channel.TELEGRAM, server_default="telegram"
+    )
+    external_user_id: Mapped[str] = mapped_column(String(255), nullable=False)
     current_node_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     awaiting_input: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default="false"
@@ -172,7 +178,11 @@ class IntentLog(Base):
     scenario_id: Mapped[uuid.UUID | None] = mapped_column(
         Uuid, ForeignKey("scenario.id", ondelete="SET NULL"), nullable=True
     )
-    chat_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    chat_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    channel: Mapped[Channel] = mapped_column(
+        channel_type, nullable=False, default=Channel.TELEGRAM, server_default="telegram"
+    )
+    external_user_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
     intent: Mapped[str] = mapped_column(String(255), nullable=False)
     confidence: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow, nullable=False)

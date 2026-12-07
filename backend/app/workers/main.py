@@ -15,6 +15,7 @@ from app.workers.tasks import (
     cleanup_expired_tokens,
     handle_update,
     index_document,
+    process_api_request,
     reactivation_job,
     recover_stale_broadcasts,
     send_broadcast,
@@ -50,6 +51,7 @@ class WorkerSettings:
         send_confirmation_email,
         index_document,
         handle_update,
+        process_api_request,
         tag_bot_user,
         send_broadcast,
     ]

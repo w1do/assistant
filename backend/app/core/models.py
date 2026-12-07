@@ -8,9 +8,11 @@
 
 from app.modules.assistants.models import Assistant
 from app.modules.auth.models import EmailConfirmationToken, RefreshToken
-from app.modules.chat.models import Conversation, Message
+from app.modules.billing.models import BalanceTransaction, BillingSetting, PromoCode
+from app.modules.chat.models import Conversation, Message, RequestLog
 from app.modules.engagement.models import BotUser, Broadcast, BroadcastRecipient
 from app.modules.knowledge.models import Document
+from app.modules.public_api.models import ApiKey
 from app.modules.scenarios.models import (
     IntentLog,
     Scenario,
@@ -23,7 +25,10 @@ from app.modules.users.models import User
 from app.modules.workspaces.models import Invite, Membership, Workspace
 
 __all__ = [
+    "ApiKey",
     "Assistant",
+    "BalanceTransaction",
+    "BillingSetting",
     "BotUser",
     "Broadcast",
     "BroadcastRecipient",
@@ -35,7 +40,9 @@ __all__ = [
     "Membership",
     "Message",
     "ProcessedUpdate",
+    "PromoCode",
     "RefreshToken",
+    "RequestLog",
     "Scenario",
     "ScenarioActivation",
     "ScenarioDialogState",

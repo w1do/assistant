@@ -1,0 +1,172 @@
+"""Админ-API супер-администратора: цена запроса, промокоды, баланс аккаунтов."""
+
+from typing import Annotated
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, Query, Response, status
+from sqlalchemy import select
+
+from app.core.errors import ConflictError, NotFoundError
+from app.core.rbac import SessionDep, SuperAdmin
+from app.modules.billing import repository, service
+from app.modules.billing.models import PromoCode
+from app.modules.billing.schemas import (
+    AdminAccountRead,
+    BalanceTopUpRead,
+    BalanceTopUpRequest,
+    BillingSettingsRead,
+    BillingSettingsUpdate,
+    PromoCodeCreate,
+    PromoCodeRead,
+    PromoCodeUpdate,
+)
+from app.modules.workspaces.models import Workspace
+from app.shared.pagination import PageParams, page_params
+
+router = APIRouter(prefix="/api/v1/admin", tags=["admin"])
+
+
+@router.get("/billing/settings", response_model=BillingSettingsRead)
+async def get_billing_settings(session: SessionDep, admin: SuperAdmin) -> BillingSettingsRead:
+    setting = await repository.get_billing_setting(session)
+    if setting is None:
+        return BillingSettingsRead(request_price_minor=await service.request_price_minor(session))
+    return BillingSettingsRead(
+        request_price_minor=setting.request_price_minor,
+        updated_at=setting.updated_at,
+    )
+
+
+@router.put("/billing/settings", response_model=BillingSettingsRead)
+async def update_billing_settings(
+    payload: BillingSettingsUpdate,
+    session: SessionDep,
+    admin: SuperAdmin,
+) -> BillingSettingsRead:
+    setting = await service.set_request_price_minor(session, payload.request_price_minor)
+    await session.commit()
+    return BillingSettingsRead(
+        request_price_minor=setting.request_price_minor,
+        updated_at=setting.updated_at,
+    )
+
+
+@router.get("/accounts", response_model=list[AdminAccountRead])
+async def get_accounts(
+    session: SessionDep,
+    admin: SuperAdmin,
+    params: Annotated[PageParams, Depends(page_params)],
+    search: Annotated[str | None, Query(max_length=255)] = None,
+) -> list[AdminAccountRead]:
+    accounts = await repository.list_accounts(session, params, search)
+    return [
+        AdminAccountRead(
+            workspace_id=workspace.id,
+            name=workspace.name,
+            slug=workspace.slug,
+            owner_email=email,
+            balance_minor=service.balance_minor(workspace),
+            created_at=workspace.created_at,
+        )
+        for workspace, email in accounts
+    ]
+
+
+@router.post(
+    "/accounts/{workspace_id}/balance",
+    response_model=BalanceTopUpRead,
+)
+async def top_up_balance(
+    payload: BalanceTopUpRequest,
+    workspace_id: UUID,
+    session: SessionDep,
+    admin: SuperAdmin,
+) -> BalanceTopUpRead:
+    workspace = await session.get(Workspace, workspace_id)
+    if workspace is None:
+        raise NotFoundError("Workspace не найден")
+    result = await service.top_up(
+        session,
+        workspace,
+        amount_minor=payload.amount_minor,
+        promo_code=payload.promo_code,
+        comment=payload.comment,
+        created_by=admin,
+    )
+    await session.commit()
+    return BalanceTopUpRead(
+        workspace_id=workspace.id,
+        balance_minor=result.balance_minor,
+        credited_minor=result.credited_minor,
+        bonus_minor=result.bonus_minor,
+        promo_code=result.promo_code.code if result.promo_code is not None else None,
+    )
+
+
+@router.get("/promo-codes", response_model=list[PromoCodeRead])
+async def get_promo_codes(session: SessionDep, admin: SuperAdmin) -> list[PromoCodeRead]:
+    rows = await session.scalars(repository.promo_codes_stmt())
+    return [PromoCodeRead.model_validate(promo) for promo in rows.all()]
+
+
+@router.post(
+    "/promo-codes",
+    response_model=PromoCodeRead,
+    status_code=status.HTTP_201_CREATED,
+)
+async def create_promo_code(
+    payload: PromoCodeCreate,
+    session: SessionDep,
+    admin: SuperAdmin,
+) -> PromoCodeRead:
+    existing = await repository.get_promo_code(session, code=payload.code)
+    if existing is not None:
+        raise ConflictError("Промокод с таким кодом уже существует")
+    promo = PromoCode(
+        code=payload.code,
+        kind=payload.kind,
+        percent=payload.percent,
+        discount_days=payload.discount_days,
+        is_active=payload.is_active,
+        created_by_id=admin.id,
+    )
+    session.add(promo)
+    await session.commit()
+    return PromoCodeRead.model_validate(promo)
+
+
+@router.patch("/promo-codes/{promo_id}", response_model=PromoCodeRead)
+async def update_promo_code(
+    payload: PromoCodeUpdate,
+    promo_id: UUID,
+    session: SessionDep,
+    admin: SuperAdmin,
+) -> PromoCodeRead:
+    promo = await repository.get_promo_code_by_id(session, promo_id)
+    if promo is None:
+        raise NotFoundError("Промокод не найден")
+    changes = payload.model_dump(exclude_unset=True)
+    if "code" in changes and changes["code"] != promo.code:
+        existing = await session.scalar(
+            select(PromoCode).where(PromoCode.code == changes["code"], PromoCode.id != promo.id)
+        )
+        if existing is not None:
+            raise ConflictError("Промокод с таким кодом уже существует")
+    for field, value in changes.items():
+        setattr(promo, field, value)
+    await session.commit()
+    return PromoCodeRead.model_validate(promo)
+
+
+@router.delete("/promo-codes/{promo_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_promo_code(
+    promo_id: UUID,
+    session: SessionDep,
+    admin: SuperAdmin,
+) -> Response:
+    promo = await repository.get_promo_code_by_id(session, promo_id)
+    if promo is None:
+        raise NotFoundError("Промокод не найден")
+    await session.delete(promo)
+    await session.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)

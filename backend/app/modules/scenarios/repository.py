@@ -14,7 +14,7 @@ from app.modules.scenarios.models import (
     ScenarioGeneration,
     ScenarioVersion,
 )
-from app.shared.enums import ScenarioStatus
+from app.shared.enums import Channel, ScenarioStatus
 
 
 def scenarios_stmt(workspace_id: UUID, status: ScenarioStatus | None = None):
@@ -227,7 +227,9 @@ async def save_dialog_snapshot(
     workspace_id: UUID,
     assistant_id: UUID,
     scenario_id: UUID | None,
-    chat_id: int,
+    channel: Channel,
+    external_user_id: str,
+    chat_id: int | None,
     current_node_id: str | None,
     collected_fields: dict[str, str],
     expires_at: datetime | None,
@@ -236,7 +238,8 @@ async def save_dialog_snapshot(
     state = await session.scalar(
         select(ScenarioDialogState).where(
             ScenarioDialogState.assistant_id == assistant_id,
-            ScenarioDialogState.chat_id == chat_id,
+            ScenarioDialogState.channel == channel,
+            ScenarioDialogState.external_user_id == external_user_id,
         )
     )
     if state is None:
@@ -244,6 +247,8 @@ async def save_dialog_snapshot(
             workspace_id=workspace_id,
             assistant_id=assistant_id,
             scenario_id=scenario_id,
+            channel=channel,
+            external_user_id=external_user_id,
             chat_id=chat_id,
             current_node_id=current_node_id,
             awaiting_input=False,
@@ -253,6 +258,7 @@ async def save_dialog_snapshot(
         session.add(state)
     else:
         state.scenario_id = scenario_id
+        state.chat_id = chat_id
         state.current_node_id = current_node_id
         state.awaiting_input = False
         state.collected_fields = dict(collected_fields)
