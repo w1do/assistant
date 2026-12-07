@@ -212,6 +212,41 @@ docker compose up -d backend
 активировать ассистента, иначе webhook останется зарегистрирован на старый адрес. Туннель после
 проверки остановите и удалите: `docker rm -f assistent-tunnel`.
 
+#### Восстановление после смены адреса туннеля
+
+Признак: `webhook_status = error`, в `webhook_error` от Telegram — `Bad Request: bad webhook:
+Failed to resolve host: Name or service not known` по адресу, которого больше нет.
+
+1. Взять актуальный адрес из логов туннеля и убедиться, что он отвечает:
+
+   ```bash
+   docker logs assistent-tunnel 2>&1 | grep -o 'https://[a-z-]*\.trycloudflare\.com' | tail -1
+   curl -s -o /dev/null -w '%{http_code}\n' <addr>/api/v1/health
+   ```
+
+   `200` — адрес рабочий. `000`, `502` или `530` — туннель не поднят: пересоздайте контейнер
+   по примеру выше, пока `cloudflared` не получит адрес.
+2. Записать его в `TELEGRAM_WEBHOOK_BASE_URL` в `.env` (файл вне git).
+3. Перезапустить только backend — переменную читает он, `worker` её не использует:
+
+   ```bash
+   docker compose up -d --no-deps backend
+   ```
+4. Переактивировать ассистента: `POST /api/v1/workspaces/{workspace_id}/assistants/{assistant_id}/activate`.
+   Вызов делает `setWebhook`, затем `getWebhookInfo` и записывает `webhook_status` и `webhook_error`
+   в карточку ассистента.
+5. Проверить результат:
+   - `webhook_status = ok`;
+   - `url` в `getWebhookInfo` совпадает с новым адресом
+     (`<addr>/api/v1/telegram/webhook/<assistant_id>`);
+   - `POST` на вебхук-путь без заголовка `x-telegram-bot-api-secret-token` отвечает `403`,
+     а не `5xx` и не таймаутом.
+
+`webhook_status = ok` — состояние на момент регистрации: Telegram не перепроверяет адрес сам,
+поэтому смерть туннеля этот статус не отражает и в карточке остаётся `ok`. Устойчивое решение —
+не quick-туннель, а именованный туннель Cloudflare со статичным доменом либо постоянный домен
+через Traefik/Dokploy, как в prod ([deployment.md](deployment.md)).
+
 ### Диагностика рассылок
 
 Жизненный цикл: `draft` → `queued` (запись создана, задача в очереди) → `sending` (воркер
