@@ -78,6 +78,10 @@ async def get_accounts(
     response_model=BalanceTopUpRead,
     responses={
         400: {"model": ErrorResponse, "description": "Некорректная сумма или промокод"},
+        409: {
+            "model": ErrorResponse,
+            "description": "Idempotency-Key уже использован для другого аккаунта",
+        },
     },
 )
 async def top_up_balance(
@@ -170,7 +174,16 @@ async def update_promo_code(
     return PromoCodeRead.model_validate(promo)
 
 
-@router.delete("/promo-codes/{promo_id}", status_code=status.HTTP_204_NO_CONTENT)
+@router.delete(
+    "/promo-codes/{promo_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    responses={
+        409: {
+            "model": ErrorResponse,
+            "description": "Промокод использован: деактивируйте его через is_active=false",
+        },
+    },
+)
 async def delete_promo_code(
     promo_id: UUID,
     session: SessionDep,
@@ -179,6 +192,11 @@ async def delete_promo_code(
     promo = await repository.get_promo_code_by_id(session, promo_id)
     if promo is None:
         raise NotFoundError("Промокод не найден")
+    if await repository.promo_code_in_use(session, promo.id):
+        raise ConflictError(
+            "Промокод уже использован: удалить нельзя, деактивируйте его (is_active=false)",
+            code="promo_code_in_use",
+        )
     await session.delete(promo)
     await session.commit()
     return Response(status_code=status.HTTP_204_NO_CONTENT)

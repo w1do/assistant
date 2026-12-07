@@ -14,6 +14,7 @@ from sqlalchemy.orm.util import has_identity
 from app.core.config import Settings
 from app.core.errors import (
     BadRequestError,
+    ConflictError,
     InsufficientFundsError,
     PromoCodeInvalidError,
 )
@@ -230,7 +231,7 @@ async def top_up(
         raise BadRequestError("Сумма пополнения должна быть больше нуля")
     key = (idempotency_key or "").strip() or None
     if key is not None:
-        replayed = await _replay_top_up(session, key)
+        replayed = await _replay_top_up(session, key, workspace.id)
         if replayed is not None:
             return replayed
 
@@ -272,7 +273,7 @@ async def top_up(
                     created_at=created_at,
                 )
     except IntegrityError:
-        replayed = await _replay_top_up(session, key) if key is not None else None
+        replayed = await _replay_top_up(session, key, workspace.id) if key is not None else None
         if replayed is None:
             raise
         return replayed
@@ -407,11 +408,21 @@ def _apply_balance(workspace: Workspace, balance_after: int | None) -> None:
         set_committed_value(workspace, "balance_minor", balance_after)
 
 
-async def _replay_top_up(session: AsyncSession, idempotency_key: str) -> TopUpResult | None:
-    """Повтор пополнения с тем же ключом: отдаём сохранённый результат без зачисления."""
+async def _replay_top_up(
+    session: AsyncSession, idempotency_key: str, workspace_id: UUID
+) -> TopUpResult | None:
+    """Повтор пополнения с тем же ключом: отдаём сохранённый результат без зачисления.
+
+    Ключ глобальный: тот же ключ для другого аккаунта — конфликт, а не чужое пополнение.
+    """
     topup = await repository.get_transaction_by_idempotency_key(session, idempotency_key)
     if topup is None:
         return None
+    if topup.workspace_id != workspace_id:
+        raise ConflictError(
+            "Idempotency-Key уже использован для другого аккаунта",
+            code="idempotency_key_conflict",
+        )
     bonus_transaction = await repository.get_bonus_of_topup(
         session, topup.workspace_id, topup.created_at
     )
@@ -419,13 +430,11 @@ async def _replay_top_up(session: AsyncSession, idempotency_key: str) -> TopUpRe
     promo = None
     if bonus_transaction is not None and bonus_transaction.promo_code_id is not None:
         promo = await repository.get_promo_code_by_id(session, bonus_transaction.promo_code_id)
+    # Баланс мог измениться после пополнения: реплей отдаёт текущий, а не исходный.
+    current_balance = await repository.get_workspace_balance_minor(session, topup.workspace_id)
     return TopUpResult(
         credited_minor=topup.amount_minor + bonus,
         bonus_minor=bonus,
-        balance_minor=(
-            bonus_transaction.balance_after_minor
-            if bonus_transaction is not None
-            else topup.balance_after_minor
-        ),
+        balance_minor=topup.balance_after_minor if current_balance is None else current_balance,
         promo_code=promo,
     )

@@ -4,6 +4,7 @@ import sqlite3
 from pathlib import Path
 from uuid import uuid4
 
+import pytest
 from alembic import command
 from alembic.config import Config
 
@@ -134,6 +135,35 @@ def insert_api_key(
     connection.close()
 
 
+def insert_request_log(db_path: Path, *, workspace_id: str, assistant_id: str) -> str:
+    request_log_id = str(uuid4())
+    connection = connect(db_path)
+    connection.execute(
+        "INSERT INTO request_logs (id, workspace_id, assistant_id, channel, question, status,"
+        " is_fallback, base_price_minor, price_minor, charged_minor, created_at, updated_at)"
+        " VALUES (?, ?, ?, 'api', 'Сколько идёт доставка?', 'succeeded', 0, 10, 10, 10,"
+        " datetime('now'), datetime('now'))",
+        (request_log_id, workspace_id, assistant_id),
+    )
+    connection.commit()
+    connection.close()
+    return request_log_id
+
+
+def insert_charge(
+    db_path: Path, *, workspace_id: str, request_log_id: str, created_at: str
+) -> None:
+    connection = connect(db_path)
+    connection.execute(
+        "INSERT INTO balance_transactions (id, workspace_id, kind, amount_minor,"
+        " balance_after_minor, request_log_id, created_at)"
+        " VALUES (?, ?, 'charge', -10, -10, ?, ?)",
+        (str(uuid4()), workspace_id, request_log_id, created_at),
+    )
+    connection.commit()
+    connection.close()
+
+
 def test_migration_0008_applies_and_rolls_back(tmp_path, monkeypatch) -> None:
     db_path = tmp_path / "hardening.db"
     database_url = f"sqlite+aiosqlite:///{db_path}"
@@ -204,6 +234,39 @@ def test_migration_0008_applies_and_rolls_back(tmp_path, monkeypatch) -> None:
     command.upgrade(config, HARDENING_REVISION)
     assert "api_enabled" in columns(db_path, "assistants")
     assert "promo_redemptions" in tables(db_path)
+
+
+def test_migration_0008_stops_on_duplicate_charge_for_request_log(tmp_path, monkeypatch) -> None:
+    """Два списания за одну задачу: миграция падает со списком request_log_id."""
+    db_path = tmp_path / "duplicate-charges.db"
+    database_url = f"sqlite+aiosqlite:///{db_path}"
+    monkeypatch.setenv("ALEMBIC_DATABASE_URL", database_url)
+    config = alembic_config(database_url)
+
+    command.upgrade(config, PREVIOUS_REVISION)
+    workspace_id, assistant_id = insert_account(db_path)
+    request_log_id = insert_request_log(
+        db_path, workspace_id=workspace_id, assistant_id=assistant_id
+    )
+    insert_charge(
+        db_path,
+        workspace_id=workspace_id,
+        request_log_id=request_log_id,
+        created_at="2026-12-01 10:00:00",
+    )
+    insert_charge(
+        db_path,
+        workspace_id=workspace_id,
+        request_log_id=request_log_id,
+        created_at="2026-12-01 10:05:00",
+    )
+
+    with pytest.raises(RuntimeError, match=request_log_id):
+        command.upgrade(config, HARDENING_REVISION)
+
+    # Миграция откатилась целиком: уникальный индекс не создан, колонки 0008 тоже нет.
+    assert "uq_balance_transactions_charge_request_log" not in indexes(db_path)
+    assert "idempotency_key" not in columns(db_path, "balance_transactions")
 
 
 def test_migration_0007_downgrade_collapses_duplicate_chat_rows(tmp_path, monkeypatch) -> None:

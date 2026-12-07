@@ -35,6 +35,7 @@ from app.modules.orchestrator.dto import build_reply_dto
 from app.modules.orchestrator.orchestrator import (
     AssistantOrchestrator,
     OrchestratorDeps,
+    mark_failed,
     reply_from_turn,
     save_reply_history,
 )
@@ -301,9 +302,21 @@ async def _handle_scenario_callback(
     await save_reply_history(session, reply)
     charge = billing.Charge.free()
     if settings.billing_enforced:
-        charge = await billing.charge_request(
-            session, workspace, request_log_id=log.id, quote=quote
-        )
+        try:
+            charge = await billing.charge_request(
+                session, workspace, request_log_id=log.id, quote=quote
+            )
+        except InsufficientFundsError as exc:
+            # Баланс израсходовал параллельный запрос: журнал закрывается отказом,
+            # пользователю уходит отказ, повтор задачи arq не нужен.
+            await mark_failed(session, log, exc.code, exc.message, started)
+            await reply_text(session, client, chat_id, bot_user, NEUTRAL_NO_BALANCE)
+            await save_assistant_message(session, assistant, bot_user, NEUTRAL_NO_BALANCE)
+            await notify_balance_exhausted(
+                client=client, assistant=assistant, cache=deps.cache, settings=settings
+            )
+            await _maybe_enqueue_tagging(deps, bot_user, settings)
+            return
     dto = build_reply_dto(reply)
     log.status = RequestStatus.SUCCEEDED
     log.answer = dto.text

@@ -11,6 +11,7 @@ from app.core.config import get_settings
 from app.modules.assistants.models import Assistant
 from app.modules.billing.models import BalanceTransaction
 from app.modules.chat.models import Conversation, Message, RequestLog
+from app.modules.public_api.models import ApiKey
 from app.modules.users.models import User
 from app.modules.workspaces.models import Workspace
 from app.shared.enums import BalanceTransactionKind, Channel, MessageRole, RequestStatus
@@ -55,9 +56,18 @@ async def seed_pending_task(
         assistant = Assistant(workspace_id=workspace.id, name="Ассистент", api_enabled=True)
         session.add(assistant)
         await session.flush()
+        api_key = ApiKey(
+            assistant_id=assistant.id,
+            key_hash=f"hash-{uuid4().hex}",
+            prefix="ast_",
+            last4="0000",
+        )
+        session.add(api_key)
+        await session.flush()
         log = RequestLog(
             workspace_id=workspace.id,
             assistant_id=assistant.id,
+            api_key_id=api_key.id,
             channel=Channel.API,
             external_user_id="avito-user-1",
             question="Сколько идёт доставка?",

@@ -169,6 +169,7 @@ async def fail_stale_api_tasks(ctx: dict) -> None:
             update(RequestLog)
             .where(
                 RequestLog.status.in_((RequestStatus.PENDING, RequestStatus.PROCESSING)),
+                RequestLog.api_key_id.is_not(None),
                 RequestLog.created_at < threshold,
             )
             .values(

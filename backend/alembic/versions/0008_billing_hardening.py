@@ -44,6 +44,29 @@ BALANCE_CHARGE_INDEX = "uq_balance_transactions_charge_request_log"
 API_KEY_ACTIVE_INDEX = "uq_api_keys_active_per_assistant"
 PROMO_MAX_REDEMPTIONS_CHECK = "ck_promo_codes_max_redemptions"
 
+# Дубли списаний не дадут создать частичный уникальный индекс по request_log_id.
+FIND_DUPLICATE_CHARGES = sa.text(
+    "SELECT request_log_id, COUNT(*) AS charges FROM balance_transactions"
+    " WHERE kind = 'charge' AND request_log_id IS NOT NULL"
+    " GROUP BY request_log_id HAVING COUNT(*) > 1 ORDER BY request_log_id"
+)
+
+
+def _assert_unique_charges_per_request_log() -> None:
+    """Останавливает миграцию, если за одну задачу списано больше одного раза.
+
+    Лишние транзакции нельзя удалить без пересчёта баланса, поэтому миграция падает
+    со списком проблемных `request_log_id` и просит разобраться с дублями вручную.
+    """
+    duplicates = [str(row[0]) for row in op.get_bind().execute(FIND_DUPLICATE_CHARGES)]
+    if not duplicates:
+        return
+    raise RuntimeError(
+        "Найдены дубли списаний (kind='charge') по request_log_id: "
+        + ", ".join(duplicates)
+        + ". Удалите лишние balance_transactions и повторите миграцию."
+    )
+
 
 def upgrade() -> None:
     op.add_column(
@@ -87,6 +110,7 @@ def upgrade() -> None:
         postgresql_where=sa.text("idempotency_key IS NOT NULL"),
         sqlite_where=sa.text("idempotency_key IS NOT NULL"),
     )
+    _assert_unique_charges_per_request_log()
     op.create_index(
         BALANCE_CHARGE_INDEX,
         "balance_transactions",

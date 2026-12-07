@@ -111,7 +111,7 @@ class AssistantOrchestrator:
             )
             await save_reply_history(session, reply)
         except AppError as exc:
-            await _mark_failed(session, log, exc.code, exc.message, started)
+            await mark_failed(session, log, exc.code, exc.message, started)
             raise
         except Exception:
             # Любая неожиданная ошибка тоже закрывает журнал: задача не остаётся в работе.
@@ -119,7 +119,7 @@ class AssistantOrchestrator:
                 "Запрос %s: необработанная ошибка, журнал переводится в failed", log.id
             )
             # Текст исключения остаётся только в логе: он может содержать внутренности.
-            await _mark_failed(session, log, "internal_error", "Внутренняя ошибка", started)
+            await mark_failed(session, log, "internal_error", "Внутренняя ошибка", started)
             raise
 
         charge = billing.Charge.free()
@@ -130,7 +130,14 @@ class AssistantOrchestrator:
                 )
             except InsufficientFundsError as exc:
                 # Баланс израсходовал параллельный запрос: журнал закрывается отказом.
-                await _mark_failed(session, log, exc.code, exc.message, started)
+                await mark_failed(session, log, exc.code, exc.message, started)
+                raise
+            except Exception:
+                # Списание стоит вне основного try: сбой между списанием и commit
+                # не должен оставлять журнал в работе.
+                logger.exception("Запрос %s: ошибка списания, журнал переводится в failed", log.id)
+                # Текст исключения остаётся только в логе: он может содержать внутренности.
+                await mark_failed(session, log, "internal_error", "Внутренняя ошибка", started)
                 raise
         dto = build_reply_dto(reply)
         log.status = RequestStatus.SUCCEEDED
@@ -271,10 +278,10 @@ async def save_reply_history(session: AsyncSession, reply: AssistantReply) -> No
     await session.commit()
 
 
-async def _mark_failed(
+async def mark_failed(
     session: AsyncSession, log: RequestLog, code: str, message: str, started: float
 ) -> None:
-    """Ошибка генерации: журнал фиксирует отказ, списания нет."""
+    """Журнал фиксирует отказ без списания: общий механизм для всех каналов."""
     log.status = RequestStatus.FAILED
     log.error_code = code
     log.error_message = message[:500]

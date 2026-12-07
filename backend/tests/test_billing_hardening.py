@@ -375,6 +375,119 @@ async def test_top_up_idempotency_key_is_bounded(client: AsyncClient, superadmin
     assert response.status_code == 422, response.text
 
 
+async def test_idempotency_key_is_scoped_to_its_account(
+    client: AsyncClient, superadmin: dict
+) -> None:
+    """Ключ глобальный: чужой аккаунт получает 409, а не чужое пополнение."""
+    first = await create_workspace(client, superadmin["token"], "Первый плательщик")
+    second = await create_workspace(client, superadmin["token"], "Второй плательщик")
+    headers = {**auth_headers(superadmin["token"]), "Idempotency-Key": "shared-topup-2026"}
+    payload = {"amount_minor": 1000}
+
+    credited = await client.post(
+        f"/api/v1/admin/accounts/{first['id']}/balance", json=payload, headers=headers
+    )
+    assert credited.status_code == 200, credited.text
+
+    conflict = await client.post(
+        f"/api/v1/admin/accounts/{second['id']}/balance", json=payload, headers=headers
+    )
+    assert conflict.status_code == 409, conflict.text
+    assert conflict.json()["error"]["code"] == "idempotency_key_conflict"
+
+    balance = await client.get(
+        f"/api/v1/workspaces/{second['id']}/billing",
+        headers=auth_headers(superadmin["token"]),
+    )
+    assert balance.json()["balance_minor"] == 0
+
+    replay = await client.post(
+        f"/api/v1/admin/accounts/{first['id']}/balance", json=payload, headers=headers
+    )
+    assert replay.status_code == 200, replay.text
+    assert replay.json() == credited.json()
+
+
+async def test_top_up_replay_returns_current_balance(
+    client: AsyncClient,
+    superadmin: dict,
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """Повтор с ключом показывает текущий баланс, а не баланс на момент пополнения."""
+    workspace = await create_workspace(client, superadmin["token"], "Текущий баланс")
+    headers = {**auth_headers(superadmin["token"]), "Idempotency-Key": "replay-after-charge"}
+    url = f"/api/v1/admin/accounts/{workspace['id']}/balance"
+
+    first = await client.post(url, json={"amount_minor": 1000}, headers=headers)
+    assert first.status_code == 200, first.text
+    assert first.json()["balance_minor"] == 1000
+
+    async with session_factory() as session:
+        account = await session.get(Workspace, UUID(workspace["id"]))
+        assert account is not None
+        await service.charge_request(session, account)
+        await session.commit()
+
+    replay = await client.post(url, json={"amount_minor": 1000}, headers=headers)
+    assert replay.status_code == 200, replay.text
+    assert replay.json()["credited_minor"] == 1000
+    assert replay.json()["balance_minor"] == 990
+
+
+async def test_used_promo_code_cannot_be_deleted(client: AsyncClient, superadmin: dict) -> None:
+    """Погашенный промокод не удаляется: админка подсказывает деактивацию."""
+    workspace = await create_workspace(client, superadmin["token"], "Промокод в деле")
+    created = await create_admin_promo(client, superadmin, code="used", kind="bonus", percent=10)
+    await top_up_balance(
+        client, superadmin["token"], workspace["id"], amount_minor=100, promo_code="USED"
+    )
+
+    deleted = await client.delete(
+        f"/api/v1/admin/promo-codes/{created['id']}",
+        headers=auth_headers(superadmin["token"]),
+    )
+    assert deleted.status_code == 409, deleted.text
+    error = deleted.json()["error"]
+    assert error["code"] == "promo_code_in_use"
+    assert "is_active=false" in error["message"]
+
+    disabled = await client.patch(
+        f"/api/v1/admin/promo-codes/{created['id']}",
+        json={"is_active": False},
+        headers=auth_headers(superadmin["token"]),
+    )
+    assert disabled.status_code == 200, disabled.text
+    assert disabled.json()["is_active"] is False
+
+
+async def test_promo_code_with_transactions_cannot_be_deleted(
+    client: AsyncClient,
+    superadmin: dict,
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """Транзакции по промокоду тоже защищают его от удаления."""
+    workspace = await create_workspace(client, superadmin["token"], "Транзакции промокода")
+    created = await create_admin_promo(client, superadmin, code="txn", kind="discount", percent=10)
+    async with session_factory() as session:
+        session.add(
+            BalanceTransaction(
+                workspace_id=UUID(workspace["id"]),
+                kind=BalanceTransactionKind.CHARGE,
+                amount_minor=-10,
+                balance_after_minor=-10,
+                promo_code_id=UUID(created["id"]),
+            )
+        )
+        await session.commit()
+
+    deleted = await client.delete(
+        f"/api/v1/admin/promo-codes/{created['id']}",
+        headers=auth_headers(superadmin["token"]),
+    )
+    assert deleted.status_code == 409, deleted.text
+    assert deleted.json()["error"]["code"] == "promo_code_in_use"
+
+
 async def test_owner_without_role_cannot_activate_promo(
     client: AsyncClient, superadmin: dict
 ) -> None:
@@ -433,6 +546,11 @@ async def test_openapi_declares_billing_error_responses(client: AsyncClient) -> 
             "responses"
         ]
     )
+    assert (
+        "409"
+        in schema["paths"]["/api/v1/admin/accounts/{workspace_id}/balance"]["post"]["responses"]
+    )
+    assert "409" in schema["paths"]["/api/v1/admin/promo-codes/{promo_id}"]["delete"]["responses"]
 
 
 async def test_balance_spent_between_check_and_charge_closes_log(

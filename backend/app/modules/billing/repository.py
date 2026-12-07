@@ -103,6 +103,11 @@ async def get_transaction_by_idempotency_key(
     )
 
 
+async def get_workspace_balance_minor(session: AsyncSession, workspace_id: UUID) -> int | None:
+    """Баланс аккаунта из базы: реплей пополнения показывает текущее значение."""
+    return await session.scalar(select(Workspace.balance_minor).where(Workspace.id == workspace_id))
+
+
 async def get_bonus_of_topup(
     session: AsyncSession, workspace_id: UUID, created_at: datetime
 ) -> BalanceTransaction | None:
@@ -127,3 +132,18 @@ async def promo_redemption_exists(
         )
     )
     return redemption is not None
+
+
+async def promo_code_in_use(session: AsyncSession, promo_code_id: UUID) -> bool:
+    """Промокод участвовал в биллинге: были погашения аккаунтами или транзакции по нему."""
+    redemption = await session.scalar(
+        select(PromoRedemption.id).where(PromoRedemption.promo_code_id == promo_code_id).limit(1)
+    )
+    if redemption is not None:
+        return True
+    transaction = await session.scalar(
+        select(BalanceTransaction.id)
+        .where(BalanceTransaction.promo_code_id == promo_code_id)
+        .limit(1)
+    )
+    return transaction is not None
