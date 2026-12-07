@@ -18,6 +18,7 @@ export interface AssistantDto {
   reactivation_enabled: boolean
   reactivation_days: number | null
   reactivation_text: string | null
+  api_enabled: boolean
   documents_count?: number | null
   created_at: string
   updated_at: string
@@ -65,6 +66,7 @@ export function mapAssistant(dto: AssistantDto): Assistant {
     reactivationEnabled: Boolean(dto.reactivation_enabled),
     reactivationDays: dto.reactivation_days,
     reactivationText: dto.reactivation_text,
+    apiEnabled: dto.api_enabled ?? true,
     documentsCount: typeof dto.documents_count === 'number' ? dto.documents_count : null,
     createdAt: dto.created_at,
     updatedAt: dto.updated_at,

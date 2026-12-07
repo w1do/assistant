@@ -5,6 +5,8 @@ import { http, HttpResponse } from 'msw'
 import { setupServer } from 'msw/node'
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
 
+import type { Assistant } from '@/entities/assistant'
+
 import { ApiAccessPanel } from './api-access-panel'
 
 const API = 'http://localhost:8000/api/v1'
@@ -23,6 +25,54 @@ interface ApiKeyDto {
 }
 
 let keys: ApiKeyDto[] = []
+
+const ASSISTANT: Assistant = {
+  id: 'a-1',
+  workspaceId: 'w-1',
+  name: 'Ассистент',
+  avatarUrl: null,
+  telegramBotId: null,
+  botTokenMasked: null,
+  botUsername: null,
+  adminIds: [],
+  systemPrompt: '',
+  tone: 'neutral',
+  language: 'ru',
+  isActive: true,
+  webhookStatus: 'none',
+  webhookError: null,
+  reactivationEnabled: false,
+  reactivationDays: null,
+  reactivationText: null,
+  apiEnabled: true,
+  documentsCount: null,
+  createdAt: '2026-03-01T10:00:00Z',
+  updatedAt: '2026-03-01T10:00:00Z',
+}
+
+const ASSISTANT_DTO = {
+  id: 'a-1',
+  workspace_id: 'w-1',
+  name: 'Ассистент',
+  avatar_url: null,
+  telegram_bot_id: null,
+  bot_token_masked: null,
+  bot_username: null,
+  admin_ids: [],
+  system_prompt: '',
+  tone: 'neutral',
+  language: 'ru',
+  is_active: true,
+  webhook_status: 'none',
+  webhook_error: null,
+  reactivation_enabled: false,
+  reactivation_days: null,
+  reactivation_text: null,
+  api_enabled: true,
+  documents_count: null,
+  created_at: '2026-03-01T10:00:00Z',
+  updated_at: '2026-03-01T10:00:00Z',
+}
 
 const server = setupServer(
   http.get(`${API}/workspaces/w-1/assistants/a-1/api-keys`, () => HttpResponse.json(keys)),
@@ -50,22 +100,24 @@ afterEach(() => {
 })
 afterAll(() => server.close())
 
-function renderPanel() {
+function renderPanel(assistant: Assistant = ASSISTANT) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   })
 
   render(
     <QueryClientProvider client={queryClient}>
-      <ApiAccessPanel workspaceId="w-1" assistantId="a-1" canManage />
+      <ApiAccessPanel assistant={assistant} canManage />
     </QueryClientProvider>,
   )
+
+  return queryClient
 }
 
 describe('ApiAccessPanel: показ ключа один раз', () => {
   it('показывает полный ключ в диалоге и забывает его после закрытия', async () => {
     const user = userEvent.setup()
-    renderPanel()
+    const queryClient = renderPanel()
 
     expect(await screen.findByText('Ключ ещё не выпущен')).toBeInTheDocument()
 
@@ -84,5 +136,48 @@ describe('ApiAccessPanel: показ ключа один раз', () => {
     expect((await screen.findAllByText('ak_live_…cdef')).length).toBeGreaterThan(0)
     expect(screen.getByRole('button', { name: 'Перевыпустить' })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Создать ключ' })).not.toBeInTheDocument()
+
+    const mutationCache = JSON.stringify(
+      queryClient.getMutationCache().getAll().map((mutation) => mutation.state),
+    )
+    const queryCache = JSON.stringify(queryClient.getQueryCache().getAll())
+    expect(mutationCache).not.toContain(FULL_KEY)
+    expect(queryCache).not.toContain(FULL_KEY)
+  })
+})
+
+describe('ApiAccessPanel: доступ к API', () => {
+  it('не блокирует переключатель у ассистента без Telegram', async () => {
+    renderPanel({ ...ASSISTANT, isActive: false })
+
+    expect(await screen.findByRole('switch', { name: 'API включён' })).toBeEnabled()
+  })
+
+  it('выключает API только после подтверждения', async () => {
+    const user = userEvent.setup()
+    let payload: unknown = null
+
+    server.use(
+      http.patch(`${API}/workspaces/w-1/assistants/a-1`, async ({ request }) => {
+        payload = await request.json()
+        return HttpResponse.json({ ...ASSISTANT_DTO, api_enabled: false })
+      }),
+    )
+
+    renderPanel()
+
+    await user.click(screen.getByRole('switch', { name: 'API включён' }))
+
+    expect(await screen.findByText('Выключить API?')).toBeInTheDocument()
+    expect(payload).toBeNull()
+
+    await user.click(screen.getByRole('button', { name: 'Выключить' }))
+
+    await waitFor(() => {
+      expect(payload).toEqual({ api_enabled: false })
+    })
+    await waitFor(() => {
+      expect(screen.queryByText('Выключить API?')).not.toBeInTheDocument()
+    })
   })
 })

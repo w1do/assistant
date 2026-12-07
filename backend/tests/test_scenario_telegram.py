@@ -11,7 +11,9 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.core.config import get_settings
 from app.core.errors import LLMProviderError
 from app.modules.assistants.models import Assistant
-from app.modules.chat.models import Message
+from app.modules.billing.models import BalanceTransaction
+from app.modules.chat.models import Message, RequestLog
+from app.modules.chat.prompts import NEUTRAL_NO_BALANCE
 from app.modules.scenarios.models import (
     IntentLog,
     Scenario,
@@ -20,11 +22,13 @@ from app.modules.scenarios.models import (
     ScenarioVersion,
 )
 from app.modules.scenarios.state import DialogKey
-from app.shared.enums import Channel, MessageRole, ScenarioStatus
+from app.modules.workspaces.models import Workspace
+from app.shared.enums import Channel, MessageRole, RequestStatus, ScenarioStatus
 from tests.conftest import (
     VALID_BOT_TOKEN,
     create_assistant,
     create_workspace,
+    top_up_balance,
 )
 
 SECRET_HEADER = "X-Telegram-Bot-Api-Secret-Token"
@@ -612,3 +616,77 @@ async def test_scenario_without_triggers_still_uses_classifier(
 
     assert telegram.messages_to(CHAT_ID) == ["Здравствуйте! Чем помочь?"]
     assert routing_chat.classifier_calls == 1
+
+
+async def callback_logs(session_factory) -> list[RequestLog]:
+    async with session_factory() as session:
+        logs = list((await session.scalars(select(RequestLog))).all())
+    return [log for log in logs if log.question.startswith("кнопка")]
+
+
+async def test_button_callback_writes_request_log_and_charges(
+    client: AsyncClient,
+    superadmin: dict,
+    session_factory,
+    telegram,
+    routing_chat: RoutingChat,
+    billing_enforced,
+) -> None:
+    """Нажатие кнопки идёт через журнал запросов и списание, как обычный ответ."""
+    workspace, assistant, secret = await setup_assistant(client, superadmin, session_factory)
+    scenario_id = await add_scenario(
+        session_factory, workspace=workspace, assistant=assistant, graph=greeting_graph()
+    )
+    routing_chat.classifier_answers = {
+        "Привет": json.dumps({"scenario_id": str(scenario_id), "confidence": 0.9})
+    }
+    await top_up_balance(client, superadmin["token"], workspace["id"], amount_minor=1000)
+
+    await post_update(client, assistant["id"], secret, make_update(1, text="Привет"))
+    await post_update(client, assistant["id"], secret, make_callback(2, "scn:price"))
+
+    assert telegram.messages_to(CHAT_ID)[-1] == "Оставьте контакт, и мы перезвоним."
+    [log] = await callback_logs(session_factory)
+    assert log.channel == Channel.TELEGRAM
+    assert log.status == RequestStatus.SUCCEEDED
+    assert log.charged_minor == 10
+    assert log.price_minor == 10
+    assert log.answer == "Оставьте контакт, и мы перезвоним."
+    assert log.duration_ms is not None
+    async with session_factory() as session:
+        charge = await session.scalar(
+            select(BalanceTransaction).where(BalanceTransaction.request_log_id == log.id)
+        )
+        stored = await session.get(Workspace, UUID(workspace["id"]))
+    assert charge is not None and charge.amount_minor == -10
+    assert stored is not None and stored.balance_minor == 980
+
+
+async def test_button_callback_without_balance_is_refused(
+    client: AsyncClient,
+    superadmin: dict,
+    session_factory,
+    telegram,
+    routing_chat: RoutingChat,
+    billing_enforced,
+) -> None:
+    """При нулевом балансе сценарий не двигается: отказ, журнала и списания нет."""
+    workspace, assistant, secret = await setup_assistant(client, superadmin, session_factory)
+    scenario_id = await add_scenario(
+        session_factory, workspace=workspace, assistant=assistant, graph=greeting_graph()
+    )
+    routing_chat.classifier_answers = {
+        "Привет": json.dumps({"scenario_id": str(scenario_id), "confidence": 0.9})
+    }
+    await top_up_balance(client, superadmin["token"], workspace["id"], amount_minor=1000)
+    await post_update(client, assistant["id"], secret, make_update(1, text="Привет"))
+    async with session_factory() as session:
+        stored = await session.get(Workspace, UUID(workspace["id"]))
+        assert stored is not None
+        stored.balance_minor = 0
+        await session.commit()
+
+    await post_update(client, assistant["id"], secret, make_callback(2, "scn:price"))
+
+    assert telegram.messages_to(CHAT_ID)[-1] == NEUTRAL_NO_BALANCE
+    assert await callback_logs(session_factory) == []

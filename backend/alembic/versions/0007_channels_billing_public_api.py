@@ -69,6 +69,16 @@ DIALOG_STATE_EXTERNAL_ID = sa.text(
 INTENT_LOG_EXTERNAL_ID = sa.text(
     "UPDATE intent_log SET external_user_id = CAST(chat_id AS VARCHAR)"
 )
+# Откат возвращает уникальность по чату: несколько диалогов одного чата в разных
+# каналах схлопываются до самой свежей строки, иначе UNIQUE(assistant_id, chat_id) падает.
+DIALOG_STATE_CHAT_DUPLICATES = sa.text(
+    "DELETE FROM scenario_dialog_state WHERE id IN ("
+    "SELECT id FROM ("
+    "SELECT id, ROW_NUMBER() OVER ("
+    "PARTITION BY assistant_id, chat_id ORDER BY updated_at DESC, id DESC"
+    ") AS row_number FROM scenario_dialog_state"
+    ") ranked WHERE row_number > 1)"
+)
 
 
 def upgrade() -> None:
@@ -252,6 +262,7 @@ def downgrade() -> None:
     op.execute(sa.text("DELETE FROM conversations WHERE bot_user_id IS NULL"))
     op.execute(sa.text("DELETE FROM scenario_dialog_state WHERE chat_id IS NULL"))
     op.execute(sa.text("DELETE FROM intent_log WHERE chat_id IS NULL"))
+    op.execute(DIALOG_STATE_CHAT_DUPLICATES)
 
     with op.batch_alter_table("workspaces") as batch:
         batch.drop_constraint("fk_workspaces_discount_promo_code", type_="foreignkey")

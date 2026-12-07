@@ -8,7 +8,12 @@
 
 from app.modules.assistants.models import Assistant
 from app.modules.auth.models import EmailConfirmationToken, RefreshToken
-from app.modules.billing.models import BalanceTransaction, BillingSetting, PromoCode
+from app.modules.billing.models import (
+    BalanceTransaction,
+    BillingSetting,
+    PromoCode,
+    PromoRedemption,
+)
 from app.modules.chat.models import Conversation, Message, RequestLog
 from app.modules.engagement.models import BotUser, Broadcast, BroadcastRecipient
 from app.modules.knowledge.models import Document
@@ -41,6 +46,7 @@ __all__ = [
     "Message",
     "ProcessedUpdate",
     "PromoCode",
+    "PromoRedemption",
     "RefreshToken",
     "RequestLog",
     "Scenario",

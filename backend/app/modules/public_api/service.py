@@ -3,7 +3,8 @@
 from datetime import timedelta
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings, get_settings
@@ -85,7 +86,9 @@ async def create_task(
     _check_assistant(identity, payload)
     config = settings or get_settings()
     if config.billing_enforced:
-        billing.ensure_funds(identity.workspace)
+        # Цена считается до постановки в очередь: баланса должно хватать именно на неё.
+        quote = await billing.price_quote(session, identity.workspace)
+        billing.ensure_funds(identity.workspace, quote.price_minor)
     return await chat_repository.create_request_log(
         session,
         workspace_id=identity.workspace.id,
@@ -105,10 +108,13 @@ async def task_status(
     task_id: UUID,
     settings: Settings | None = None,
 ) -> PublicTaskStatus:
-    """Статус задачи: чужой и неизвестный task_id — 404, истёкший TTL — 404 task_expired."""
+    """Статус задачи: чужой и неизвестный task_id — 404, истёкший TTL — 404 task_expired.
+
+    Задача должна быть создана ключом API: журнал Telegram-запроса по task_id не отдаём.
+    """
     config = settings or get_settings()
     log = await chat_repository.get_request_log(session, task_id)
-    if log is None or log.assistant_id != identity.assistant.id:
+    if log is None or log.assistant_id != identity.assistant.id or log.api_key_id is None:
         raise TaskNotFoundError()
     if log.created_at < utcnow() - timedelta(minutes=config.api_task_ttl_minutes):
         raise TaskExpiredError()
@@ -141,24 +147,22 @@ async def list_keys(session: AsyncSession, assistant_id: UUID) -> list[ApiKey]:
 async def create_key(
     session: AsyncSession, *, assistant: Assistant, created_by_id: UUID | None
 ) -> tuple[ApiKey, str]:
-    active = await session.scalar(
-        select(ApiKey).where(ApiKey.assistant_id == assistant.id, ApiKey.is_active.is_(True))
-    )
+    """Второй активный ключ невозможен: гонку отсекает уникальный индекс базы."""
+    active = await _active_key(session, assistant.id)
     if active is not None:
-        raise ConflictError("У ассистента уже есть активный ключ: используйте перевыпуск")
+        raise _active_key_conflict()
     return await _issue(session, assistant, created_by_id)
 
 
 async def rotate_key(
     session: AsyncSession, *, assistant: Assistant, created_by_id: UUID | None
 ) -> tuple[ApiKey, str]:
-    """Перевыпуск: активный ключ отзывается, новый показывается один раз."""
-    active = await session.scalar(
-        select(ApiKey).where(ApiKey.assistant_id == assistant.id, ApiKey.is_active.is_(True))
+    """Перевыпуск: все активные ключи отзываются одним UPDATE, новый показывается один раз."""
+    await session.execute(
+        update(ApiKey)
+        .where(ApiKey.assistant_id == assistant.id, ApiKey.is_active.is_(True))
+        .values(is_active=False, revoked_at=utcnow())
     )
-    if active is not None:
-        active.is_active = False
-        active.revoked_at = utcnow()
     return await _issue(session, assistant, created_by_id)
 
 
@@ -177,10 +181,25 @@ async def revoke_key(session: AsyncSession, *, assistant: Assistant, key_id: UUI
 async def _issue(
     session: AsyncSession, assistant: Assistant, created_by_id: UUID | None
 ) -> tuple[ApiKey, str]:
+    """Выпуск под savepoint: гонка с параллельным выпуском даёт 409, а не 500."""
     api_key, value = new_api_key(assistant.id, created_by_id=created_by_id)
-    session.add(api_key)
+    try:
+        async with session.begin_nested():
+            session.add(api_key)
+    except IntegrityError:
+        raise _active_key_conflict() from None
     await session.flush()
     return api_key, value
+
+
+async def _active_key(session: AsyncSession, assistant_id: UUID) -> ApiKey | None:
+    return await session.scalar(
+        select(ApiKey).where(ApiKey.assistant_id == assistant_id, ApiKey.is_active.is_(True))
+    )
+
+
+def _active_key_conflict() -> ConflictError:
+    return ConflictError("У ассистента уже есть активный ключ: используйте перевыпуск")
 
 
 def key_read(api_key: ApiKey, *, value: str | None = None) -> ApiKeyRead:

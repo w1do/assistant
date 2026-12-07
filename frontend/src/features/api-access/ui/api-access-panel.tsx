@@ -3,6 +3,8 @@ import { useState } from 'react'
 import { toast } from 'sonner'
 
 import type { ApiKey, ApiKeyCreated } from '@/entities/api-key'
+import type { Assistant } from '@/entities/assistant'
+import { useUpdateAssistant } from '@/features/assistants/hooks'
 import { apiDocsUrl, publicApiQueryUrl } from '@/shared/api/endpoints'
 import { getErrorMessage, isApiError } from '@/shared/api/errors'
 import { cn } from '@/shared/lib/cn'
@@ -12,6 +14,7 @@ import { Button } from '@/shared/ui/button'
 import { ConfirmDialog } from '@/shared/ui/confirm-dialog'
 import { EmptyState } from '@/shared/ui/empty-state'
 import { Skeleton } from '@/shared/ui/skeleton'
+import { Switch } from '@/shared/ui/switch'
 
 import { useApiKeys, useCreateApiKey, useRevokeApiKey, useRotateApiKey } from '../hooks'
 import { RevealedKeyDialog } from './revealed-key-dialog'
@@ -20,8 +23,7 @@ const ROW_GRID =
   'grid w-full grid-cols-1 gap-2 border-b border-white/[0.06] px-3 py-3 text-left transition-colors last:border-0 hover:bg-white/[0.03] md:grid-cols-[minmax(0,1.1fr)_110px_150px_150px_auto] md:items-center md:gap-3'
 
 interface ApiAccessPanelProps {
-  workspaceId: string
-  assistantId: string
+  assistant: Assistant
   canManage: boolean
 }
 
@@ -84,15 +86,19 @@ function KeyRow({
   )
 }
 
-export function ApiAccessPanel({ workspaceId, assistantId, canManage }: ApiAccessPanelProps) {
-  const keysQuery = useApiKeys(workspaceId, assistantId)
-  const createKey = useCreateApiKey(workspaceId, assistantId)
-  const rotateKey = useRotateApiKey(workspaceId, assistantId)
-  const revokeKey = useRevokeApiKey(workspaceId, assistantId)
-
+export function ApiAccessPanel({ assistant, canManage }: ApiAccessPanelProps) {
+  const workspaceId = assistant.workspaceId
+  const assistantId = assistant.id
   const [revealed, setRevealed] = useState<ApiKeyCreated | null>(null)
+  const keysQuery = useApiKeys(workspaceId, assistantId)
+  const createKey = useCreateApiKey(workspaceId, assistantId, setRevealed)
+  const rotateKey = useRotateApiKey(workspaceId, assistantId, setRevealed)
+  const revokeKey = useRevokeApiKey(workspaceId, assistantId)
+  const updateAssistant = useUpdateAssistant(workspaceId, assistantId)
+
   const [rotateOpen, setRotateOpen] = useState(false)
   const [revokeTarget, setRevokeTarget] = useState<ApiKey | null>(null)
+  const [disableApiOpen, setDisableApiOpen] = useState(false)
 
   if (!canManage) {
     return (
@@ -118,7 +124,7 @@ export function ApiAccessPanel({ workspaceId, assistantId, canManage }: ApiAcces
 
   const handleCreate = async () => {
     try {
-      setRevealed(await createKey.mutateAsync())
+      await createKey.mutateAsync()
     } catch (error) {
       toast.error('Не удалось создать ключ', {
         description:
@@ -130,9 +136,44 @@ export function ApiAccessPanel({ workspaceId, assistantId, canManage }: ApiAcces
     }
   }
 
+  const setApiEnabled = async (enabled: boolean): Promise<boolean> => {
+    try {
+      await updateAssistant.mutateAsync({ apiEnabled: enabled })
+      toast.success(enabled ? 'API включён' : 'API выключен', {
+        description: enabled
+          ? 'Публичный API снова принимает запросы с ключом.'
+          : 'Запросы к публичному API теперь получают ошибку 403.',
+      })
+      return true
+    } catch (error) {
+      toast.error('Не удалось изменить доступ к API', { description: getErrorMessage(error) })
+      return false
+    }
+  }
+
+  const handleApiSwitch = (checked: boolean) => {
+    if (checked) {
+      void setApiEnabled(true)
+      return
+    }
+    setDisableApiOpen(true)
+  }
+
+  const handleDisableApi = async () => {
+    if (await setApiEnabled(false)) {
+      setDisableApiOpen(false)
+    }
+  }
+
+  const handleCloseRevealed = () => {
+    setRevealed(null)
+    createKey.reset()
+    rotateKey.reset()
+  }
+
   const handleRotate = async () => {
     try {
-      setRevealed(await rotateKey.mutateAsync())
+      await rotateKey.mutateAsync()
       setRotateOpen(false)
     } catch (error) {
       toast.error('Не удалось перевыпустить ключ', { description: getErrorMessage(error) })
@@ -153,6 +194,21 @@ export function ApiAccessPanel({ workspaceId, assistantId, canManage }: ApiAcces
 
   return (
     <div className="space-y-5">
+      <div className="flex flex-wrap items-start justify-between gap-4 rounded-2xl border border-white/10 bg-white/[0.03] p-4">
+        <div>
+          <p className="text-sm font-medium text-foreground">API включён</p>
+          <p className="mt-1 max-w-xl text-xs leading-relaxed text-muted-foreground">
+            Публичный API принимает запросы с ключом. Выключенный API отвечает 403.
+          </p>
+        </div>
+        <Switch
+          checked={assistant.apiEnabled}
+          onCheckedChange={handleApiSwitch}
+          disabled={updateAssistant.isPending}
+          aria-label="API включён"
+        />
+      </div>
+
       <div className="flex flex-wrap items-center justify-between gap-3">
         <p className="text-sm text-muted-foreground">
           {activeKey ? (
@@ -273,12 +329,25 @@ export function ApiAccessPanel({ workspaceId, assistantId, canManage }: ApiAcces
           Ключ передаётся в заголовке Authorization. В ответ придёт текст, кнопки и ссылки ответа
           ассистента.
         </p>
-        <pre className="mt-3 overflow-x-auto rounded-xl border border-white/8 bg-black/35 p-3 font-mono text-[11px] leading-relaxed text-foreground">
-          {curlExample}
-        </pre>
+        <div className="mt-3 max-w-full min-w-0 overflow-x-auto rounded-xl border border-white/8 bg-black/35">
+          <pre className="w-max min-w-full p-3 font-mono text-[11px] leading-relaxed text-foreground">
+            {curlExample}
+          </pre>
+        </div>
       </div>
 
-      <RevealedKeyDialog apiKey={revealed} onClose={() => setRevealed(null)} />
+      <RevealedKeyDialog apiKey={revealed} onClose={handleCloseRevealed} />
+
+      <ConfirmDialog
+        open={disableApiOpen}
+        onOpenChange={setDisableApiOpen}
+        title="Выключить API?"
+        description="Публичный API начнёт отвечать 403: Avito, MAX и ваши сервисы перестанут получать ответы ассистента. Ключ останется в списке и снова заработает после включения."
+        confirmLabel="Выключить"
+        destructive
+        onConfirm={() => void handleDisableApi()}
+        pending={updateAssistant.isPending}
+      />
 
       <ConfirmDialog
         open={rotateOpen}

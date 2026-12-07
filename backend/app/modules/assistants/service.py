@@ -33,6 +33,7 @@ def assistant_read(
         tone=assistant.tone,
         language=assistant.language,
         is_active=assistant.is_active,
+        api_enabled=assistant.api_enabled,
         webhook_status=assistant.webhook_status,
         webhook_error=assistant.webhook_error,
         reactivation_enabled=assistant.reactivation_enabled,

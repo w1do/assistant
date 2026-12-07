@@ -243,7 +243,7 @@ export function AssistantPage() {
       </div>
 
       <Tabs value={activeTab} onValueChange={handleTabChange} className="space-y-5">
-        <TabsList className="h-auto w-full flex-wrap justify-start gap-1 rounded-2xl border border-white/8 bg-white/[0.04] p-1.5 backdrop-blur-xl sm:w-fit">
+        <TabsList className="h-auto! w-full flex-nowrap justify-start gap-1 overflow-x-auto rounded-2xl border border-white/8 bg-white/[0.04] p-1.5 backdrop-blur-xl">
           {availableTabs.map((tab) => (
             <TabsTrigger
               key={tab.value}
@@ -345,11 +345,7 @@ export function AssistantPage() {
               title="API-доступ"
               description="Ключ для запросов к ассистенту из Avito, MAX и своих сервисов. Ключ показывается один раз при создании и перевыпуске."
             />
-            <ApiAccessPanel
-              workspaceId={workspaceId}
-              assistantId={assistant.id}
-              canManage={canManage}
-            />
+            <ApiAccessPanel assistant={assistant} canManage={canManage} />
           </GlassCard>
         </TabsContent>
 

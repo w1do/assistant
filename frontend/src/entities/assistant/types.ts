@@ -20,6 +20,7 @@ export interface Assistant {
   reactivationEnabled: boolean
   reactivationDays: number | null
   reactivationText: string | null
+  apiEnabled: boolean
   documentsCount: number | null
   createdAt: string
   updatedAt: string
@@ -44,6 +45,7 @@ export interface AssistantUpdateInput {
   reactivationEnabled?: boolean
   reactivationDays?: number
   reactivationText?: string
+  apiEnabled?: boolean
 }
 
 export const assistantToneLabels: Record<AssistantTone, string> = {

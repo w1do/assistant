@@ -50,9 +50,30 @@ export const promoCodeCreateSchema = z
         return Number.isInteger(percent) && percent >= 1 && percent <= 100
       }, 'Целое число от 1 до 100'),
     discountDays: z.string().trim(),
+    expiresAt: z.string().trim(),
+    maxRedemptions: z.string().trim(),
     isActive: z.boolean(),
   })
   .superRefine((values, ctx) => {
+    if (values.expiresAt && !/^\d{4}-\d{2}-\d{2}$/.test(values.expiresAt)) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['expiresAt'],
+        message: 'Укажите корректную дату',
+      })
+    }
+
+    if (values.maxRedemptions) {
+      const limit = Number(values.maxRedemptions)
+      if (!Number.isInteger(limit) || limit < 1) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['maxRedemptions'],
+          message: 'Укажите целое число не меньше 1 или оставьте поле пустым',
+        })
+      }
+    }
+
     if (values.kind !== 'discount' || !values.discountDays) {
       return
     }

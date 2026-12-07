@@ -62,6 +62,9 @@ export interface PromoCodeDto {
   kind: string
   percent: number
   discount_days: number | null
+  expires_at: string | null
+  max_redemptions: number | null
+  redemptions_count: number
   is_active: boolean
   created_at: string
 }
@@ -72,7 +75,7 @@ const PROMO_KINDS: readonly PromoCodeKind[] = ['bonus', 'discount']
 export function mapTransactionKind(value: string): BalanceTransactionKind {
   return TRANSACTION_KINDS.includes(value as BalanceTransactionKind)
     ? (value as BalanceTransactionKind)
-    : 'topup'
+    : 'other'
 }
 
 export function mapPromoCodeKind(value: string): PromoCodeKind {
@@ -143,6 +146,9 @@ export function mapPromoCode(dto: PromoCodeDto): PromoCode {
     kind: mapPromoCodeKind(dto.kind),
     percent: dto.percent,
     discountDays: dto.discount_days,
+    expiresAt: dto.expires_at,
+    maxRedemptions: dto.max_redemptions,
+    redemptionsCount: dto.redemptions_count,
     isActive: Boolean(dto.is_active),
     createdAt: dto.created_at,
   }

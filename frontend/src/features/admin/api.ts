@@ -23,6 +23,8 @@ export interface PromoCodePayload {
   kind: PromoCodeKind
   percent: number
   discountDays: number | null
+  expiresAt: string | null
+  maxRedemptions: number | null
   isActive: boolean
 }
 
@@ -30,6 +32,7 @@ export interface BalanceTopUpPayload {
   amountMinor: number
   promoCode: string | null
   comment: string | null
+  idempotencyKey: string
 }
 
 export async function fetchBillingSettings(): Promise<BillingSettings> {
@@ -70,6 +73,7 @@ export async function topUpBalance(
 ): Promise<BalanceTopUpResult> {
   const data = await request<BalanceTopUpDto>(endpoints.admin.accountBalance(workspaceId), {
     method: 'POST',
+    headers: { 'Idempotency-Key': payload.idempotencyKey },
     body: {
       amount_minor: payload.amountMinor,
       promo_code: payload.promoCode,
@@ -91,6 +95,8 @@ function promoCodeBody(payload: PromoCodePayload) {
     kind: payload.kind,
     percent: payload.percent,
     discount_days: payload.kind === 'discount' ? payload.discountDays : null,
+    expires_at: payload.expiresAt,
+    max_redemptions: payload.maxRedemptions,
     is_active: payload.isActive,
   }
 }

@@ -1,13 +1,20 @@
 """Запросы к балансу, транзакциям и промокодам."""
 
+from datetime import datetime
 from uuid import UUID
 
 from sqlalchemy import Select, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.modules.billing.models import BalanceTransaction, BillingSetting, PromoCode
+from app.modules.billing.models import (
+    BalanceTransaction,
+    BillingSetting,
+    PromoCode,
+    PromoRedemption,
+)
 from app.modules.users.models import User
 from app.modules.workspaces.models import Workspace
+from app.shared.enums import BalanceTransactionKind
 from app.shared.pagination import PageParams
 
 
@@ -70,3 +77,53 @@ async def create_transaction(session: AsyncSession, **fields) -> BalanceTransact
     session.add(transaction)
     await session.flush()
     return transaction
+
+
+async def get_charge_by_request_log(
+    session: AsyncSession, request_log_id: UUID
+) -> BalanceTransaction | None:
+    """Списание по задаче, если оно уже было: журнал задачи списывается один раз."""
+    return await session.scalar(
+        select(BalanceTransaction).where(
+            BalanceTransaction.request_log_id == request_log_id,
+            BalanceTransaction.kind == BalanceTransactionKind.CHARGE,
+        )
+    )
+
+
+async def get_transaction_by_idempotency_key(
+    session: AsyncSession, idempotency_key: str
+) -> BalanceTransaction | None:
+    """Пополнение с этим Idempotency-Key, если оно уже прошло."""
+    return await session.scalar(
+        select(BalanceTransaction).where(
+            BalanceTransaction.idempotency_key == idempotency_key,
+            BalanceTransaction.kind == BalanceTransactionKind.TOPUP,
+        )
+    )
+
+
+async def get_bonus_of_topup(
+    session: AsyncSession, workspace_id: UUID, created_at: datetime
+) -> BalanceTransaction | None:
+    """Бонус той же операции пополнения: транзакции пишутся с одним `created_at`."""
+    return await session.scalar(
+        select(BalanceTransaction).where(
+            BalanceTransaction.workspace_id == workspace_id,
+            BalanceTransaction.kind == BalanceTransactionKind.BONUS,
+            BalanceTransaction.created_at == created_at,
+        )
+    )
+
+
+async def promo_redemption_exists(
+    session: AsyncSession, promo_code_id: UUID, workspace_id: UUID
+) -> bool:
+    """Промокод уже погашался этим аккаунтом."""
+    redemption = await session.scalar(
+        select(PromoRedemption.id).where(
+            PromoRedemption.promo_code_id == promo_code_id,
+            PromoRedemption.workspace_id == workspace_id,
+        )
+    )
+    return redemption is not None

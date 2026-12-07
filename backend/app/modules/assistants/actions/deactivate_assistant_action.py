@@ -30,5 +30,7 @@ class DeactivateAssistantAction:
             if token:
                 await remove_webhook(self._telegram_factory(token), assistant)
             assistant.is_active = False
+            # Деактивация выключает и публичный API: включается флагом api_enabled.
+            assistant.api_enabled = False
             await self._session.flush()
         return assistant

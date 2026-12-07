@@ -3,7 +3,7 @@
 import uuid
 from datetime import datetime
 
-from sqlalchemy import Boolean, ForeignKey, String, Uuid
+from sqlalchemy import Boolean, ForeignKey, Index, String, Uuid, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.db import Base
@@ -14,6 +14,16 @@ class ApiKey(TimestampMixin, Base):
     """Ключ ассистента: в базе только хеш, полное значение показывается один раз."""
 
     __tablename__ = "api_keys"
+    __table_args__ = (
+        # У ассистента не больше одного активного ключа: гарантия на уровне базы.
+        Index(
+            "uq_api_keys_active_per_assistant",
+            "assistant_id",
+            unique=True,
+            postgresql_where=text("is_active"),
+            sqlite_where=text("is_active"),
+        ),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
     assistant_id: Mapped[uuid.UUID] = mapped_column(

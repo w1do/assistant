@@ -1,5 +1,6 @@
 import { zodResolver } from '@hookform/resolvers/zod'
 import { Loader2, Wallet } from 'lucide-react'
+import { useState } from 'react'
 import { useForm } from 'react-hook-form'
 import { toast } from 'sonner'
 
@@ -30,6 +31,7 @@ interface TopUpBalanceDialogProps {
 
 export function TopUpBalanceDialog({ account, onClose }: TopUpBalanceDialogProps) {
   const topUp = useTopUpBalance()
+  const [idempotencyKey, setIdempotencyKey] = useState(() => crypto.randomUUID())
 
   const form = useForm<TopUpValues>({
     resolver: zodResolver(topUpSchema),
@@ -38,6 +40,7 @@ export function TopUpBalanceDialog({ account, onClose }: TopUpBalanceDialogProps
 
   const handleClose = () => {
     form.reset()
+    setIdempotencyKey(crypto.randomUUID())
     onClose()
   }
 
@@ -58,6 +61,7 @@ export function TopUpBalanceDialog({ account, onClose }: TopUpBalanceDialogProps
           amountMinor,
           promoCode: values.promoCode.trim() || null,
           comment: values.comment.trim() || null,
+          idempotencyKey,
         },
       })
       toast.success(`Баланс «${account.name}» пополнен`, {

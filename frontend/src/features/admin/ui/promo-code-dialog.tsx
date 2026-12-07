@@ -32,14 +32,40 @@ interface PromoCodeDialogProps {
   onOpenChange: (open: boolean) => void
 }
 
+function toDateInputValue(value: string | null): string {
+  if (!value) {
+    return ''
+  }
+
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) {
+    return ''
+  }
+
+  const month = String(date.getMonth() + 1).padStart(2, '0')
+  const day = String(date.getDate()).padStart(2, '0')
+  return `${date.getFullYear()}-${month}-${day}`
+}
+
 function toFormValues(promo: PromoCode | null): PromoCodeCreateValues {
   return {
     code: promo?.code ?? '',
     kind: promo?.kind ?? 'bonus',
     percent: promo ? String(promo.percent) : '',
     discountDays: promo?.discountDays ? String(promo.discountDays) : '',
+    expiresAt: toDateInputValue(promo?.expiresAt ?? null),
+    maxRedemptions: promo?.maxRedemptions ? String(promo.maxRedemptions) : '',
     isActive: promo?.isActive ?? true,
   }
+}
+
+function toExpiresAtIso(value: string): string | null {
+  if (!value) {
+    return null
+  }
+
+  const date = new Date(`${value}T23:59:59`)
+  return Number.isNaN(date.getTime()) ? null : date.toISOString()
 }
 
 export function PromoCodeDialog({ promo, open, onOpenChange }: PromoCodeDialogProps) {
@@ -55,6 +81,12 @@ export function PromoCodeDialog({ promo, open, onOpenChange }: PromoCodeDialogPr
   const kind = useWatch({ control: form.control, name: 'kind' })
 
   const onSubmit = form.handleSubmit(async (values) => {
+    const expiresAt = values.expiresAt
+      ? promo?.expiresAt && toDateInputValue(promo.expiresAt) === values.expiresAt
+        ? promo.expiresAt
+        : toExpiresAtIso(values.expiresAt)
+      : null
+
     const payload = {
       code: values.code.trim().toUpperCase(),
       kind: values.kind,
@@ -62,6 +94,8 @@ export function PromoCodeDialog({ promo, open, onOpenChange }: PromoCodeDialogPr
       discountDays: values.kind === 'discount' && values.discountDays
         ? Number(values.discountDays)
         : null,
+      expiresAt,
+      maxRedemptions: values.maxRedemptions ? Number(values.maxRedemptions) : null,
       isActive: values.isActive,
     }
 
@@ -180,6 +214,43 @@ export function PromoCodeDialog({ promo, open, onOpenChange }: PromoCodeDialogPr
                 )}
               </div>
             ) : null}
+          </div>
+
+          <div className="grid gap-4 sm:grid-cols-2">
+            <div className="space-y-2">
+              <Label htmlFor="promo-expires-at">Действует до</Label>
+              <Input
+                id="promo-expires-at"
+                type="date"
+                autoComplete="off"
+                aria-invalid={Boolean(form.formState.errors.expiresAt)}
+                {...form.register('expiresAt')}
+              />
+              {form.formState.errors.expiresAt ? (
+                <p className="text-xs text-destructive">{form.formState.errors.expiresAt.message}</p>
+              ) : (
+                <FieldHint className="mt-0">Пусто — без ограничения по дате.</FieldHint>
+              )}
+            </div>
+
+            <div className="space-y-2">
+              <Label htmlFor="promo-max-redemptions">Лимит погашений</Label>
+              <Input
+                id="promo-max-redemptions"
+                inputMode="numeric"
+                autoComplete="off"
+                placeholder="Без лимита"
+                aria-invalid={Boolean(form.formState.errors.maxRedemptions)}
+                {...form.register('maxRedemptions')}
+              />
+              {form.formState.errors.maxRedemptions ? (
+                <p className="text-xs text-destructive">
+                  {form.formState.errors.maxRedemptions.message}
+                </p>
+              ) : (
+                <FieldHint className="mt-0">Пусто — без лимита погашений.</FieldHint>
+              )}
+            </div>
           </div>
 
           <div className="flex items-center justify-between gap-3 rounded-xl border border-white/8 px-3 py-2.5">

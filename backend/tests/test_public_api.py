@@ -4,15 +4,17 @@ from datetime import timedelta
 from uuid import UUID, uuid4
 
 import pytest
-from httpx import AsyncClient
-from sqlalchemy import select
+from httpx import ASGITransport, AsyncClient
+from sqlalchemy import func, insert, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import get_settings
 from app.core.errors import LLMProviderError
 from app.modules.assistants.models import Assistant
 from app.modules.billing.models import BalanceTransaction
+from app.modules.chat import repository as chat_repository
 from app.modules.chat.models import Conversation, Message, RequestLog
+from app.modules.public_api import router as public_api_router
 from app.modules.scenarios.models import (
     Scenario,
     ScenarioActivation,
@@ -439,6 +441,29 @@ async def test_async_task_is_polled_until_succeeded(
     assert body["reply"]["text"] == "Ответ из задачи."
 
 
+async def test_async_task_requires_balance_for_full_price(
+    client: AsyncClient,
+    superadmin: dict,
+    session_factory: async_sessionmaker[AsyncSession],
+    billing_enforced,
+) -> None:
+    """Баланса 5 при цене 10 не хватает: задача не ставится, ответ 402 без журнала."""
+    _, assistant, headers = await setup_api(client, superadmin, balance_minor=5)
+
+    response = await client.post(
+        "/api/v1/public/assistant/tasks",
+        json=query_payload(assistant["id"]),
+        headers=headers,
+    )
+
+    assert response.status_code == 402, response.text
+    body = response.json()
+    assert body["error"]["code"] == "insufficient_funds"
+    assert body["error"]["details"] == {"balance_minor": 5, "price_minor": 10}
+    async with session_factory() as session:
+        assert await session.scalar(select(RequestLog)) is None
+
+
 async def test_unknown_and_expired_task_return_404(
     client: AsyncClient,
     superadmin: dict,
@@ -552,3 +577,162 @@ async def test_trigger_starts_scenario_without_classifier(
     assert response.status_code == 200, response.text
     assert response.json()["text"] == "Здравствуйте! Чем помочь?"
     assert chat.messages == []
+
+
+async def test_concurrent_conversation_creation_reuses_existing_row(
+    session_factory: async_sessionmaker[AsyncSession], monkeypatch
+) -> None:
+    """Сосед создал диалог между SELECT и INSERT: берём его строку, а не падаем."""
+    assistant_id, winner_id = uuid4(), uuid4()
+    original_find = chat_repository._find_conversation
+
+    async def find_with_race(session, *, assistant_id, channel, external_user_id):
+        found = await original_find(
+            session, assistant_id=assistant_id, channel=channel, external_user_id=external_user_id
+        )
+        if found is None:
+            await session.execute(
+                insert(Conversation).values(
+                    id=winner_id,
+                    assistant_id=assistant_id,
+                    channel=channel,
+                    external_user_id=external_user_id,
+                )
+            )
+        return found
+
+    monkeypatch.setattr(chat_repository, "_find_conversation", find_with_race)
+    async with session_factory() as session:
+        conversation = await chat_repository.get_or_create_conversation(
+            session, assistant_id=assistant_id, channel=Channel.API, external_user_id="user-1"
+        )
+        await session.commit()
+        total = await session.scalar(select(func.count()).select_from(Conversation))
+
+    assert conversation.id == winner_id
+    assert total == 1
+
+
+async def test_query_rate_limit_is_per_api_key(
+    client: AsyncClient, superadmin: dict, monkeypatch
+) -> None:
+    """Лимит по ключу API: сверх настройки — 429, опрос статуса задачи мягче."""
+    _, assistant, headers = await setup_api(client, superadmin)
+    monkeypatch.setattr(public_api_router, "rate_limit_per_minute", lambda: 2)
+
+    accepted = await client.post(
+        "/api/v1/public/assistant/tasks",
+        json=query_payload(assistant["id"]),
+        headers=headers,
+    )
+    assert accepted.status_code == 202, accepted.text
+
+    for _ in range(2):
+        allowed = await client.post(
+            "/api/v1/public/assistant/query",
+            json=query_payload(assistant["id"]),
+            headers=headers,
+        )
+        assert allowed.status_code == 200, allowed.text
+
+    limited = await client.post(
+        "/api/v1/public/assistant/query",
+        json=query_payload(assistant["id"]),
+        headers=headers,
+    )
+    assert limited.status_code == 429
+    assert limited.json()["error"]["code"] == "rate_limited"
+    assert limited.json()["error"]["details"]["limit"] == 2
+
+    # Статус задачи опрашивается чаще запроса: лимит в 10 раз выше и его хватает.
+    for _ in range(5):
+        status = await client.get(
+            f"/api/v1/public/assistant/tasks/{accepted.json()['task_id']}",
+            headers=headers,
+        )
+        assert status.status_code == 200, status.text
+
+
+async def test_disabled_api_returns_403(
+    client: AsyncClient, superadmin: dict, session_factory: async_sessionmaker[AsyncSession]
+) -> None:
+    _, assistant, headers = await setup_api(client, superadmin)
+    async with session_factory() as session:
+        stored = await session.get(Assistant, UUID(assistant["id"]))
+        assert stored is not None
+        stored.api_enabled = False
+        await session.commit()
+
+    response = await client.post(
+        "/api/v1/public/assistant/query",
+        json=query_payload(assistant["id"]),
+        headers=headers,
+    )
+
+    assert response.status_code == 403
+    assert response.json()["error"]["code"] == "api_disabled"
+
+
+async def test_deactivate_turns_api_off(client: AsyncClient, superadmin: dict) -> None:
+    workspace, assistant, headers = await setup_api(client, superadmin, bot_token=VALID_BOT_TOKEN)
+
+    deactivated = await client.post(
+        f"/api/v1/workspaces/{workspace['id']}/assistants/{assistant['id']}/deactivate",
+        headers=auth_headers(superadmin["token"]),
+    )
+    assert deactivated.status_code == 200, deactivated.text
+    assert deactivated.json()["is_active"] is False
+    assert deactivated.json()["api_enabled"] is False
+
+    response = await client.post(
+        "/api/v1/public/assistant/query",
+        json=query_payload(assistant["id"]),
+        headers=headers,
+    )
+    assert response.status_code == 403
+    assert response.json()["error"]["code"] == "api_disabled"
+
+
+async def test_api_only_assistant_answers_while_api_enabled(
+    client: AsyncClient, superadmin: dict
+) -> None:
+    """Ассистент без Telegram: Telegram выключен, публичный API работает."""
+    _, assistant, headers = await setup_api(client, superadmin)
+    assert assistant["is_active"] is False
+    assert assistant["api_enabled"] is True
+
+    response = await client.post(
+        "/api/v1/public/assistant/query",
+        json=query_payload(assistant["id"]),
+        headers=headers,
+    )
+    assert response.status_code == 200, response.text
+
+
+async def test_unexpected_error_returns_500_and_closes_request_log(
+    app,
+    client: AsyncClient,
+    superadmin: dict,
+    session_factory: async_sessionmaker[AsyncSession],
+    chat,
+) -> None:
+    """Неожиданная ошибка не оставляет журнал запроса в pending."""
+    _, assistant, headers = await setup_api(client, superadmin)
+    chat.error = RuntimeError("boom")
+
+    # Транспорт без проброса исключений: проверяем именно ответ 500 приложения.
+    async with AsyncClient(
+        transport=ASGITransport(app=app, raise_app_exceptions=False), base_url="http://test"
+    ) as raw_client:
+        response = await raw_client.post(
+            "/api/v1/public/assistant/query",
+            json=query_payload(assistant["id"]),
+            headers=headers,
+        )
+
+    assert response.status_code == 500
+    assert response.json()["error"]["code"].startswith("internal")
+    async with session_factory() as session:
+        log = await session.scalar(select(RequestLog))
+    assert log is not None
+    assert log.status == RequestStatus.FAILED

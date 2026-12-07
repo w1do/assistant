@@ -9,7 +9,7 @@ from uuid import UUID
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
-from app.core.errors import AppError
+from app.core.errors import AppError, InsufficientFundsError
 from app.modules.assistants.models import Assistant
 from app.modules.billing import service as billing
 from app.modules.chat import repository as chat_repository
@@ -67,6 +67,7 @@ class AssistantOrchestrator:
         deps = self._deps
         session = deps.session
         started = time.monotonic()
+        quote: billing.PriceQuote | None = None
         log = request_log or await chat_repository.create_request_log(
             session,
             workspace_id=deps.workspace.id,
@@ -79,7 +80,10 @@ class AssistantOrchestrator:
         )
         try:
             if deps.settings.billing_enforced:
-                billing.ensure_funds(deps.workspace)
+                # Цена с учётом активной скидки считается до вызова LLM: баланса должно
+                # хватать именно на неё, и списание потом не уйдёт в минус.
+                quote = await billing.price_quote(session, deps.workspace)
+                billing.ensure_funds(deps.workspace, quote.price_minor)
             conversation = await chat_repository.get_or_create_conversation(
                 session,
                 assistant_id=deps.assistant.id,
@@ -107,12 +111,27 @@ class AssistantOrchestrator:
             )
             await save_reply_history(session, reply)
         except AppError as exc:
-            await _mark_failed(session, log, exc, started)
+            await _mark_failed(session, log, exc.code, exc.message, started)
+            raise
+        except Exception:
+            # Любая неожиданная ошибка тоже закрывает журнал: задача не остаётся в работе.
+            logger.exception(
+                "Запрос %s: необработанная ошибка, журнал переводится в failed", log.id
+            )
+            # Текст исключения остаётся только в логе: он может содержать внутренности.
+            await _mark_failed(session, log, "internal_error", "Внутренняя ошибка", started)
             raise
 
         charge = billing.Charge.free()
         if deps.settings.billing_enforced:
-            charge = await billing.charge_request(session, deps.workspace, request_log_id=log.id)
+            try:
+                charge = await billing.charge_request(
+                    session, deps.workspace, request_log_id=log.id, quote=quote
+                )
+            except InsufficientFundsError as exc:
+                # Баланс израсходовал параллельный запрос: журнал закрывается отказом.
+                await _mark_failed(session, log, exc.code, exc.message, started)
+                raise
         dto = build_reply_dto(reply)
         log.status = RequestStatus.SUCCEEDED
         log.answer = dto.text
@@ -253,12 +272,12 @@ async def save_reply_history(session: AsyncSession, reply: AssistantReply) -> No
 
 
 async def _mark_failed(
-    session: AsyncSession, log: RequestLog, exc: AppError, started: float
+    session: AsyncSession, log: RequestLog, code: str, message: str, started: float
 ) -> None:
     """Ошибка генерации: журнал фиксирует отказ, списания нет."""
     log.status = RequestStatus.FAILED
-    log.error_code = exc.code
-    log.error_message = exc.message[:500]
+    log.error_code = code
+    log.error_message = message[:500]
     log.duration_ms = _elapsed_ms(started)
     try:
         await session.commit()

@@ -1,6 +1,7 @@
 """Обработка обновлений Telegram: сообщения, /start, блокировки, эскалация."""
 
 import logging
+import time
 from typing import Any, Protocol
 from uuid import UUID
 
@@ -16,6 +17,7 @@ from app.core.errors import (
 )
 from app.core.queue import JobQueue, safe_enqueue
 from app.modules.assistants.models import Assistant
+from app.modules.billing import service as billing
 from app.modules.billing.notifications import notify_balance_exhausted
 from app.modules.chat import repository as chat_repository
 from app.modules.chat.escalation import notify_admins
@@ -29,6 +31,7 @@ from app.modules.chat.prompts import (
 )
 from app.modules.engagement import repository as engagement_repository
 from app.modules.engagement.models import BotUser
+from app.modules.orchestrator.dto import build_reply_dto
 from app.modules.orchestrator.orchestrator import (
     AssistantOrchestrator,
     OrchestratorDeps,
@@ -45,7 +48,7 @@ from app.modules.telegram.delivery import (
 )
 from app.modules.workspaces.models import Workspace
 from app.shared.cache import Cache
-from app.shared.enums import Channel
+from app.shared.enums import Channel, RequestStatus
 from app.shared.time import utcnow
 from app.shared.vector.base import VectorStore
 from app.workers.jobs import JOB_TAG_BOT_USER
@@ -215,7 +218,12 @@ async def _handle_scenario_callback(
     callback: dict,
     settings: Settings,
 ) -> None:
-    """Кнопка сценария: переход по нажатию, без ответа RAG-пайплайна."""
+    """Кнопка сценария: переход по нажатию, без ответа RAG-пайплайна.
+
+    Оркестратор ведёт сценарий только по тексту сообщения, поэтому нажатие кнопки
+    повторяет его учёт вручную: проверка баланса до перехода, RequestLog канала
+    telegram и списание цены после успешного ответа.
+    """
     user_payload = callback.get("from")
     if not isinstance(user_payload, dict) or user_payload.get("is_bot"):
         return
@@ -230,6 +238,23 @@ async def _handle_scenario_callback(
 
     bot_user = await _upsert_bot_user(session, assistant, user_payload)
     await session.commit()
+    quote: billing.PriceQuote | None = None
+    if settings.billing_enforced:
+        try:
+            # Цена считается до исполнения сценария: баланса должно хватать именно на неё.
+            quote = await billing.price_quote(session, workspace)
+            billing.ensure_funds(workspace, quote.price_minor)
+        except InsufficientFundsError:
+            # Баланса нет: сценарий не двигаем, пользователю — отказ, владельцу — счёт.
+            await reply_text(session, client, chat_id, bot_user, NEUTRAL_NO_BALANCE)
+            await save_assistant_message(session, assistant, bot_user, NEUTRAL_NO_BALANCE)
+            await notify_balance_exhausted(
+                client=client, assistant=assistant, cache=deps.cache, settings=settings
+            )
+            await _maybe_enqueue_tagging(deps, bot_user, settings)
+            return
+
+    started = time.monotonic()
     context = scenario_runtime.ScenarioContext(
         session=session,
         assistant=assistant,
@@ -251,6 +276,15 @@ async def _handle_scenario_callback(
     if turn is None:
         return
 
+    log = await chat_repository.create_request_log(
+        session,
+        workspace_id=workspace.id,
+        assistant_id=assistant.id,
+        channel=Channel.TELEGRAM,
+        external_user_id=str(bot_user.telegram_user_id),
+        question=turn.question,
+        status=RequestStatus.PENDING,
+    )
     conversation = await chat_repository.get_or_create_conversation(
         session,
         assistant_id=assistant.id,
@@ -265,6 +299,23 @@ async def _handle_scenario_callback(
         external_user_id=str(bot_user.telegram_user_id),
     )
     await save_reply_history(session, reply)
+    charge = billing.Charge.free()
+    if settings.billing_enforced:
+        charge = await billing.charge_request(
+            session, workspace, request_log_id=log.id, quote=quote
+        )
+    dto = build_reply_dto(reply)
+    log.status = RequestStatus.SUCCEEDED
+    log.answer = dto.text
+    log.response_payload = dto.model_dump(mode="json")
+    log.scenario_id = reply.scenario_id
+    log.node_id = dto.node_id
+    log.is_fallback = reply.fallback
+    log.duration_ms = int((time.monotonic() - started) * 1000)
+    log.base_price_minor = charge.base_price_minor
+    log.price_minor = charge.price_minor
+    log.charged_minor = charge.charged_minor
+    await session.commit()
     await deliver_reply(
         session=session,
         assistant=assistant,

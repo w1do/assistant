@@ -21,6 +21,7 @@ SIMPLE_FIELDS = (
     "tone",
     "language",
     "admin_ids",
+    "api_enabled",
     "reactivation_enabled",
     "reactivation_days",
     "reactivation_text",

@@ -8,6 +8,7 @@ from app.core.rbac import SessionDep, WorkspaceAdmin
 from app.modules.assistants.service import get_assistant_or_404
 from app.modules.public_api import service
 from app.modules.public_api.schemas import ApiKeyCreated, ApiKeyRead
+from app.shared.responses import ErrorResponse
 
 router = APIRouter(prefix="/api/v1/workspaces", tags=["assistant-api-keys"])
 
@@ -30,6 +31,12 @@ async def list_api_keys(
     "/{workspace_id}/assistants/{assistant_id}/api-keys",
     response_model=ApiKeyCreated,
     status_code=status.HTTP_201_CREATED,
+    responses={
+        409: {
+            "model": ErrorResponse,
+            "description": "У ассистента уже есть активный ключ: используйте перевыпуск",
+        }
+    },
 )
 async def create_api_key(
     access: WorkspaceAdmin, session: SessionDep, assistant_id: UUID

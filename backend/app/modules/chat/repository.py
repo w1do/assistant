@@ -3,10 +3,27 @@
 from uuid import UUID
 
 from sqlalchemy import Select, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.chat.models import Conversation, Message, RequestLog
 from app.shared.enums import Channel, MessageRole, RequestStatus
+
+
+async def _find_conversation(
+    session: AsyncSession,
+    *,
+    assistant_id: UUID,
+    channel: Channel,
+    external_user_id: str,
+) -> Conversation | None:
+    return await session.scalar(
+        select(Conversation).where(
+            Conversation.assistant_id == assistant_id,
+            Conversation.channel == channel,
+            Conversation.external_user_id == external_user_id,
+        )
+    )
 
 
 async def get_or_create_conversation(
@@ -17,13 +34,13 @@ async def get_or_create_conversation(
     external_user_id: str,
     bot_user_id: UUID | None = None,
 ) -> Conversation:
-    """Диалог определяется ассистентом, каналом и внешним идентификатором пользователя."""
-    conversation = await session.scalar(
-        select(Conversation).where(
-            Conversation.assistant_id == assistant_id,
-            Conversation.channel == channel,
-            Conversation.external_user_id == external_user_id,
-        )
+    """Диалог определяется ассистентом, каналом и внешним идентификатором пользователя.
+
+    Параллельные запросы могут не найти диалог одновременно: тогда вставка упирается
+    в уникальный ключ, savepoint откатывается и мы берём диалог, созданный соседом.
+    """
+    conversation = await _find_conversation(
+        session, assistant_id=assistant_id, channel=channel, external_user_id=external_user_id
     )
     if conversation is not None:
         return conversation
@@ -33,7 +50,16 @@ async def get_or_create_conversation(
         external_user_id=external_user_id,
         bot_user_id=bot_user_id,
     )
-    session.add(conversation)
+    try:
+        async with session.begin_nested():
+            session.add(conversation)
+    except IntegrityError:
+        existing = await _find_conversation(
+            session, assistant_id=assistant_id, channel=channel, external_user_id=external_user_id
+        )
+        if existing is None:
+            raise
+        return existing
     await session.flush()
     return conversation
 

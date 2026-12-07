@@ -232,12 +232,31 @@ export function WorkspaceBillingPanel({
             }
           />
         ) : transactions.length === 0 ? (
-          <EmptyState
-            compact
-            icon={Receipt}
-            title="Операций пока нет"
-            description="Пополнения, бонусы и списания за запросы появятся здесь."
-          />
+          page > 1 ? (
+            <EmptyState
+              compact
+              icon={Receipt}
+              title="Больше записей нет"
+              description="На этой странице операций ничего нет — вернитесь к предыдущей."
+              action={
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => setPage((current) => Math.max(1, current - 1))}
+                >
+                  <ChevronLeft />
+                  Назад
+                </Button>
+              }
+            />
+          ) : (
+            <EmptyState
+              compact
+              icon={Receipt}
+              title="Операций пока нет"
+              description="Пополнения, бонусы и списания за запросы появятся здесь."
+            />
+          )
         ) : (
           <ul className="divide-y divide-white/[0.06]">
             {transactions.map((transaction) => (

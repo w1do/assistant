@@ -183,16 +183,35 @@ export function RequestLogsPanel({ workspaceId, assistantId }: RequestLogsPanelP
           </div>
         ) : logs.length === 0 ? (
           <div className="p-3">
-            <EmptyState
-              compact
-              icon={ScrollText}
-              title={filtersActive ? 'По фильтрам ничего не найдено' : 'Запросов пока нет'}
-              description={
-                filtersActive
-                  ? 'Измените канал или статус и повторите поиск.'
-                  : 'Здесь появятся запросы из Telegram и по API с ответами и списаниями.'
-              }
-            />
+            {page > 1 ? (
+              <EmptyState
+                compact
+                icon={ScrollText}
+                title="Больше записей нет"
+                description="На этой странице журнала ничего нет — вернитесь к предыдущей."
+                action={
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => setPage((current) => Math.max(1, current - 1))}
+                  >
+                    <ChevronLeft />
+                    Назад
+                  </Button>
+                }
+              />
+            ) : (
+              <EmptyState
+                compact
+                icon={ScrollText}
+                title={filtersActive ? 'По фильтрам ничего не найдено' : 'Запросов пока нет'}
+                description={
+                  filtersActive
+                    ? 'Измените канал или статус и повторите поиск.'
+                    : 'Здесь появятся запросы из Telegram и по API с ответами и списаниями.'
+                }
+              />
+            )}
           </div>
         ) : (
           logs.map((log) => (

@@ -12,7 +12,7 @@ export interface WorkspaceBilling {
   discount: BillingDiscount | null
 }
 
-export type BalanceTransactionKind = 'topup' | 'bonus' | 'charge'
+export type BalanceTransactionKind = 'topup' | 'bonus' | 'charge' | 'other'
 
 export interface BillingTransaction {
   id: string
@@ -55,6 +55,9 @@ export interface PromoCode {
   kind: PromoCodeKind
   percent: number
   discountDays: number | null
+  expiresAt: string | null
+  maxRedemptions: number | null
+  redemptionsCount: number
   isActive: boolean
   createdAt: string
 }
@@ -63,6 +66,7 @@ export const balanceTransactionKindLabels: Record<BalanceTransactionKind, string
   topup: 'Пополнение',
   bonus: 'Бонус',
   charge: 'Списание',
+  other: 'Другое',
 }
 
 export const promoCodeKindLabels: Record<PromoCodeKind, string> = {

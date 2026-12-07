@@ -78,3 +78,7 @@ class Assistant(TimestampMixin, Base):
         Integer, nullable=False, default=14, server_default="14"
     )
     reactivation_text: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Ассистент доступен через публичный API по ключу.
+    api_enabled: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default="true"
+    )

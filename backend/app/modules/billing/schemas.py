@@ -3,7 +3,7 @@
 from datetime import datetime
 from uuid import UUID
 
-from pydantic import Field, field_validator
+from pydantic import Field, field_validator, model_validator
 
 from app.shared.enums import BalanceTransactionKind, PromoCodeKind
 from app.shared.schemas import APIModel
@@ -93,6 +93,8 @@ class PromoCodeCreate(APIModel):
     kind: PromoCodeKind
     percent: int = Field(ge=1, le=100)
     discount_days: int | None = Field(default=None, ge=1, le=3650)
+    expires_at: datetime | None = None
+    max_redemptions: int | None = Field(default=None, ge=1, le=1_000_000)
     is_active: bool = True
 
     @field_validator("code")
@@ -102,16 +104,32 @@ class PromoCodeCreate(APIModel):
 
 
 class PromoCodeUpdate(APIModel):
+    """Частичное обновление: null допустим только у необязательных полей.
+
+    Явный null у `code`, `kind`, `percent` и `is_active` — ошибка валидации (422),
+    а не падение на NOT NULL в базе.
+    """
+
     code: str | None = Field(default=None, min_length=2, max_length=64)
     kind: PromoCodeKind | None = None
     percent: int | None = Field(default=None, ge=1, le=100)
     discount_days: int | None = Field(default=None, ge=1, le=3650)
+    expires_at: datetime | None = None
+    max_redemptions: int | None = Field(default=None, ge=1, le=1_000_000)
     is_active: bool | None = None
 
     @field_validator("code")
     @classmethod
     def _normalize_code(cls, value: str | None) -> str | None:
         return normalize_promo_code(value) if value is not None else None
+
+    @model_validator(mode="after")
+    def _required_fields_cannot_be_null(self) -> "PromoCodeUpdate":
+        optional = {"discount_days", "expires_at", "max_redemptions"}
+        for field in self.model_fields_set - optional:
+            if getattr(self, field) is None:
+                raise ValueError(f"Поле {field} не может быть null")
+        return self
 
 
 class PromoCodeRead(APIModel):
@@ -120,6 +138,9 @@ class PromoCodeRead(APIModel):
     kind: PromoCodeKind
     percent: int
     discount_days: int | None = None
+    expires_at: datetime | None = None
+    max_redemptions: int | None = None
+    redemptions_count: int = 0
     is_active: bool
     created_at: datetime
 

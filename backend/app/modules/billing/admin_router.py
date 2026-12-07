@@ -3,7 +3,7 @@
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Query, Response, status
+from fastapi import APIRouter, Depends, Header, Query, Response, status
 from sqlalchemy import select
 
 from app.core.errors import ConflictError, NotFoundError
@@ -22,6 +22,7 @@ from app.modules.billing.schemas import (
 )
 from app.modules.workspaces.models import Workspace
 from app.shared.pagination import PageParams, page_params
+from app.shared.responses import ErrorResponse
 
 router = APIRouter(prefix="/api/v1/admin", tags=["admin"])
 
@@ -75,13 +76,18 @@ async def get_accounts(
 @router.post(
     "/accounts/{workspace_id}/balance",
     response_model=BalanceTopUpRead,
+    responses={
+        400: {"model": ErrorResponse, "description": "Некорректная сумма или промокод"},
+    },
 )
 async def top_up_balance(
     payload: BalanceTopUpRequest,
     workspace_id: UUID,
     session: SessionDep,
     admin: SuperAdmin,
+    idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key", max_length=128)] = None,
 ) -> BalanceTopUpRead:
+    """Пополнение баланса; повтор с тем же `Idempotency-Key` не зачисляет сумму второй раз."""
     workspace = await session.get(Workspace, workspace_id)
     if workspace is None:
         raise NotFoundError("Workspace не найден")
@@ -92,6 +98,7 @@ async def top_up_balance(
         promo_code=payload.promo_code,
         comment=payload.comment,
         created_by=admin,
+        idempotency_key=idempotency_key,
     )
     await session.commit()
     return BalanceTopUpRead(
@@ -113,6 +120,9 @@ async def get_promo_codes(session: SessionDep, admin: SuperAdmin) -> list[PromoC
     "/promo-codes",
     response_model=PromoCodeRead,
     status_code=status.HTTP_201_CREATED,
+    responses={
+        409: {"model": ErrorResponse, "description": "Промокод с таким кодом уже существует"},
+    },
 )
 async def create_promo_code(
     payload: PromoCodeCreate,
@@ -127,6 +137,8 @@ async def create_promo_code(
         kind=payload.kind,
         percent=payload.percent,
         discount_days=payload.discount_days,
+        expires_at=payload.expires_at,
+        max_redemptions=payload.max_redemptions,
         is_active=payload.is_active,
         created_by_id=admin.id,
     )

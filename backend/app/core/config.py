@@ -76,6 +76,8 @@ class Settings(BaseSettings):
     rate_limit_enabled: bool = True
     rate_limit_requests: int = 10
     rate_limit_window_seconds: int = 60
+    # Лимит запросов одного ключа публичного API в минуту
+    public_api_rate_limit_per_minute: int = 60
 
     # Вовлечение
     tagging_every_messages: int = 5

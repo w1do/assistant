@@ -13,6 +13,7 @@ from app.modules.billing.schemas import (
     WorkspaceBillingRead,
 )
 from app.shared.pagination import PageParams, page_params, paginate
+from app.shared.responses import ErrorResponse
 
 router = APIRouter(prefix="/api/v1/workspaces", tags=["billing"])
 
@@ -35,7 +36,16 @@ async def get_transactions(
     return [BalanceTransactionRead.model_validate(item) for item in page.items]
 
 
-@router.post("/{workspace_id}/billing/promo-code", response_model=WorkspaceBillingRead)
+@router.post(
+    "/{workspace_id}/billing/promo-code",
+    response_model=WorkspaceBillingRead,
+    responses={
+        400: {
+            "model": ErrorResponse,
+            "description": "Промокод недействителен, истёк, исчерпан или уже использован",
+        },
+    },
+)
 async def activate_promo_code(
     payload: PromoActivationRequest,
     access: WorkspaceOwner,

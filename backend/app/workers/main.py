@@ -13,6 +13,7 @@ from app.shared.vector.qdrant_store import QdrantVectorStore
 from app.workers.context import build_worker_deps
 from app.workers.tasks import (
     cleanup_expired_tokens,
+    fail_stale_api_tasks,
     handle_update,
     index_document,
     process_api_request,
@@ -60,6 +61,8 @@ class WorkerSettings:
         cron(reactivation_job, minute=15),
         # Зависшие рассылки: queued/sending без движения дольше broadcast_stale_minutes
         cron(recover_stale_broadcasts, minute=set(range(0, 60, 5))),
+        # Зависшие задачи API: pending/processing дольше api_task_ttl_minutes
+        cron(fail_stale_api_tasks, minute=set(range(0, 60, 5))),
     ]
     on_startup = startup
     on_shutdown = shutdown

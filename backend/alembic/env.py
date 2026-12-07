@@ -21,6 +21,7 @@ from app.modules.billing.models import (  # noqa: F401
     BalanceTransaction,
     BillingSetting,
     PromoCode,
+    PromoRedemption,
 )
 from app.modules.chat.models import Conversation, Message, RequestLog  # noqa: F401
 from app.modules.engagement.models import (  # noqa: F401

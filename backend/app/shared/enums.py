@@ -64,6 +64,8 @@ class RequestStatus(StrEnum):
     """Статус обработки запроса к ассистенту и асинхронной задачи по task_id."""
 
     PENDING = "pending"
+    # Задача захвачена воркером: повторная доставка того же задания работу не начинает.
+    PROCESSING = "processing"
     SUCCEEDED = "succeeded"
     FAILED = "failed"
 

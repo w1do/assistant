@@ -5,7 +5,8 @@ import logging
 from datetime import timedelta
 from uuid import UUID
 
-from sqlalchemy import and_, delete, or_, select
+from sqlalchemy import and_, delete, or_, select, update
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
 from app.core.crypto import get_cipher
@@ -87,12 +88,20 @@ async def handle_update(ctx: dict, assistant_id: str, update: dict) -> None:
 
 
 async def process_api_request(ctx: dict, request_log_id: str) -> None:
-    """Асинхронный запрос публичного API: результат остаётся в журнале для опроса по task_id."""
+    """Асинхронный запрос публичного API: результат остаётся в журнале для опроса по task_id.
+
+    Задание захватывается атомарным переходом pending → processing: повторная доставка
+    того же задания работу не начинает и списание не повторяет.
+    """
     deps: WorkerDeps = ctx["deps"]
     settings = get_settings()
     async with deps.session_factory() as session:
-        log = await chat_repository.get_request_log(session, UUID(request_log_id))
-        if log is None or log.status != RequestStatus.PENDING:
+        log_id = UUID(request_log_id)
+        if not await _claim_api_task(session, log_id):
+            logger.info("Задача API %s уже обработана или захвачена другим воркером", log_id)
+            return
+        log = await chat_repository.get_request_log(session, log_id)
+        if log is None:
             return
         assistant = await session.get(Assistant, log.assistant_id)
         workspace = await session.get(Workspace, assistant.workspace_id) if assistant else None
@@ -124,16 +133,57 @@ async def process_api_request(ctx: dict, request_log_id: str) -> None:
             await _fail_api_task(deps, log.id, "internal_error", "Внутренняя ошибка обработки")
 
 
+async def _claim_api_task(session: AsyncSession, log_id: UUID) -> bool:
+    """Захват задания: только один воркер переводит pending в processing."""
+    claimed = await session.execute(
+        update(RequestLog)
+        .where(RequestLog.id == log_id, RequestLog.status == RequestStatus.PENDING)
+        .values(status=RequestStatus.PROCESSING)
+        .returning(RequestLog.id)
+        .execution_options(synchronize_session=False)
+    )
+    won = claimed.scalar_one_or_none() is not None
+    await session.commit()
+    return won
+
+
 async def _fail_api_task(deps: WorkerDeps, log_id: UUID, code: str, message: str) -> None:
     """Закрывает задачу отдельной сессией: сессия обработки могла остаться сломанной."""
     async with deps.session_factory() as session:
         log = await session.get(RequestLog, log_id)
-        if log is None or log.status != RequestStatus.PENDING:
+        if log is None or log.status != RequestStatus.PROCESSING:
             return
         log.status = RequestStatus.FAILED
         log.error_code = code
         log.error_message = message[:500]
         await session.commit()
+
+
+async def fail_stale_api_tasks(ctx: dict) -> None:
+    """Закрывает задачи публичного API, зависшие в pending/processing дольше TTL."""
+    deps: WorkerDeps = ctx["deps"]
+    settings = get_settings()
+    threshold = utcnow() - timedelta(minutes=settings.api_task_ttl_minutes)
+    async with deps.session_factory() as session:
+        result = await session.execute(
+            update(RequestLog)
+            .where(
+                RequestLog.status.in_((RequestStatus.PENDING, RequestStatus.PROCESSING)),
+                RequestLog.created_at < threshold,
+            )
+            .values(
+                status=RequestStatus.FAILED,
+                error_code="timeout",
+                error_message="Задача не обработана за отведённое время",
+            )
+            .execution_options(synchronize_session=False)
+        )
+        closed = result.rowcount or 0
+        await session.commit()
+    if closed:
+        logger.warning(
+            "Закрыто зависших задач API: %d (TTL %d мин)", closed, settings.api_task_ttl_minutes
+        )
 
 
 async def tag_bot_user(ctx: dict, bot_user_id: str) -> None:

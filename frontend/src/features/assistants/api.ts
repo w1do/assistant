@@ -22,6 +22,7 @@ interface AssistantPayloadDto {
   reactivation_enabled?: boolean
   reactivation_days?: number
   reactivation_text?: string
+  api_enabled?: boolean
 }
 
 function mapCreatePayload(input: AssistantCreateInput): AssistantPayloadDto {
@@ -48,6 +49,7 @@ function mapUpdatePayload(input: AssistantUpdateInput): AssistantPayloadDto {
       : {}),
     ...(input.reactivationDays !== undefined ? { reactivation_days: input.reactivationDays } : {}),
     ...(input.reactivationText !== undefined ? { reactivation_text: input.reactivationText } : {}),
+    ...(input.apiEnabled !== undefined ? { api_enabled: input.apiEnabled } : {}),
   }
 }
 

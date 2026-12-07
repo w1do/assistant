@@ -43,6 +43,7 @@ class AssistantUpdate(APIModel):
     language: AssistantLanguage | None = None
     admin_ids: list[int] | None = Field(default=None, max_length=100)
     bot_token: str | None = Field(default=None, max_length=200)
+    api_enabled: bool | None = None
     reactivation_enabled: bool | None = None
     reactivation_days: int | None = Field(default=None, ge=1, le=365)
     reactivation_text: str | None = Field(default=None, max_length=4000)
@@ -80,6 +81,7 @@ class AssistantRead(APIModel):
     tone: AssistantTone
     language: AssistantLanguage
     is_active: bool
+    api_enabled: bool
     webhook_status: WebhookStatus
     webhook_error: str | None = None
     reactivation_enabled: bool

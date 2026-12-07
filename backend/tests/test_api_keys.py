@@ -1,12 +1,15 @@
 """Ключ API ассистента: показ значения один раз, маска в списке, отзыв и перевыпуск."""
 
 import hashlib
+from uuid import UUID
 
 import pytest
 from httpx import AsyncClient
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 
 from app.core.config import get_settings
+from app.modules.public_api import service
 from app.modules.public_api.models import ApiKey
 from tests.conftest import (
     add_member,
@@ -178,3 +181,86 @@ async def test_editor_cannot_manage_api_key(client: AsyncClient, superadmin: dic
         headers=auth_headers(editor["token"]),
     )
     assert response.status_code == 403
+
+
+async def test_create_key_race_returns_conflict(
+    client: AsyncClient, superadmin: dict, session_factory, monkeypatch
+) -> None:
+    """Гонка выпуска: проверка не увидела активный ключ, вставку отсекает база — 409."""
+    workspace, assistant = await setup_assistant(client, superadmin)
+    first = await create_api_key(client, superadmin["token"], workspace["id"], assistant["id"])
+    original_issue = service.new_api_key
+
+    def same_key(assistant_id, *, created_by_id=None):
+        # Параллельный выпуск уже занял хеш: вставка упирается в уникальность ключа.
+        api_key, value = original_issue(assistant_id, created_by_id=created_by_id)
+        api_key.key_hash = hashlib.sha256(first["key"].encode("utf-8")).hexdigest()
+        return api_key, value
+
+    async def no_active_key(session, assistant_id):
+        return None
+
+    monkeypatch.setattr(service, "new_api_key", same_key)
+    monkeypatch.setattr(service, "_active_key", no_active_key)
+    response = await client.post(
+        f"/api/v1/workspaces/{workspace['id']}/assistants/{assistant['id']}/api-keys",
+        headers=auth_headers(superadmin["token"]),
+    )
+
+    assert response.status_code == 409, response.text
+    assert response.json()["error"]["code"] == "conflict"
+    async with session_factory() as session:
+        active = list(
+            (
+                await session.scalars(
+                    select(ApiKey).where(
+                        ApiKey.assistant_id == UUID(assistant["id"]), ApiKey.is_active.is_(True)
+                    )
+                )
+            ).all()
+        )
+    assert len(active) == 1
+    assert active[0].key_hash == hashlib.sha256(first["key"].encode("utf-8")).hexdigest()
+
+
+async def test_rotate_revokes_every_active_key(
+    client: AsyncClient, superadmin: dict, session_factory
+) -> None:
+    """Перевыпуск отзывает все активные ключи; второй активный — только legacy-состояние."""
+    workspace, assistant = await setup_assistant(client, superadmin)
+    first = await create_api_key(client, superadmin["token"], workspace["id"], assistant["id"])
+    async with session_factory() as session:
+        session.add(
+            ApiKey(
+                assistant_id=UUID(assistant["id"]),
+                key_hash=hashlib.sha256(b"legacy-key").hexdigest(),
+                prefix="ast_legacy",
+                last4="acy1",
+                is_active=True,
+            )
+        )
+        try:
+            await session.commit()
+        except IntegrityError:
+            # Уникальный индекс уже запрещает второй активный ключ — остаётся один.
+            await session.rollback()
+
+    rotated = await client.post(
+        f"/api/v1/workspaces/{workspace['id']}/assistants/{assistant['id']}/api-keys/rotate",
+        headers=auth_headers(superadmin["token"]),
+    )
+    assert rotated.status_code == 201, rotated.text
+
+    async with session_factory() as session:
+        rows = list(
+            (
+                await session.scalars(
+                    select(ApiKey).where(ApiKey.assistant_id == UUID(assistant["id"]))
+                )
+            ).all()
+        )
+    active = [row for row in rows if row.is_active]
+    revoked = [row for row in rows if not row.is_active]
+    assert len(active) == 1
+    assert active[0].key_hash != hashlib.sha256(first["key"].encode("utf-8")).hexdigest()
+    assert revoked and all(row.revoked_at is not None for row in revoked)

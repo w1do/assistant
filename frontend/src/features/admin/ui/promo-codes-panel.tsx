@@ -29,6 +29,7 @@ export function PromoCodesPanel() {
   const promoCodesQuery = usePromoCodes()
   const updatePromo = useUpdatePromoCode()
   const deletePromo = useDeletePromoCode()
+  const [now] = useState(() => Date.now())
 
   const [dialogOpen, setDialogOpen] = useState(false)
   const [editing, setEditing] = useState<PromoCode | null>(null)
@@ -55,6 +56,8 @@ export function PromoCodesPanel() {
           kind: promo.kind,
           percent: promo.percent,
           discountDays: promo.discountDays,
+          expiresAt: promo.expiresAt,
+          maxRedemptions: promo.maxRedemptions,
           isActive,
         },
       })
@@ -136,11 +139,14 @@ export function PromoCodesPanel() {
           promoCodes.map((promo) => {
             const toggling = updatePromo.isPending && updatePromo.variables?.promoId === promo.id
             const deleting = deletePromo.isPending && deletePromo.variables === promo.id
+            const expired = promo.expiresAt
+              ? new Date(promo.expiresAt).getTime() < now
+              : false
 
             return (
               <div
                 key={promo.id}
-                className="grid w-full grid-cols-1 gap-2 border-b border-white/[0.06] px-3 py-3 last:border-0 hover:bg-white/[0.03] md:grid-cols-[140px_170px_90px_120px_auto] md:items-center md:gap-3"
+                className="grid w-full grid-cols-1 gap-2 border-b border-white/[0.06] px-3 py-3 last:border-0 hover:bg-white/[0.03] md:grid-cols-[140px_170px_80px_120px_190px_auto] md:items-center md:gap-3"
               >
                 <div className="min-w-0">
                   <p className="truncate font-mono text-sm text-foreground">{promo.code}</p>
@@ -170,6 +176,25 @@ export function PromoCodesPanel() {
                       : 'бессрочно'
                     : 'к пополнению'}
                 </span>
+
+                <div className="min-w-0 text-xs text-muted-foreground">
+                  <p className="flex flex-wrap items-center gap-1.5">
+                    {promo.expiresAt ? `до ${formatDate(promo.expiresAt)}` : 'без срока'}
+                    {expired ? (
+                      <Badge
+                        variant="outline"
+                        className="rounded-full border-destructive/35 bg-destructive/12 px-1.5 py-0 text-[10px] text-destructive"
+                      >
+                        истёк
+                      </Badge>
+                    ) : null}
+                  </p>
+                  <p className="mt-0.5">
+                    {promo.maxRedemptions === null
+                      ? `Погашено ${promo.redemptionsCount} · без лимита`
+                      : `Погашено ${promo.redemptionsCount} из ${promo.maxRedemptions}`}
+                  </p>
+                </div>
 
                 <div className="flex flex-wrap items-center justify-start gap-2 md:justify-end">
                   <div className="flex items-center gap-2">
