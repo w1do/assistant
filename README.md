@@ -15,7 +15,7 @@
 
 - `backend/` — FastAPI-приложение (`app/modules/*`, `app/workers/` для arq, миграции Alembic, `app/cli.py`).
 - `frontend/` — React-приложение (`src/pages`, `src/features`, `src/shared/ui`).
-- `docs/` — документация: `user-guide.md`, `architecture.md`, `api.md`, `deployment.md`, `operations.md`, `security.md`, `testing.md`, `decisions.md`, `backlog.md`.
+- `docs/` — документация: `user-guide.md`, `scenarios.md`, `architecture.md`, `api.md`, `deployment.md`, `operations.md`, `security.md`, `testing.md`, `decisions.md`, `backlog.md`.
 - `openspec/` — спецификации изменений (OpenSpec).
 - `docker-compose.yml` — локальный стек разработки.
 - `docker-compose.prod.yml` — production-стек для Dokploy.
@@ -123,6 +123,7 @@ docker compose -f docker-compose.prod.yml --env-file .env config -q
 ## Документация
 
 - [Руководство пользователя](docs/user-guide.md) — как работать в панели и в боте.
+- [Конструктор ответов](docs/scenarios.md) — сценарии ответов на холсте: ноды, связи, активация у бота, лимиты, тест-чат, AI-генерация.
 - [Архитектура](docs/architecture.md) — компоненты, слои, поток сообщения Telegram, изоляция Qdrant, ключи LLM.
 - [REST API](docs/api.md) — маршруты, роли, аутентификация, коды ошибок.
 - [Развёртывание](docs/deployment.md) — dev-стек, Dokploy, переменные окружения, чек-лист первого деплоя и откат.
