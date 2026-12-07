@@ -103,6 +103,31 @@ class ScenarioNotPublishedError(ConflictError):
     default_message = "Активировать можно только опубликованный сценарий"
 
 
+class ScenarioLimitReachedError(ConflictError):
+    code = "scenario_limit_reached"
+    default_message = "Достигнут лимит сценариев по тарифу"
+
+
+class ScenarioNodesLimitReachedError(ConflictError):
+    code = "scenario_nodes_limit_reached"
+    default_message = "Достигнут лимит нод сценария по тарифу"
+
+
+class ScenarioGenerationLimitReachedError(ConflictError):
+    code = "scenario_generation_limit_reached"
+    default_message = "Достигнут лимит AI-генераций сценариев по тарифу"
+
+
+class ScenarioReadOnlyError(ConflictError):
+    code = "scenario_read_only"
+    default_message = "Сценарий доступен только для чтения: лимит тарифа понижен"
+
+
+class ScenarioGenerationFailedError(ValidationFailedError):
+    code = "scenario_generation_failed"
+    default_message = "Модель не вернула сценарий по JSON-схеме"
+
+
 class ActivationOrderError(BadRequestError):
     code = "activation_order_mismatch"
     default_message = "Список сценариев не совпадает с активированными у ассистента"

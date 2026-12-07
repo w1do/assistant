@@ -12,13 +12,13 @@ import hashlib
 import json
 import logging
 from dataclasses import dataclass
-from typing import Any
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from app.core.config import Settings
 from app.core.errors import AppError
+from app.modules.scenarios.json_tools import extract_json_object
 from app.modules.scenarios.schemas import ScenarioGraph
 from app.shared.cache import Cache
 from app.shared.llm.base import ChatModel
@@ -91,27 +91,9 @@ def select_scenario(
     )
 
 
-def _extract_json(raw: str) -> dict[str, Any] | None:
-    """Достаёт JSON-объект из ответа модели, терпя markdown-обёртку."""
-    text = raw.strip()
-    if text.startswith("```"):
-        text = text.strip("`")
-        if text.lower().startswith("json"):
-            text = text[4:]
-    start = text.find("{")
-    end = text.rfind("}")
-    if start < 0 or end < start:
-        return None
-    try:
-        payload = json.loads(text[start : end + 1])
-    except ValueError:
-        return None
-    return payload if isinstance(payload, dict) else None
-
-
 def _parse_answer(raw: str) -> tuple[IntentMatch, ...] | None:
     """`None` — ответ не разобрался, пустой кортеж — модель не нашла сценарий."""
-    payload = _extract_json(raw)
+    payload = extract_json_object(raw)
     if payload is None:
         return None
     try:
@@ -280,7 +262,7 @@ class SemanticEdgeMatcher:
         except (TimeoutError, AppError) as exc:
             logger.warning("Выбор ветки по смыслу недоступен: %s", type(exc).__name__)
             return None
-        payload = _extract_json(answer)
+        payload = extract_json_object(answer)
         if payload is None:
             return None
         value = payload.get("intent")

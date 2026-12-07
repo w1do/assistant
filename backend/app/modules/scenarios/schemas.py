@@ -173,6 +173,7 @@ class ScenarioRead(APIModel):
     status: ScenarioStatus
     current_version: int
     priority: int
+    is_read_only: bool = False
     created_by_id: UUID | None = None
     created_at: datetime
     updated_at: datetime
@@ -184,6 +185,48 @@ class ScenarioDetail(ScenarioRead):
     draft_graph: ScenarioGraph | None = None
     active_graph: ScenarioGraph | None = None
     validation: list[ValidationIssue] = Field(default_factory=list)
+
+
+class ScenarioTemplateRead(APIModel):
+    """Заготовка сценария из каталога: промпт для оператора и эталонный граф."""
+
+    id: str
+    title: str
+    description: str
+    prompt: str
+    graph: ScenarioGraph
+
+
+class ScenarioGenerateRequest(APIModel):
+    prompt: str = Field(min_length=1, max_length=2000)
+    name: str | None = Field(default=None, min_length=1, max_length=255)
+
+    @field_validator("prompt")
+    @classmethod
+    def _strip_prompt(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("Промпт не может быть пустым")
+        return value
+
+    @field_validator("name")
+    @classmethod
+    def _strip_name(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        value = value.strip()
+        if not value:
+            raise ValueError("Имя сценария не может быть пустым")
+        return value
+
+
+class ScenarioGeneratedDraft(APIModel):
+    """Результат AI-генерации: сохранённый черновик и предупреждения валидатора."""
+
+    scenario: ScenarioRead
+    draft_graph: ScenarioGraph
+    warnings: list[ValidationIssue] = Field(default_factory=list)
+    attempts: int
 
 
 class ScenarioVersionRead(APIModel):
@@ -213,3 +256,14 @@ class ScenarioActivationUpdate(APIModel):
 
 class ScenarioActivationOrderUpdate(APIModel):
     scenario_ids: list[UUID] = Field(min_length=1, max_length=100)
+
+
+class ScenarioApplyRequest(APIModel):
+    assistant_id: UUID
+
+
+class ScenarioApplyResult(APIModel):
+    """Применение черновика к ассистенту: активация без публикации."""
+
+    scenario: ScenarioDetail
+    activation: ScenarioActivationRead

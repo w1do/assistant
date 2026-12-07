@@ -49,6 +49,10 @@ class Scenario(TimestampMixin, Base):
     )
     priority: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
     draft_graph: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    # Сверх лимита тарифа: сценарий не удаляется, но правка и публикация запрещены.
+    is_read_only: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="false"
+    )
     created_by_id: Mapped[uuid.UUID | None] = mapped_column(
         Uuid, ForeignKey("users.id", ondelete="SET NULL"), nullable=True
     )
@@ -128,6 +132,25 @@ class ScenarioDialogState(TimestampMixin, Base):
         JSON, nullable=False, default=dict, server_default="'{}'"
     )
     expires_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+
+
+class ScenarioGeneration(Base):
+    """Учёт AI-генераций черновиков: лимит тарифа считается за календарный месяц."""
+
+    __tablename__ = "scenario_generation"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    workspace_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("workspaces.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    scenario_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("scenario.id", ondelete="SET NULL"), nullable=True
+    )
+    created_by_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    prompt: Mapped[str] = mapped_column(String(2000), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow, nullable=False)
 
 
 class IntentLog(Base):

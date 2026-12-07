@@ -29,6 +29,7 @@ from app.modules.scenarios.models import (  # noqa: F401
     Scenario,
     ScenarioActivation,
     ScenarioDialogState,
+    ScenarioGeneration,
     ScenarioVersion,
 )
 from app.modules.telegram.models import ProcessedUpdate  # noqa: F401

@@ -3,7 +3,7 @@
 from datetime import datetime
 from uuid import UUID
 
-from sqlalchemy import and_, func, select
+from sqlalchemy import and_, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.scenarios.models import (
@@ -11,6 +11,7 @@ from app.modules.scenarios.models import (
     Scenario,
     ScenarioActivation,
     ScenarioDialogState,
+    ScenarioGeneration,
     ScenarioVersion,
 )
 from app.shared.enums import ScenarioStatus
@@ -36,6 +37,49 @@ async def create_scenario(session: AsyncSession, **fields) -> Scenario:
     session.add(scenario)
     await session.flush()
     return scenario
+
+
+async def count_scenarios(session: AsyncSession, workspace_id: UUID) -> int:
+    total = await session.scalar(
+        select(func.count()).select_from(Scenario).where(Scenario.workspace_id == workspace_id)
+    )
+    return int(total or 0)
+
+
+def scenario_ids_stmt(workspace_id: UUID):
+    """Порядок библиотеки: приоритет оператора, затем время создания."""
+    return (
+        select(Scenario.id)
+        .where(Scenario.workspace_id == workspace_id)
+        .order_by(Scenario.priority.desc(), Scenario.created_at.asc(), Scenario.id.asc())
+    )
+
+
+async def list_scenario_ids(session: AsyncSession, workspace_id: UUID) -> list[UUID]:
+    result = await session.scalars(scenario_ids_stmt(workspace_id))
+    return list(result.all())
+
+
+async def set_read_only(
+    session: AsyncSession,
+    *,
+    workspace_id: UUID,
+    scenario_ids: list[UUID],
+    is_read_only: bool,
+) -> None:
+    """Меняет флаг только у сценариев, где он отличается, — лишних записей не делает."""
+    if not scenario_ids:
+        return
+    await session.execute(
+        update(Scenario)
+        .where(
+            Scenario.workspace_id == workspace_id,
+            Scenario.id.in_(scenario_ids),
+            Scenario.is_read_only.is_(not is_read_only),
+        )
+        .values(is_read_only=is_read_only)
+        .execution_options(synchronize_session="fetch")
+    )
 
 
 async def delete_scenario(session: AsyncSession, scenario: Scenario) -> None:
@@ -147,6 +191,27 @@ async def list_active_scenarios(
 ) -> list[tuple[ScenarioActivation, Scenario, ScenarioVersion]]:
     rows = await session.execute(active_scenarios_stmt(workspace_id, assistant_id))
     return [(activation, scenario, version) for activation, scenario, version in rows.all()]
+
+
+async def count_generations_since(
+    session: AsyncSession, *, workspace_id: UUID, since: datetime
+) -> int:
+    total = await session.scalar(
+        select(func.count())
+        .select_from(ScenarioGeneration)
+        .where(
+            ScenarioGeneration.workspace_id == workspace_id,
+            ScenarioGeneration.created_at >= since,
+        )
+    )
+    return int(total or 0)
+
+
+async def create_generation(session: AsyncSession, **fields) -> ScenarioGeneration:
+    record = ScenarioGeneration(**fields)
+    session.add(record)
+    await session.flush()
+    return record
 
 
 async def create_intent_log(session: AsyncSession, **fields) -> IntentLog:

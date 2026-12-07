@@ -56,6 +56,12 @@ class Settings(BaseSettings):
     scenario_intent_cache_ttl_seconds: int = 300
     scenario_intent_min_confidence: float = 0.5
 
+    # Сценарии ответов: лимиты проекта (модели тарифа в проекте нет — значения по умолчанию)
+    scenario_limit: int = 10
+    scenario_nodes_limit: int = 100
+    scenario_generation_limit: int = 20
+    scenario_generation_retries: int = 2
+
     # Rate limit (fixed window в Redis)
     rate_limit_enabled: bool = True
     rate_limit_requests: int = 10
