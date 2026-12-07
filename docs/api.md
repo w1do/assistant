@@ -15,13 +15,14 @@
   (`multipart/form-data`).
 - Файлы и аватары раздаются статикой по `/media` (`StaticFiles` в `backend/app/main.py`).
 
-**Сколько маршрутов.** В модулях объявлено **46** маршрутов: **44** через декораторы
+**Сколько маршрутов.** В модулях объявлено **61** маршрут: **59** через декораторы
 `@router.*` и **2** через второй роутер `invites_router` в
 `backend/app/modules/workspaces/router.py` (приглашения по адресу `/api/v1/invites`).
 Проверка `grep -rhnE "@router\.(get|post|patch|put|delete)" backend/app/modules/*/router.py | wc -l`
-возвращает `44`. Дополнительно есть служебный `GET /api/v1/health`, объявленный в
-`backend/app/main.py` декоратором `@app.get`; он не входит ни в одно из этих чисел и
-описан отдельным разделом.
+возвращает `59`, а `grep -rn "router\.\(get\|post\|patch\|put\|delete\)"
+backend/app/modules/*/router.py | wc -l` — `61`. Дополнительно есть служебный
+`GET /api/v1/health`, объявленный в `backend/app/main.py` декоратором `@app.get`; он не
+входит ни в одно из этих чисел и описан отдельным разделом.
 
 ## 2. Аутентификация
 
@@ -112,6 +113,11 @@ Super-admin платформы получает эффективную роль 
 Источник соответствий — `backend/app/core/errors.py` (`STATUS_TO_CODE` и доменные
 исключения) и `backend/app/shared/responses.py` (`error_payload`).
 
+Коды конструктора сценариев (`scenario_invalid`, `scenario_not_published`,
+`scenario_limit_reached`, `scenario_nodes_limit_reached`, `scenario_generation_limit_reached`,
+`scenario_read_only`, `scenario_generation_failed`, `activation_order_mismatch`) вынесены в
+таблицу §13 вместе с содержимым `details`.
+
 ## 5. Пагинация
 
 Маршруты, которые отдают списки через `page_params`, принимают query-параметры `page`
@@ -196,6 +202,9 @@ Super-admin платформы получает эффективную роль 
 
 Тест-чат идёт тем же пайплайном, что и Telegram: если ключ LLM не задан или пайплайн
 упал, ответ приходит нейтральным текстом с `escalated=true`, а код ответа остаётся `200`.
+Сценарии конструктора в тест-чате не исполняются — маршрутизация подключена только к
+обработчику Telegram (`backend/app/modules/telegram/handler.py`), поэтому тест-чат отвечает
+по базе знаний; поведение сценариев описано в [scenarios.md](scenarios.md).
 `test-telegram` требует сохранённого токена бота, иначе `400` с кодом `bad_request`.
 
 Поля диагностики в ответе `test-telegram` берутся из `getWebhookInfo`:
@@ -287,17 +296,162 @@ Super-admin платформы получает эффективную роль 
 сохраняется со статусом `failed`, а ответ — `503` с кодом `queue_unavailable`.
 Повтор отправки уже созданной рассылки отдельным эндпоинтом не предусмотрен.
 
-## 13. Служебный маршрут
+## 13. Конструктор сценариев
+
+Префикс: `/api/v1/workspaces`. Пользовательская часть — в [scenarios.md](scenarios.md),
+место домена в пайплайне ответа — в [architecture.md](architecture.md).
+
+Библиотека сценариев живёт на уровне Workspace, активации — у ассистента. Черновик
+правится в `scenario.draft_graph`, публикация создаёт неизменяемую версию в
+`scenario_version`; бот исполняет только опубликованные и включённые активации.
+Лимиты библиотеки — переменные окружения `SCENARIO_*` (значения и таблица — в
+[scenarios.md](scenarios.md)).
+
+### Библиотека и CRUD
+
+| Метод | Путь | Назначение | Роль | Тело запроса | Ответ |
+|---|---|---|---|---|---|
+| GET | `/{workspace_id}/scenarios` | Библиотека проекта, фильтр `status` (`draft` или `published`) | участник | — (пагинация) | массив карточек сценария |
+| POST | `/{workspace_id}/scenarios` | Создать черновик | админ | `name` (1–255), `priority` (0–100, по умолчанию 0) | 201, сценарий с деталями |
+| GET | `/{workspace_id}/scenarios/{scenario_id}` | Сценарий с черновиком, активной версией и проблемами графа | участник | — | сценарий с деталями |
+| PATCH | `/{workspace_id}/scenarios/{scenario_id}` | Переименовать, сменить приоритет, заменить черновик | админ | `name`, `priority`, `graph` — все необязательные | сценарий с деталями |
+| DELETE | `/{workspace_id}/scenarios/{scenario_id}` | Удалить сценарий вместе с версиями и активациями | админ | — | 204 |
+
+`PATCH` с полем `graph` заменяет черновик целиком, а не сливает с прежним; явный
+`"graph": null` очищает черновик. Структурные нарушения схемы (например, семь кнопок в
+ноде или поле вне контракта) отклоняются сразу — `422 validation_failed` со списком полей.
+Проблемы валидатора (пустой текст, кнопка без ветки, недостижимая нода, нет стартовой)
+сохраняются вместе с черновиком: их список приходит в `validation`, а публикацию они
+блокируют.
+
+Карточка сценария (`ScenarioRead`): `id`, `workspace_id`, `name`, `status` (`draft`,
+`published`), `current_version`, `priority`, `is_read_only`, `created_by_id`, `created_at`,
+`updated_at`. Сценарий с деталями (`ScenarioDetail`) добавляет `draft_graph`,
+`active_graph` (граф активной версии или `null`) и `validation[]` — проблемы черновика с
+полями `code`, `message`, `node_id`, `edge_id`.
+
+### Публикация, версии и откат
+
+| Метод | Путь | Назначение | Роль | Тело запроса | Ответ |
+|---|---|---|---|---|---|
+| POST | `/{workspace_id}/scenarios/{scenario_id}/publish` | Проверить черновик и создать неизменяемую версию | админ | — | сценарий с деталями, `status = published` |
+| GET | `/{workspace_id}/scenarios/{scenario_id}/versions` | История версий | участник | — | массив версий |
+| POST | `/{workspace_id}/scenarios/{scenario_id}/versions/{version_number}/rollback` | Переключить активную версию | админ | — | сценарий с деталями |
+
+Версия (`ScenarioVersionRead`): `id`, `scenario_id`, `version_number`, `graph`,
+`created_by_id`, `created_at`. Номера растут от 1; откат не создаёт новую версию, а
+переключает `current_version` и оставляет историю без изменений. Несуществующий номер —
+`404 not_found`.
+
+### Активация у ассистента и порядок
+
+| Метод | Путь | Назначение | Роль | Тело запроса | Ответ |
+|---|---|---|---|---|---|
+| GET | `/{workspace_id}/assistants/{assistant_id}/scenarios` | Сценарии бота с порядком приоритета | участник | — | массив активаций |
+| POST | `/{workspace_id}/assistants/{assistant_id}/scenarios/{scenario_id}` | Активировать опубликованный сценарий | админ | — | 201, активация |
+| PATCH | `/{workspace_id}/assistants/{assistant_id}/scenarios/{scenario_id}` | Включить или выключить без удаления активации | админ | `is_enabled` | активация |
+| PUT | `/{workspace_id}/assistants/{assistant_id}/scenarios/order` | Задать порядок всех активаций сразу | админ | `scenario_ids[]` (1–100) | массив активаций |
+
+Активация (`ScenarioActivationRead`): `id`, `workspace_id`, `assistant_id`, `scenario_id`,
+`scenario_name`, `scenario_status`, `position`, `is_enabled`, `created_at`. Повторная
+активация того же сценария дубль не создаёт, а включает существующую запись
+(`is_enabled = true`). Новая активация встаёт в конец списка.
+
+`PUT .../order` принимает **полный** набор активаций бота: несовпадение состава — `400
+activation_order_mismatch`. Порядок (`position`, от 0) решает, какой сценарий выберет
+классификатор; поле `priority` у самого сценария задаёт только порядок в библиотеке и то,
+какие сценарии остаются редактируемыми при понижении лимита.
+
+### Шаблоны, генерация и применение черновика
+
+| Метод | Путь | Назначение | Роль | Тело запроса | Ответ |
+|---|---|---|---|---|---|
+| GET | `/{workspace_id}/scenarios/templates` | Каталог заготовок, без вызова LLM | участник | — | массив заготовок |
+| POST | `/{workspace_id}/scenarios/generate` | AI-генерация черновика по промпту | админ | `prompt` (1–2000), `name` (необязательный, 1–255) | 201, черновик |
+| POST | `/{workspace_id}/scenarios/{scenario_id}/apply` | Активировать черновик у ассистента | админ | `assistant_id` | `scenario`, `activation` |
+
+Заготовка (`ScenarioTemplateRead`): `id`, `title`, `description`, `prompt`, `graph`.
+Ответ генерации (`ScenarioGeneratedDraft`): `scenario` (карточка), `draft_graph`,
+`warnings[]` (замечания валидатора), `attempts` (сколько раз вызывалась модель).
+Генерация всегда сохраняет результат черновиком и не публикует его; лимит генераций
+тратит только успешная генерация. `apply` создаёт активацию, но сценарий начнёт
+отвечать только после публикации — маршрутизация читает опубликованные версии.
+
+### JSON-схема графа v1
+
+Схема версионируется полем `meta.schema_version`; поддерживается только `"1"`
+(`SCHEMA_VERSION` в `backend/app/modules/scenarios/schemas.py`). Документ без этого поля
+читается как v1, незнакомая версия отклоняется с `422 validation_failed`. Лишние поля
+запрещены (`extra="forbid"`).
+
+```json
+{
+  "nodes": [
+    {
+      "id": "start",
+      "type": "message",
+      "text": "Здравствуйте! Записать вас на сервис?",
+      "buttons": [{"id": "b1", "label": "Да"}, {"id": "b2", "label": "Нет"}],
+      "action": {"kind": "none"},
+      "position": {"x": 0, "y": 0}
+    }
+  ],
+  "edges": [
+    {
+      "id": "e1",
+      "source": "start",
+      "target": "form",
+      "mode": "await_input",
+      "condition": {"button_id": "b1"}
+    }
+  ],
+  "meta": {"schema_version": "1", "start_node_id": "start", "fallback_node_id": null}
+}
+```
+
+| Часть графа | Поля и ограничения |
+|---|---|
+| `nodes[]` | `id` — `[A-Za-z0-9_-]`, 1–64 символа; `type` — всегда `message`; `text` — до 1024 символов; `buttons[]` — до 6; `action.kind` — `none`, `handoff`, `collect_contact`, `collect_lead`; `position` — `x`, `y` |
+| `buttons[]` | `id` — как `nodes[].id`; `label` — 1–64 символа, обрезается по краям |
+| `edges[]` | `id`, `source`, `target`; `mode` — `await_input` (ждать ответ пользователя) или `continue` (идти сразу); `condition` — `button_id` и/или `intent` (до 255 символов) |
+| `meta` | `schema_version` (`"1"`), `start_node_id`, `fallback_node_id`; пустая строка в двух последних читается как `null` |
+
+Ожидание ввода в диалоге живёт 15 минут (`AWAIT_INPUT_TTL_MINUTES`). Проверки графа —
+`backend/app/modules/scenarios/validation.py`; их коды и лимиты перечислены в
+[scenarios.md](scenarios.md).
+
+### Ошибки конструктора
+
+| HTTP | `code` | Когда | `details` |
+|---|---|---|---|
+| 400 | `activation_order_mismatch` | `PUT .../order` получил неполный или чужой набор сценариев | — |
+| 409 | `scenario_invalid` | публикация графа с ошибками валидатора | список проблем: `code`, `message`, `node_id`, `edge_id` |
+| 409 | `scenario_not_published` | активация сценария без опубликованной версии | — |
+| 409 | `scenario_limit_reached` | создание сценария или AI-генерация сверх `SCENARIO_LIMIT` | `{"limit": N, "current": N}` |
+| 409 | `scenario_nodes_limit_reached` | в графе больше `SCENARIO_NODES_LIMIT` нод | `{"limit": N, "current": N}` |
+| 409 | `scenario_read_only` | правка, публикация или откат сценария сверх лимита библиотеки | — |
+| 409 | `scenario_generation_limit_reached` | исчерпан месячный лимит `SCENARIO_GENERATION_LIMIT` | `{"limit": N, "current": N}` |
+| 422 | `scenario_generation_failed` | ни одна попытка модели не дала граф по схеме v1 | `{"attempts": N, "reason": "…"}` |
+
+Флаг `is_read_only` пересчитывается при каждом чтении библиотеки или сценария: за
+пределами первых `SCENARIO_LIMIT` сценариев (по `priority`, затем по времени создания)
+сценарии остаются в библиотеке, но не редактируются. Проверяют флаг `PATCH`, `publish` и
+`rollback`; удаление и `apply` остаются доступными.
+
+Чтение — роль «участник»; создание, правка, публикация, откат, активация и генерация —
+«админ» (owner или admin). Редактор получает `403 forbidden`.
+
+## 14. Служебный маршрут
 
 | Метод | Путь | Назначение | Роль | Ответ |
 |---|---|---|---|---|
 | GET | `/api/v1/health` | Проверка живости и доступности базы | без токена | `{"status": "ok", "db": "ok"}` или `503` `{"status": "degraded", "db": "error"}` |
 
-Маршрут объявлен в `backend/app/main.py`, а не в модуле, поэтому в счёт 44
+Маршрут объявлен в `backend/app/main.py`, а не в модуле, поэтому в счёт 59
 маршрутов `@router.*` не входит. Его используют healthcheck'и backend, а подробности
 диагностики — в [operations.md](operations.md).
 
-## 14. Сводка
+## 15. Сводка
 
 | Модуль | Файл | Маршрутов |
 |---|---|---|
@@ -309,8 +463,9 @@ Super-admin платформы получает эффективную роль 
 | База знаний | `backend/app/modules/knowledge/router.py` | 5 |
 | Telegram | `backend/app/modules/telegram/router.py` | 1 |
 | Вовлечение | `backend/app/modules/engagement/router.py` | 9 |
-| **Итого** | | **46** |
+| Конструктор сценариев | `backend/app/modules/scenarios/router.py` | 15 |
+| **Итого** | | **61** |
 
-Из 46 маршрутов 44 объявлены декоратором `@router.*` (это число и возвращает
+Из 61 маршрута 59 объявлены декоратором `@router.*` (это число и возвращает
 `grep`-проверка), 2 — через `invites_router`. Плюс служебный `GET /api/v1/health` в
 `backend/app/main.py`.
