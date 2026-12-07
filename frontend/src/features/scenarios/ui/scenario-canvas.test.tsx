@@ -1,13 +1,23 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { MemoryRouter } from 'react-router-dom'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { http, HttpResponse } from 'msw'
+import { setupServer } from 'msw/node'
+import { MemoryRouter, Route, Routes } from 'react-router-dom'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { ScenarioDetail } from '@/entities/scenario'
 import { TooltipProvider } from '@/shared/ui/tooltip'
 
 import { ScenarioCanvas } from './scenario-canvas'
+
+const API = 'http://localhost:8000/api/v1'
+
+const server = setupServer()
+
+beforeAll(() => server.listen())
+afterEach(() => server.resetHandlers())
+afterAll(() => server.close())
 
 const SCENARIO: ScenarioDetail = {
   id: 's1',
@@ -16,6 +26,7 @@ const SCENARIO: ScenarioDetail = {
   status: 'draft',
   currentVersion: 0,
   priority: 0,
+  triggers: [],
   isReadOnly: false,
   createdAt: '2026-01-01T00:00:00Z',
   updatedAt: '2026-01-01T00:00:00Z',
@@ -68,6 +79,26 @@ function renderCanvas(scenario: ScenarioDetail = SCENARIO) {
   )
 }
 
+function renderCanvasWithRoutes(scenario: ScenarioDetail = SCENARIO) {
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+
+  return render(
+    <QueryClientProvider client={queryClient}>
+      <MemoryRouter initialEntries={['/workspaces/w1/scenarios/s1']}>
+        <TooltipProvider>
+          <Routes>
+            <Route
+              path="/workspaces/:workspaceId/scenarios/:scenarioId"
+              element={<ScenarioCanvas workspaceId="w1" scenario={scenario} canManage />}
+            />
+            <Route path="/workspaces/:workspaceId" element={<p>Список сценариев проекта</p>} />
+          </Routes>
+        </TooltipProvider>
+      </MemoryRouter>
+    </QueryClientProvider>,
+  )
+}
+
 describe('ScenarioCanvas', () => {
   beforeEach(() => {
     mockReducedMotion()
@@ -83,6 +114,7 @@ describe('ScenarioCanvas', () => {
     expect(screen.getByText('Сервер: схема сохранённого графа устарела')).toBeInTheDocument()
     expect(screen.getByText(/Публикация заблокирована:/)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Опубликовать' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Удалить сценарий' })).toBeInTheDocument()
   })
 
   it('переходит к проблемной ноде по клику в панели проверки', async () => {
@@ -108,6 +140,28 @@ describe('ScenarioCanvas', () => {
     ).toBeInTheDocument()
   })
 
+  it('удаляет сценарий после подтверждения и возвращает к списку', async () => {
+    const user = userEvent.setup()
+    let deleted = false
+    server.use(
+      http.delete(`${API}/workspaces/w1/scenarios/s1`, () => {
+        deleted = true
+        return new HttpResponse(null, { status: 204 })
+      }),
+    )
+
+    renderCanvasWithRoutes()
+
+    await user.click(screen.getByRole('button', { name: 'Удалить сценарий' }))
+
+    const dialog = await screen.findByRole('dialog')
+    expect(within(dialog).getByText('Удалить сценарий?')).toBeInTheDocument()
+    await user.click(within(dialog).getByRole('button', { name: 'Удалить сценарий' }))
+
+    expect(await screen.findByText('Список сценариев проекта')).toBeInTheDocument()
+    expect(deleted).toBe(true)
+  })
+
   it('в режиме только чтения показывает бейдж и блокирует правку, сохранение и публикацию', () => {
     renderCanvas({ ...SCENARIO, isReadOnly: true })
 
@@ -115,6 +169,7 @@ describe('ScenarioCanvas', () => {
     expect(screen.getByRole('button', { name: 'Сохранить' })).toBeDisabled()
     expect(screen.getByRole('button', { name: 'Опубликовать' })).toBeDisabled()
     expect(screen.queryByRole('button', { name: 'Нода' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Удалить сценарий' })).not.toBeInTheDocument()
     expect(screen.getAllByText(/Сценарий доступен только для чтения/).length).toBeGreaterThan(0)
     expect(screen.getByRole('button', { name: /Тест-чат/ })).toBeEnabled()
   })

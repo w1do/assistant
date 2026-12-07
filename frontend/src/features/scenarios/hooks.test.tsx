@@ -5,7 +5,14 @@ import { setupServer } from 'msw/node'
 import type { ReactNode } from 'react'
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
 
-import { scenarioKeys, useApplyScenario, useGenerateScenario, useScenarioTemplates } from './hooks'
+import {
+  scenarioKeys,
+  useApplyScenario,
+  useDeleteScenario,
+  useGenerateScenario,
+  useScenarioTemplates,
+  useUpdateScenarioTriggers,
+} from './hooks'
 
 const API = 'http://localhost:8000/api/v1'
 
@@ -165,6 +172,67 @@ describe('хуки AI-генерации сценариев', () => {
       id: 's1',
       draftGraph: { nodes: [{ id: 'start' }] },
     })
+    expect(queryClient.getQueryState(activationsKey)?.isInvalidated).toBe(true)
+  })
+})
+
+describe('хуки триггеров и удаления сценариев', () => {
+  it('сохраняет триггеры через PATCH сценария и обновляет карточку и список', async () => {
+    const bodies: unknown[] = []
+    server.use(
+      http.patch(`${API}/workspaces/w1/scenarios/s1`, async ({ request }) => {
+        bodies.push(await request.json())
+        return HttpResponse.json({
+          ...SCENARIO_DTO,
+          triggers: ['привет'],
+          draft_graph: GRAPH_DTO,
+          active_graph: null,
+          validation: [],
+        })
+      }),
+    )
+
+    const queryClient = createQueryClient()
+    queryClient.setQueryData(scenarioKeys.list('w1'), [])
+    const { result } = renderHook(() => useUpdateScenarioTriggers('w1', 's1'), {
+      wrapper: createWrapper(queryClient),
+    })
+
+    await result.current.mutateAsync([' Привет ', 'привет'])
+
+    expect(bodies).toEqual([{ triggers: ['привет'] }])
+    expect(queryClient.getQueryData(scenarioKeys.detail('w1', 's1'))).toMatchObject({
+      triggers: ['привет'],
+    })
+    expect(queryClient.getQueryState(scenarioKeys.list('w1'))?.isInvalidated).toBe(true)
+  })
+
+  it('удаляет сценарий и сбрасывает его карточку и активации у ботов', async () => {
+    let deleted = false
+    server.use(
+      http.delete(`${API}/workspaces/w1/scenarios/s1`, () => {
+        deleted = true
+        return new HttpResponse(null, { status: 204 })
+      }),
+    )
+
+    const queryClient = createQueryClient()
+    const detailKey = scenarioKeys.detail('w1', 's1')
+    const listKey = scenarioKeys.list('w1')
+    const activationsKey = scenarioKeys.activations('w1', 'as1')
+    queryClient.setQueryData(detailKey, { id: 's1' })
+    queryClient.setQueryData(listKey, [])
+    queryClient.setQueryData(activationsKey, [])
+
+    const { result } = renderHook(() => useDeleteScenario('w1'), {
+      wrapper: createWrapper(queryClient),
+    })
+
+    await result.current.mutateAsync('s1')
+
+    expect(deleted).toBe(true)
+    expect(queryClient.getQueryData(detailKey)).toBeUndefined()
+    expect(queryClient.getQueryState(listKey)?.isInvalidated).toBe(true)
     expect(queryClient.getQueryState(activationsKey)?.isInvalidated).toBe(true)
   })
 })

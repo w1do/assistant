@@ -12,9 +12,20 @@ import {
   type NodeChangeset,
   type ReactFlowInstance,
 } from '@xyflow/react'
-import { Loader2, Lock, MessagesSquare, Plus, Redo2, Save, Undo2, Upload } from 'lucide-react'
+import {
+  Loader2,
+  Lock,
+  MessagesSquare,
+  Plus,
+  Redo2,
+  Save,
+  Trash2,
+  Undo2,
+  Upload,
+} from 'lucide-react'
 import { useReducedMotion } from 'motion/react'
 import { useEffect, useMemo, useState } from 'react'
+import { useNavigate } from 'react-router-dom'
 import { toast } from 'sonner'
 
 import type { ScenarioDetail } from '@/entities/scenario'
@@ -22,11 +33,12 @@ import { cn } from '@/shared/lib/cn'
 import { pluralize } from '@/shared/lib/format'
 import { Badge } from '@/shared/ui/badge'
 import { Button } from '@/shared/ui/button'
+import { ConfirmDialog } from '@/shared/ui/confirm-dialog'
 import { FieldHint } from '@/shared/ui/field-hint'
 import { Separator } from '@/shared/ui/separator'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/shared/ui/tooltip'
 
-import { usePublishScenario, useSaveScenarioGraph } from '../hooks'
+import { useDeleteScenario, usePublishScenario, useSaveScenarioGraph } from '../hooks'
 import {
   EDGE_COLORS,
   addBuilderNode,
@@ -52,6 +64,7 @@ import { ScenarioEdge } from './scenario-edge'
 import { ScenarioNode } from './scenario-node'
 import { ScenarioPropertiesPanel } from './scenario-properties-panel'
 import { ScenarioTestChat } from './scenario-test-chat'
+import { ScenarioTriggersEditor } from './scenario-triggers-editor'
 import { ScenarioValidationPanel } from './scenario-validation-panel'
 
 const nodeTypes = { start: ScenarioNode, message: ScenarioNode, fallback: ScenarioNode }
@@ -78,6 +91,7 @@ function miniMapColor(type: string | undefined): string {
 }
 
 export function ScenarioCanvas({ workspaceId, scenario, canManage }: ScenarioCanvasProps) {
+  const navigate = useNavigate()
   const [initialGraph] = useState(() => toBuilderGraph(scenario.draftGraph ?? scenario.activeGraph))
   const {
     graph,
@@ -95,12 +109,14 @@ export function ScenarioCanvas({ workspaceId, scenario, canManage }: ScenarioCan
   } = useBuilderHistory(initialGraph)
   const saveMutation = useSaveScenarioGraph(workspaceId, scenario.id)
   const publishMutation = usePublishScenario(workspaceId, scenario.id)
+  const deleteMutation = useDeleteScenario(workspaceId)
   const reduceMotion = useReducedMotion()
   const [flowInstance, setFlowInstance] = useState<ReactFlowInstance<
     BuilderNode,
     BuilderEdge
   > | null>(null)
   const [chatOpen, setChatOpen] = useState(false)
+  const [deleteOpen, setDeleteOpen] = useState(false)
   const canEdit = canManage && !scenario.isReadOnly
 
   const selectedNodes = graph.nodes.filter((node) => node.selected)
@@ -201,6 +217,19 @@ export function ScenarioCanvas({ workspaceId, scenario, canManage }: ScenarioCan
       }
 
       toast.error('Не удалось опубликовать сценарий', {
+        description: getScenarioErrorDescription(error),
+      })
+    }
+  }
+
+  const handleDelete = async () => {
+    try {
+      await deleteMutation.mutateAsync(scenario.id)
+      toast.success('Сценарий удалён', { description: scenario.name })
+      setDeleteOpen(false)
+      navigate(`/workspaces/${workspaceId}?tab=scenarios`)
+    } catch (error) {
+      toast.error('Не удалось удалить сценарий', {
         description: getScenarioErrorDescription(error),
       })
     }
@@ -393,9 +422,41 @@ export function ScenarioCanvas({ workspaceId, scenario, canManage }: ScenarioCan
                     : 'Опубликовать черновик новой версией'}
                 </TooltipContent>
               </Tooltip>
+              {canEdit ? (
+                <>
+                  <Separator orientation="vertical" className="mx-1 h-6" />
+                  <Tooltip>
+                    <TooltipTrigger asChild>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        className="text-muted-foreground hover:text-destructive"
+                        aria-label="Удалить сценарий"
+                        disabled={deleteMutation.isPending}
+                        onClick={() => setDeleteOpen(true)}
+                      >
+                        <Trash2 />
+                        Удалить
+                      </Button>
+                    </TooltipTrigger>
+                    <TooltipContent side="bottom">
+                      Удалить сценарий вместе с версиями и активациями
+                    </TooltipContent>
+                  </Tooltip>
+                </>
+              ) : null}
             </>
           ) : null}
         </div>
+      </div>
+
+      <div className="glass-subtle shrink-0 rounded-2xl p-3">
+        <ScenarioTriggersEditor
+          workspaceId={workspaceId}
+          scenario={scenario}
+          canManage={canManage}
+        />
       </div>
 
       {canManage && scenario.isReadOnly ? (
@@ -485,6 +546,23 @@ export function ScenarioCanvas({ workspaceId, scenario, canManage }: ScenarioCan
       </div>
 
       <ScenarioTestChat open={chatOpen} onOpenChange={setChatOpen} graph={graph} />
+
+      <ConfirmDialog
+        open={deleteOpen}
+        onOpenChange={setDeleteOpen}
+        title="Удалить сценарий?"
+        description={
+          <>
+            Действие необратимо: сценарий{' '}
+            <span className="font-medium text-foreground">{scenario.name}</span>, его версии и
+            активации у ботов будут удалены. Восстановить их нельзя.
+          </>
+        }
+        confirmLabel="Удалить сценарий"
+        destructive
+        pending={deleteMutation.isPending}
+        onConfirm={() => void handleDelete()}
+      />
     </div>
   )
 }

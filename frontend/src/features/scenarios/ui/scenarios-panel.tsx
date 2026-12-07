@@ -5,27 +5,32 @@ import {
   Plus,
   RefreshCw,
   ShieldAlert,
+  Trash2,
   TriangleAlert,
   Workflow,
 } from 'lucide-react'
 import { useState } from 'react'
 import { Link } from 'react-router-dom'
+import { toast } from 'sonner'
 
 import { scenarioStatusLabels, type Scenario } from '@/entities/scenario'
 import { getErrorMessage } from '@/shared/api/errors'
 import { formatDate } from '@/shared/lib/format'
 import { Badge } from '@/shared/ui/badge'
 import { Button } from '@/shared/ui/button'
+import { ConfirmDialog } from '@/shared/ui/confirm-dialog'
 import { EmptyState } from '@/shared/ui/empty-state'
 import { FieldHint } from '@/shared/ui/field-hint'
 import { GlassCard } from '@/shared/ui/glass-card'
 import { Skeleton } from '@/shared/ui/skeleton'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/shared/ui/tooltip'
 
-import { useScenarios } from '../hooks'
+import { useDeleteScenario, useScenarios } from '../hooks'
+import { getScenarioErrorDescription } from '../lib/scenario-errors'
 import { ApplyScenarioDialog } from './apply-scenario-dialog'
 import { CreateScenarioDialog } from './create-scenario-dialog'
 import { ScenarioGenerationPanel } from './scenario-generation-panel'
+import { ScenarioTriggersEditor } from './scenario-triggers-editor'
 
 interface ScenariosPanelProps {
   workspaceId: string
@@ -34,8 +39,26 @@ interface ScenariosPanelProps {
 
 export function ScenariosPanel({ workspaceId, canManage }: ScenariosPanelProps) {
   const scenariosQuery = useScenarios(workspaceId)
+  const deleteScenario = useDeleteScenario(workspaceId)
   const [createOpen, setCreateOpen] = useState(false)
   const [applyTarget, setApplyTarget] = useState<Scenario | null>(null)
+  const [deleteTarget, setDeleteTarget] = useState<Scenario | null>(null)
+
+  const confirmDelete = async () => {
+    if (!deleteTarget) {
+      return
+    }
+
+    try {
+      await deleteScenario.mutateAsync(deleteTarget.id)
+      toast.success('Сценарий удалён', { description: deleteTarget.name })
+      setDeleteTarget(null)
+    } catch (error) {
+      toast.error('Не удалось удалить сценарий', {
+        description: getScenarioErrorDescription(error),
+      })
+    }
+  }
 
   return (
     <div className="space-y-5">
@@ -122,72 +145,94 @@ export function ScenariosPanel({ workspaceId, canManage }: ScenariosPanelProps) 
       ) : (
         <div className="grid gap-3">
           {scenariosQuery.data.map((scenario) => (
-            <GlassCard key={scenario.id} className="flex flex-wrap items-center gap-3 p-4">
-              <span className="flex size-10 shrink-0 items-center justify-center rounded-xl border border-white/10 bg-white/[0.04] text-primary">
-                <Workflow className="size-4" aria-hidden />
-              </span>
+            <GlassCard key={scenario.id} className="space-y-3 p-4">
+              <div className="flex flex-wrap items-center gap-3">
+                <span className="flex size-10 shrink-0 items-center justify-center rounded-xl border border-white/10 bg-white/[0.04] text-primary">
+                  <Workflow className="size-4" aria-hidden />
+                </span>
 
-              <div className="min-w-0 flex-1">
-                <div className="flex flex-wrap items-center gap-2">
-                  <p className="truncate text-sm font-medium text-foreground">{scenario.name}</p>
-                  <Badge
-                    variant="outline"
-                    className={
-                      scenario.status === 'published'
-                        ? 'rounded-full border-success/35 bg-success/12 text-[11px] text-success'
-                        : 'rounded-full border-white/12 bg-white/[0.04] text-[11px] text-muted-foreground'
-                    }
-                  >
-                    {scenarioStatusLabels[scenario.status]}
-                  </Badge>
-                  {scenario.isReadOnly ? (
-                    <Tooltip>
-                      <TooltipTrigger asChild>
-                        <Badge
-                          variant="outline"
-                          className="rounded-full border-warning/35 bg-warning/10 text-[11px] text-warning"
-                        >
-                          <Lock className="size-3" aria-hidden />
-                          Только чтение
-                        </Badge>
-                      </TooltipTrigger>
-                      <TooltipContent side="bottom">
-                        Лимит тарифа понижен: правка и публикация сценария недоступны
-                      </TooltipContent>
-                    </Tooltip>
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <p className="truncate text-sm font-medium text-foreground">{scenario.name}</p>
+                    <Badge
+                      variant="outline"
+                      className={
+                        scenario.status === 'published'
+                          ? 'rounded-full border-success/35 bg-success/12 text-[11px] text-success'
+                          : 'rounded-full border-white/12 bg-white/[0.04] text-[11px] text-muted-foreground'
+                      }
+                    >
+                      {scenarioStatusLabels[scenario.status]}
+                    </Badge>
+                    {scenario.isReadOnly ? (
+                      <Tooltip>
+                        <TooltipTrigger asChild>
+                          <Badge
+                            variant="outline"
+                            className="rounded-full border-warning/35 bg-warning/10 text-[11px] text-warning"
+                          >
+                            <Lock className="size-3" aria-hidden />
+                            Только чтение
+                          </Badge>
+                        </TooltipTrigger>
+                        <TooltipContent side="bottom">
+                          Лимит тарифа понижен: правка и публикация сценария недоступны
+                        </TooltipContent>
+                      </Tooltip>
+                    ) : null}
+                  </div>
+                  <p className="mt-0.5 text-xs text-muted-foreground">
+                    {scenario.status === 'published'
+                      ? `Версия ${scenario.currentVersion}`
+                      : 'Черновик не участвует в ответах ботов'}{' '}
+                    · изменён {formatDate(scenario.updatedAt)}
+                  </p>
+                </div>
+
+                <div className="flex shrink-0 flex-wrap items-center gap-2">
+                  {canManage && scenario.status === 'draft' ? (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      aria-label={`Применить сценарий ${scenario.name} к ассистенту`}
+                      onClick={() => setApplyTarget(scenario)}
+                    >
+                      <Bot />
+                      Применить к ассистенту
+                    </Button>
+                  ) : null}
+                  <Button asChild variant="outline" size="sm">
+                    <Link
+                      to={`/workspaces/${workspaceId}/scenarios/${scenario.id}`}
+                      aria-label={`Открыть холст сценария ${scenario.name}`}
+                    >
+                      Открыть холст
+                      <ArrowRight />
+                    </Link>
+                  </Button>
+                  {canManage && !scenario.isReadOnly ? (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon-sm"
+                      className="text-muted-foreground hover:text-destructive"
+                      disabled={deleteScenario.isPending}
+                      onClick={() => setDeleteTarget(scenario)}
+                      aria-label={`Удалить сценарий ${scenario.name}`}
+                    >
+                      <Trash2 className="size-4" aria-hidden />
+                    </Button>
                   ) : null}
                 </div>
-                <p className="mt-0.5 text-xs text-muted-foreground">
-                  {scenario.status === 'published'
-                    ? `Версия ${scenario.currentVersion}`
-                    : 'Черновик не участвует в ответах ботов'}{' '}
-                  · изменён {formatDate(scenario.updatedAt)}
-                </p>
               </div>
 
-              <div className="flex shrink-0 flex-wrap items-center gap-2">
-                {canManage && scenario.status === 'draft' ? (
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    aria-label={`Применить сценарий ${scenario.name} к ассистенту`}
-                    onClick={() => setApplyTarget(scenario)}
-                  >
-                    <Bot />
-                    Применить к ассистенту
-                  </Button>
-                ) : null}
-                <Button asChild variant="outline" size="sm">
-                  <Link
-                    to={`/workspaces/${workspaceId}/scenarios/${scenario.id}`}
-                    aria-label={`Открыть холст сценария ${scenario.name}`}
-                  >
-                    Открыть холст
-                    <ArrowRight />
-                  </Link>
-                </Button>
-              </div>
+              <ScenarioTriggersEditor
+                workspaceId={workspaceId}
+                scenario={scenario}
+                canManage={canManage}
+                className="border-t border-white/10 pt-3"
+              />
             </GlassCard>
           ))}
         </div>
@@ -211,6 +256,23 @@ export function ScenariosPanel({ workspaceId, canManage }: ScenariosPanelProps) 
           }}
         />
       ) : null}
+
+      <ConfirmDialog
+        open={Boolean(deleteTarget)}
+        onOpenChange={(open) => !open && setDeleteTarget(null)}
+        title="Удалить сценарий?"
+        description={
+          <>
+            Действие необратимо: сценарий{' '}
+            <span className="font-medium text-foreground">{deleteTarget?.name}</span>, его версии и
+            активации у ботов будут удалены. Восстановить их нельзя.
+          </>
+        }
+        confirmLabel="Удалить сценарий"
+        destructive
+        pending={deleteScenario.isPending}
+        onConfirm={() => void confirmDelete()}
+      />
     </div>
   )
 }

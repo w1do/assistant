@@ -5,6 +5,8 @@ import {
   mapScenarioApplyResult,
   mapScenarioGeneratedDraft,
   mapScenarioTemplate,
+  normalizeScenarioTriggers,
+  normalizeTriggerPhrase,
   type ScenarioApplyResultDto,
   type ScenarioDto,
   type ScenarioGeneratedDraftDto,
@@ -98,6 +100,35 @@ describe('мапперы сценариев', () => {
       isReadOnly: false,
     })
     expect(mapScenario({ ...SCENARIO_DTO, is_read_only: true }).isReadOnly).toBe(true)
+  })
+
+  it('читает триггерные фразы сценария и без поля отдаёт пустой список', () => {
+    expect(mapScenario({ ...SCENARIO_DTO, triggers: ['привет', 'цена'] }).triggers).toEqual([
+      'привет',
+      'цена',
+    ])
+    expect(mapScenario({ ...SCENARIO_DTO, triggers: undefined }).triggers).toEqual([])
+  })
+
+  it('нормализует фразу так же, как сервер: trim и нижний регистр', () => {
+    expect(normalizeTriggerPhrase('  Записаться  ')).toBe('записаться')
+  })
+
+  it('нормализует список триггеров: без повторов, коротких, длинных и сверх 30 фраз', () => {
+    const triggers = [
+      ' Цена ',
+      'цена',
+      'ц',
+      'а'.repeat(65),
+      ...Array.from({ length: 35 }, (_, index) => `фраза ${index}`),
+    ]
+
+    const normalized = normalizeScenarioTriggers(triggers)
+
+    expect(normalized[0]).toBe('цена')
+    expect(normalized).toHaveLength(30)
+    expect(normalized).not.toContain('ц')
+    expect(normalized).not.toContain('а'.repeat(65))
   })
 
   it('маппит заготовку с промптом и эталонным графом', () => {

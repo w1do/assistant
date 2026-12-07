@@ -16,7 +16,12 @@ import type {
   ScenarioTemplate,
   ValidationIssue,
 } from './types'
-import { SCHEMA_VERSION } from './types'
+import {
+  MAX_SCENARIO_TRIGGERS,
+  MAX_TRIGGER_LENGTH,
+  MIN_TRIGGER_LENGTH,
+  SCHEMA_VERSION,
+} from './types'
 
 export interface ScenarioButtonDto {
   id: string
@@ -66,6 +71,7 @@ export interface ScenarioDto {
   status: string
   current_version: number
   priority: number
+  triggers?: string[]
   is_read_only?: boolean
   created_at: string
   updated_at: string
@@ -221,6 +227,7 @@ export function mapScenario(dto: ScenarioDto): Scenario {
     status: mapScenarioStatus(dto.status),
     currentVersion: dto.current_version ?? 0,
     priority: dto.priority ?? 0,
+    triggers: [...(dto.triggers ?? [])],
     isReadOnly: dto.is_read_only ?? false,
     createdAt: dto.created_at,
     updatedAt: dto.updated_at,
@@ -281,4 +288,27 @@ export function normalizeNodeButtons(buttons: ScenarioButton[]): ScenarioButton[
   return buttons
     .map((button) => ({ id: button.id, label: button.label.trim() }))
     .filter((button) => button.label.length > 0)
+}
+
+/** Фраза-триггер в том виде, в каком её хранит сервер: без пробелов по краям, в нижнем регистре. */
+export function normalizeTriggerPhrase(value: string): string {
+  return value.trim().toLowerCase()
+}
+
+/** Триггеры по правилам сервера: длина 2..64, без повторов, не больше 30 фраз. */
+export function normalizeScenarioTriggers(triggers: readonly string[]): string[] {
+  const unique: string[] = []
+
+  for (const trigger of triggers) {
+    const phrase = normalizeTriggerPhrase(trigger)
+    if (phrase.length < MIN_TRIGGER_LENGTH || phrase.length > MAX_TRIGGER_LENGTH) {
+      continue
+    }
+    if (unique.includes(phrase)) {
+      continue
+    }
+    unique.push(phrase)
+  }
+
+  return unique.slice(0, MAX_SCENARIO_TRIGGERS)
 }

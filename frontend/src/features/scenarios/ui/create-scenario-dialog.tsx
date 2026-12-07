@@ -1,9 +1,11 @@
 import { zodResolver } from '@hookform/resolvers/zod'
 import { Loader2, Workflow } from 'lucide-react'
+import { useState } from 'react'
 import { useForm } from 'react-hook-form'
 import { useNavigate } from 'react-router-dom'
 import { toast } from 'sonner'
 
+import { normalizeScenarioTriggers } from '@/entities/scenario'
 import { getErrorMessage } from '@/shared/api/errors'
 import { Button } from '@/shared/ui/button'
 import {
@@ -20,6 +22,7 @@ import { Label } from '@/shared/ui/label'
 
 import { useCreateScenario } from '../hooks'
 import { scenarioNameSchema, type ScenarioNameValues } from '../schemas'
+import { TriggerPhrasesField } from './trigger-phrases-field'
 
 interface CreateScenarioDialogProps {
   workspaceId: string
@@ -34,6 +37,7 @@ export function CreateScenarioDialog({
 }: CreateScenarioDialogProps) {
   const navigate = useNavigate()
   const createScenario = useCreateScenario(workspaceId)
+  const [triggers, setTriggers] = useState<string[]>([])
   const form = useForm<ScenarioNameValues>({
     resolver: zodResolver(scenarioNameSchema),
     defaultValues: { name: '' },
@@ -44,15 +48,20 @@ export function CreateScenarioDialog({
   const handleOpenChange = (nextOpen: boolean) => {
     if (!nextOpen) {
       form.reset()
+      setTriggers([])
     }
     onOpenChange(nextOpen)
   }
 
   const onSubmit = form.handleSubmit(async (values) => {
     try {
-      const scenario = await createScenario.mutateAsync(values.name)
+      const scenario = await createScenario.mutateAsync({
+        name: values.name,
+        triggers: normalizeScenarioTriggers(triggers),
+      })
       toast.success('Сценарий создан', { description: scenario.name })
       form.reset()
+      setTriggers([])
       onOpenChange(false)
       navigate(`/workspaces/${workspaceId}/scenarios/${scenario.id}`)
     } catch (error) {
@@ -96,6 +105,20 @@ export function CreateScenarioDialog({
               </FieldHint>
             )}
           </div>
+
+          <TriggerPhrasesField
+            triggers={triggers}
+            canEdit
+            onAdd={(next) => {
+              setTriggers(next)
+              return true
+            }}
+            onRemove={(next) => {
+              setTriggers(next)
+              return true
+            }}
+            hint="Необязательно. По этим словам бот запускает сценарий сразу, без обращения к модели. Можно добавить позже."
+          />
 
           <DialogFooter className="gap-2">
             <Button

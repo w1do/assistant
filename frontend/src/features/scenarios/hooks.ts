@@ -6,6 +6,7 @@ import {
   activateAssistantScenario,
   applyScenario,
   createScenario,
+  deleteScenario,
   fetchScenario,
   generateScenario,
   listAssistantScenarios,
@@ -15,6 +16,7 @@ import {
   reorderAssistantScenarios,
   saveScenarioGraph,
   setAssistantScenarioEnabled,
+  updateScenarioTriggers,
 } from './api'
 
 export const scenarioKeys = {
@@ -66,7 +68,8 @@ export function useCreateScenario(workspaceId: string) {
   const queryClient = useQueryClient()
 
   return useMutation({
-    mutationFn: (name: string) => createScenario(workspaceId, name),
+    mutationFn: ({ name, triggers }: { name: string; triggers: readonly string[] }) =>
+      createScenario(workspaceId, name, triggers),
     onSuccess: (detail) => {
       queryClient.setQueryData(scenarioKeys.detail(workspaceId, detail.id), detail)
       void queryClient.invalidateQueries({ queryKey: scenarioKeys.list(workspaceId) })
@@ -82,6 +85,31 @@ export function useSaveScenarioGraph(workspaceId: string, scenarioId: string) {
     onSuccess: (detail: ScenarioDetail) => {
       queryClient.setQueryData(scenarioKeys.detail(workspaceId, scenarioId), detail)
       void queryClient.invalidateQueries({ queryKey: scenarioKeys.list(workspaceId) })
+    },
+  })
+}
+
+export function useUpdateScenarioTriggers(workspaceId: string, scenarioId: string) {
+  const queryClient = useQueryClient()
+
+  return useMutation({
+    mutationFn: (triggers: string[]) => updateScenarioTriggers(workspaceId, scenarioId, triggers),
+    onSuccess: (detail: ScenarioDetail) => {
+      queryClient.setQueryData(scenarioKeys.detail(workspaceId, scenarioId), detail)
+      void queryClient.invalidateQueries({ queryKey: scenarioKeys.list(workspaceId) })
+    },
+  })
+}
+
+export function useDeleteScenario(workspaceId: string) {
+  const queryClient = useQueryClient()
+
+  return useMutation({
+    mutationFn: (scenarioId: string) => deleteScenario(workspaceId, scenarioId),
+    onSuccess: (_data, scenarioId) => {
+      queryClient.removeQueries({ queryKey: scenarioKeys.detail(workspaceId, scenarioId) })
+      void queryClient.invalidateQueries({ queryKey: scenarioKeys.list(workspaceId) })
+      void queryClient.invalidateQueries({ queryKey: scenarioKeys.allActivations() })
     },
   })
 }

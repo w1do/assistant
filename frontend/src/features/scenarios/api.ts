@@ -5,6 +5,7 @@ import {
   mapScenarioDetail,
   mapScenarioGeneratedDraft,
   mapScenarioTemplate,
+  normalizeScenarioTriggers,
   toScenarioGraphDto,
   type ScenarioActivationDto,
   type ScenarioApplyResultDto,
@@ -54,10 +55,14 @@ export async function fetchScenario(
   return mapScenarioDetail(data)
 }
 
-export async function createScenario(workspaceId: string, name: string): Promise<ScenarioDetail> {
+export async function createScenario(
+  workspaceId: string,
+  name: string,
+  triggers: readonly string[] = [],
+): Promise<ScenarioDetail> {
   const data = await request<ScenarioDetailDto>(endpoints.scenarios.list(workspaceId), {
     method: 'POST',
-    body: { name },
+    body: { name, triggers: normalizeScenarioTriggers(triggers) },
   })
   return mapScenarioDetail(data)
 }
@@ -72,6 +77,22 @@ export async function saveScenarioGraph(
     body: { graph: toScenarioGraphDto(graph) },
   })
   return mapScenarioDetail(data)
+}
+
+export async function updateScenarioTriggers(
+  workspaceId: string,
+  scenarioId: string,
+  triggers: readonly string[],
+): Promise<ScenarioDetail> {
+  const data = await request<ScenarioDetailDto>(endpoints.scenarios.byId(workspaceId, scenarioId), {
+    method: 'PATCH',
+    body: { triggers: normalizeScenarioTriggers(triggers) },
+  })
+  return mapScenarioDetail(data)
+}
+
+export async function deleteScenario(workspaceId: string, scenarioId: string): Promise<void> {
+  await request<void>(endpoints.scenarios.byId(workspaceId, scenarioId), { method: 'DELETE' })
 }
 
 export async function publishScenario(

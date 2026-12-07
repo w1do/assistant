@@ -8,6 +8,11 @@ export const MAX_NODE_TEXT_LENGTH = 1024
 export const MAX_NODE_BUTTONS = 6
 export const MAX_BUTTON_LABEL_LENGTH = 64
 
+/** Лимиты триггерных фраз, совпадают с нормализацией сервера. */
+export const MIN_TRIGGER_LENGTH = 2
+export const MAX_TRIGGER_LENGTH = 64
+export const MAX_SCENARIO_TRIGGERS = 30
+
 export interface ScenarioButton {
   id: string
   label: string
@@ -70,6 +75,8 @@ export interface Scenario {
   status: ScenarioStatus
   currentVersion: number
   priority: number
+  /** Фразы, по которым бот выбирает сценарий без обращения к модели. */
+  triggers: string[]
   /** Тариф понижен: сервер блокирует правку, публикацию и откат версии. */
   isReadOnly: boolean
   createdAt: string
