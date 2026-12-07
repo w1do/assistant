@@ -7,6 +7,7 @@
 до появления миграции на чтении.
 """
 
+from collections.abc import Iterable
 from datetime import datetime
 from enum import StrEnum
 from typing import Annotated, Any, Literal
@@ -23,8 +24,40 @@ MAX_NODE_TEXT_LENGTH = 1024
 MAX_BUTTONS_PER_NODE = 6
 MAX_BUTTON_LABEL_LENGTH = 64
 AWAIT_INPUT_TTL_MINUTES = 15
+MAX_TRIGGERS_PER_SCENARIO = 30
+MIN_TRIGGER_LENGTH = 2
+MAX_TRIGGER_LENGTH = 64
 
 NodeId = Annotated[str, Field(min_length=1, max_length=64, pattern=r"^[A-Za-z0-9_-]+$")]
+
+
+def normalize_triggers(raw: Iterable[str]) -> list[str]:
+    """Триггеры в виде хранения: без краёв, нижний регистр, один пробел, без дублей."""
+    phrases: list[str] = []
+    seen: set[str] = set()
+    for item in raw:
+        phrase = " ".join(item.split()).lower()
+        if not phrase or phrase in seen:
+            continue
+        phrases.append(phrase)
+        seen.add(phrase)
+    return phrases
+
+
+def validate_triggers(raw: Iterable[str]) -> list[str]:
+    """Нормализует список и проверяет лимиты; `ValueError` в схеме даёт 422."""
+    phrases = normalize_triggers(raw)
+    if len(phrases) > MAX_TRIGGERS_PER_SCENARIO:
+        raise ValueError(
+            f"Триггеров не может быть больше {MAX_TRIGGERS_PER_SCENARIO}: получено {len(phrases)}"
+        )
+    for phrase in phrases:
+        if not MIN_TRIGGER_LENGTH <= len(phrase) <= MAX_TRIGGER_LENGTH:
+            raise ValueError(
+                f"Длина триггера «{phrase}» должна быть от {MIN_TRIGGER_LENGTH} "
+                f"до {MAX_TRIGGER_LENGTH} символов"
+            )
+    return phrases
 
 
 class GraphModel(BaseModel):
@@ -140,6 +173,7 @@ class ValidationIssue(APIModel):
 class ScenarioCreate(APIModel):
     name: str = Field(min_length=1, max_length=255)
     priority: int = Field(default=0, ge=0, le=100)
+    triggers: list[str] = Field(default_factory=list)
 
     @field_validator("name")
     @classmethod
@@ -149,10 +183,16 @@ class ScenarioCreate(APIModel):
             raise ValueError("Имя сценария не может быть пустым")
         return value
 
+    @field_validator("triggers")
+    @classmethod
+    def _normalize_trigger_list(cls, value: list[str]) -> list[str]:
+        return validate_triggers(value)
+
 
 class ScenarioUpdate(APIModel):
     name: str | None = Field(default=None, min_length=1, max_length=255)
     priority: int | None = Field(default=None, ge=0, le=100)
+    triggers: list[str] | None = None
     graph: ScenarioGraph | None = None
 
     @field_validator("name")
@@ -165,6 +205,14 @@ class ScenarioUpdate(APIModel):
             raise ValueError("Имя сценария не может быть пустым")
         return value
 
+    @field_validator("triggers")
+    @classmethod
+    def _normalize_trigger_list(cls, value: list[str] | None) -> list[str] | None:
+        """Пустой список очищает триггеры, отсутствие поля — не меняет их."""
+        if value is None:
+            return None
+        return validate_triggers(value)
+
 
 class ScenarioRead(APIModel):
     id: UUID
@@ -173,6 +221,7 @@ class ScenarioRead(APIModel):
     status: ScenarioStatus
     current_version: int
     priority: int
+    triggers: list[str] = Field(default_factory=list)
     is_read_only: bool = False
     created_by_id: UUID | None = None
     created_at: datetime

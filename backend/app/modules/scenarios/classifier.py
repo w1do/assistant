@@ -50,6 +50,7 @@ class ScenarioCandidate:
     name: str
     position: int
     graph: ScenarioGraph
+    triggers: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)

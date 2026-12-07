@@ -41,6 +41,7 @@ def scenario_read(scenario: Scenario) -> ScenarioRead:
         status=scenario.status,
         current_version=scenario.current_version,
         priority=scenario.priority,
+        triggers=list(scenario.triggers or ()),
         is_read_only=scenario.is_read_only,
         created_by_id=scenario.created_by_id,
         created_at=scenario.created_at,
@@ -169,6 +170,7 @@ async def create_scenario(
             workspace_id=workspace.id,
             name=payload.name,
             priority=payload.priority,
+            triggers=payload.triggers,
             status=ScenarioStatus.DRAFT,
             created_by_id=user.id,
         )
@@ -195,6 +197,8 @@ async def update_scenario(
             scenario.name = changes["name"]
         if "priority" in changes:
             scenario.priority = changes["priority"]
+        if "triggers" in changes:
+            scenario.triggers = changes["triggers"]
         if "graph" in payload.model_fields_set:
             graph = payload.graph
             scenario.draft_graph = graph.model_dump(mode="json") if graph is not None else None

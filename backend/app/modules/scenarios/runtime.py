@@ -1,9 +1,10 @@
 """Маршрутизация сообщений по сценариям и исполнение диалога в Telegram.
 
-Порядок обработки: активный диалог сценария → классификатор интентов → Fallback-нода
-ассистента → (при отсутствии сценария) база знаний. Ошибка классификатора не мешает
-диалогу: возвращаем `False`, и пайплайн отвечает по базе знаний. Пустая библиотека
-или отсутствие активаций тоже дают `False` — поведение бота не меняется.
+Порядок обработки: активный диалог сценария → триггерные фразы сценариев →
+классификатор интентов → Fallback-нода ассистента → (при отсутствии сценария) база
+знаний. Совпадение триггера запускает сценарий без вызова LLM. Ошибка классификатора
+не мешает диалогу: возвращаем `False`, и пайплайн отвечает по базе знаний. Пустая
+библиотека или отсутствие активаций тоже дают `False` — поведение бота не меняется.
 """
 
 import logging
@@ -24,13 +25,16 @@ from app.modules.engagement.models import BotUser
 from app.modules.scenarios import repository
 from app.modules.scenarios.classifier import (
     IntentClassifier,
+    IntentMatch,
     RoutingDecision,
     ScenarioCandidate,
     SemanticEdgeMatcher,
+    select_scenario,
 )
 from app.modules.scenarios.engine import EngineResult, NodeOutput, ScenarioEngine
 from app.modules.scenarios.schemas import AWAIT_INPUT_TTL_MINUTES, ScenarioGraph, parse_graph
 from app.modules.scenarios.state import DialogKey, RedisDialogStateStore
+from app.modules.scenarios.triggers import TriggerMatch, match_triggers
 from app.modules.telegram.client import TelegramClient
 from app.modules.workspaces.models import Workspace
 from app.shared.cache import Cache
@@ -93,6 +97,19 @@ async def handle_scenario_message(deps: ScenarioDeps, text: str) -> bool:
                 await _finish_turn(deps, result, scenario_id=state.scenario_id, text=text)
                 return True
             # Тупик в ветке: сообщение маршрутизируем заново, ниже — база знаний.
+
+    triggered = _trigger_decision(candidates, text)
+    if triggered is not None:
+        selected, match = triggered
+        result = await engine.start(selected.graph, scenario_id=selected.scenario_id, key=key)
+        await _log_intent(
+            deps,
+            scenario_id=selected.scenario_id,
+            intent=f"trigger:{match.phrase}",
+            confidence=match.weight,
+        )
+        await _finish_turn(deps, result, scenario_id=selected.scenario_id, text=text)
+        return True
 
     decision = await _classify(deps, candidates, text)
     if decision is None:
@@ -177,10 +194,30 @@ async def _load_candidates(session: AsyncSession, assistant: Assistant) -> list[
                 scenario_id=scenario.id,
                 name=scenario.name,
                 position=activation.position,
+                triggers=tuple(scenario.triggers or ()),
                 graph=graph,
             )
         )
     return candidates
+
+
+def _trigger_decision(
+    candidates: list[ScenarioCandidate], text: str
+) -> tuple[ScenarioCandidate, TriggerMatch] | None:
+    """Сценарий по триггерной фразе: приоритет активации решает, вес — tie-breaker."""
+    matches = match_triggers(text, candidates)
+    if not matches:
+        return None
+    selected = select_scenario(
+        candidates,
+        tuple(
+            IntentMatch(scenario_id=match.scenario_id, confidence=match.weight) for match in matches
+        ),
+    )
+    if selected is None:
+        return None
+    match = next(item for item in matches if item.scenario_id == selected.scenario_id)
+    return selected, match
 
 
 async def _classify(

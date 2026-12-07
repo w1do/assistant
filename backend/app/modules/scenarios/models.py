@@ -48,6 +48,10 @@ class Scenario(TimestampMixin, Base):
         Integer, nullable=False, default=0, server_default="0"
     )
     priority: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    # Фразы, по которым сценарий запускается до LLM-классификатора; пусто — только LLM.
+    triggers: Mapped[list[str]] = mapped_column(
+        JSON, nullable=False, default=list, server_default="'[]'"
+    )
     draft_graph: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     # Сверх лимита тарифа: сценарий не удаляется, но правка и публикация запрещены.
     is_read_only: Mapped[bool] = mapped_column(

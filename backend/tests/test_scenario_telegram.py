@@ -187,6 +187,7 @@ async def add_scenario(
     status: ScenarioStatus = ScenarioStatus.PUBLISHED,
     is_enabled: bool = True,
     position: int = 0,
+    triggers: list[str] | None = None,
 ) -> UUID:
     async with session_factory() as session:
         scenario = Scenario(
@@ -194,6 +195,7 @@ async def add_scenario(
             name=name,
             status=status,
             current_version=1,
+            triggers=triggers or [],
         )
         session.add(scenario)
         await session.flush()
@@ -457,3 +459,150 @@ async def test_expired_state_falls_back_to_knowledge_base(
 
     assert telegram.messages_to(CHAT_ID)[-1] == routing_chat.rag_answer
     assert routing_chat.rag_calls == 1
+
+
+async def test_trigger_starts_scenario_without_classifier(
+    client: AsyncClient,
+    superadmin: dict,
+    session_factory,
+    telegram,
+    routing_chat: RoutingChat,
+) -> None:
+    workspace, assistant, secret = await setup_assistant(client, superadmin, session_factory)
+    scenario_id = await add_scenario(
+        session_factory,
+        workspace=workspace,
+        assistant=assistant,
+        graph=greeting_graph(),
+        triggers=["привет", "здравствуйте"],
+    )
+
+    await post_update(client, assistant["id"], secret, make_update(1, text="Привет!"))
+
+    assert telegram.messages_to(CHAT_ID) == ["Здравствуйте! Чем помочь?"]
+    assert routing_chat.classifier_calls == 0
+    assert routing_chat.rag_calls == 0
+    async with session_factory() as session:
+        intent = await session.scalar(
+            select(IntentLog).where(IntentLog.assistant_id == UUID(assistant["id"]))
+        )
+    assert intent is not None
+    assert intent.intent == "trigger:привет"
+    assert intent.confidence == 1.0
+    assert intent.scenario_id == scenario_id
+
+
+async def test_trigger_priority_wins_over_weight(
+    client: AsyncClient,
+    superadmin: dict,
+    session_factory,
+    telegram,
+    routing_chat: RoutingChat,
+) -> None:
+    workspace, assistant, secret = await setup_assistant(client, superadmin, session_factory)
+    await add_scenario(
+        session_factory,
+        workspace=workspace,
+        assistant=assistant,
+        graph=greeting_graph(),
+        name="Скидка",
+        triggers=["скидка"],
+        position=1,
+    )
+    preferred_id = await add_scenario(
+        session_factory,
+        workspace=workspace,
+        assistant=assistant,
+        graph=greeting_graph(),
+        name="Приветствие",
+        triggers=["скидк"],
+        position=0,
+    )
+
+    await post_update(client, assistant["id"], secret, make_update(1, text="Есть скидка?"))
+
+    assert routing_chat.classifier_calls == 0
+    async with session_factory() as session:
+        intent = await session.scalar(
+            select(IntentLog).where(IntentLog.assistant_id == UUID(assistant["id"]))
+        )
+    assert intent is not None
+    assert intent.scenario_id == preferred_id
+    assert intent.intent == "trigger:скидк"
+    assert intent.confidence == 0.7
+
+
+async def test_trigger_miss_falls_back_to_classifier(
+    client: AsyncClient,
+    superadmin: dict,
+    session_factory,
+    telegram,
+    routing_chat: RoutingChat,
+) -> None:
+    workspace, assistant, secret = await setup_assistant(client, superadmin, session_factory)
+    scenario_id = await add_scenario(
+        session_factory,
+        workspace=workspace,
+        assistant=assistant,
+        graph=greeting_graph(),
+        triggers=["цены", "оплата"],
+    )
+    routing_chat.classifier_answers = {
+        "Привет": json.dumps({"scenario_id": str(scenario_id), "confidence": 0.9})
+    }
+
+    await post_update(client, assistant["id"], secret, make_update(1, text="Привет"))
+
+    assert routing_chat.classifier_calls == 1
+    async with session_factory() as session:
+        intent = await session.scalar(
+            select(IntentLog).where(IntentLog.assistant_id == UUID(assistant["id"]))
+        )
+    assert intent is not None
+    assert intent.intent == "Приветствие"
+    assert intent.confidence == 0.9
+
+
+async def test_draft_triggers_are_ignored(
+    client: AsyncClient,
+    superadmin: dict,
+    session_factory,
+    telegram,
+    routing_chat: RoutingChat,
+) -> None:
+    workspace, assistant, secret = await setup_assistant(client, superadmin, session_factory)
+    await add_scenario(
+        session_factory,
+        workspace=workspace,
+        assistant=assistant,
+        graph=greeting_graph(),
+        status=ScenarioStatus.DRAFT,
+        triggers=["привет"],
+    )
+
+    await post_update(client, assistant["id"], secret, make_update(1, text="Привет!"))
+
+    assert telegram.messages_to(CHAT_ID) == [routing_chat.rag_answer]
+    assert routing_chat.classifier_calls == 0
+    assert routing_chat.rag_calls == 1
+
+
+async def test_scenario_without_triggers_still_uses_classifier(
+    client: AsyncClient,
+    superadmin: dict,
+    session_factory,
+    telegram,
+    routing_chat: RoutingChat,
+) -> None:
+    workspace, assistant, secret = await setup_assistant(client, superadmin, session_factory)
+    scenario_id = await add_scenario(
+        session_factory, workspace=workspace, assistant=assistant, graph=greeting_graph()
+    )
+    routing_chat.classifier_answers = {
+        "Привет": json.dumps({"scenario_id": str(scenario_id), "confidence": 0.9})
+    }
+
+    await post_update(client, assistant["id"], secret, make_update(1, text="Привет"))
+
+    assert telegram.messages_to(CHAT_ID) == ["Здравствуйте! Чем помочь?"]
+    assert routing_chat.classifier_calls == 1
