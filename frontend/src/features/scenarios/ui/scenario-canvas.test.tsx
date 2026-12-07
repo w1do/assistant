@@ -1,7 +1,8 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { render, screen } from '@testing-library/react'
+import { render, screen, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
-import { describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { ScenarioDetail } from '@/entities/scenario'
 import { TooltipProvider } from '@/shared/ui/tooltip'
@@ -26,25 +27,83 @@ const SCENARIO: ScenarioDetail = {
       nodeId: 'start',
       edgeId: null,
     },
+    {
+      code: 'schema_violation',
+      message: 'Сервер: схема сохранённого графа устарела',
+      nodeId: null,
+      edgeId: null,
+    },
   ],
 }
 
-describe('ScenarioCanvas', () => {
-  it('рисует стартовую ноду и предупреждения валидатора', () => {
-    const queryClient = new QueryClient()
+/** Без анимации центрирования jsdom не прокручивает холст кадрами. */
+function mockReducedMotion() {
+  vi.spyOn(window, 'matchMedia').mockImplementation(
+    (query: string) =>
+      ({
+        matches: query.includes('prefers-reduced-motion'),
+        media: query,
+        onchange: null,
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        dispatchEvent: vi.fn(),
+      }) as unknown as MediaQueryList,
+  )
+}
 
-    render(
-      <QueryClientProvider client={queryClient}>
-        <MemoryRouter>
-          <TooltipProvider>
-            <ScenarioCanvas workspaceId="w1" scenario={SCENARIO} canManage />
-          </TooltipProvider>
-        </MemoryRouter>
-      </QueryClientProvider>,
-    )
+function renderCanvas() {
+  const queryClient = new QueryClient()
+
+  return render(
+    <QueryClientProvider client={queryClient}>
+      <MemoryRouter>
+        <TooltipProvider>
+          <ScenarioCanvas workspaceId="w1" scenario={SCENARIO} canManage />
+        </TooltipProvider>
+      </MemoryRouter>
+    </QueryClientProvider>,
+  )
+}
+
+describe('ScenarioCanvas', () => {
+  beforeEach(() => {
+    mockReducedMotion()
+  })
+
+  it('рисует стартовую ноду и панель проверки с проблемой сервера', () => {
+    renderCanvas()
 
     expect(screen.getByText('Стартовая нода')).toBeInTheDocument()
     expect(screen.getByText('Текст ответа не задан')).toBeInTheDocument()
-    expect(screen.getByText(/Валидатор нашёл замечания/)).toBeInTheDocument()
+    expect(screen.getByRole('region', { name: 'Проверка сценария' })).toBeInTheDocument()
+    expect(screen.getByText('У ноды «start» пустой текст ответа')).toBeInTheDocument()
+    expect(screen.getByText('Сервер: схема сохранённого графа устарела')).toBeInTheDocument()
+    expect(screen.getByText(/Публикация заблокирована:/)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Опубликовать' })).toBeDisabled()
+  })
+
+  it('переходит к проблемной ноде по клику в панели проверки', async () => {
+    const user = userEvent.setup()
+    renderCanvas()
+
+    expect(screen.getByText('Выберите элемент')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: /Перейти к проблеме/ }))
+
+    expect(screen.getByText('Свойства ноды')).toBeInTheDocument()
+  })
+
+  it('открывает тест-чат сценария боковой панелью', async () => {
+    const user = userEvent.setup()
+    renderCanvas()
+
+    await user.click(screen.getByRole('button', { name: /Тест-чат/ }))
+
+    const dialog = await screen.findByRole('dialog')
+    expect(within(dialog).getByText('Тест-чат сценария')).toBeInTheDocument()
+    expect(
+      within(dialog).getByText(/Ветвление «по смыслу» в тест-чате без LLM/),
+    ).toBeInTheDocument()
   })
 })

@@ -10,14 +10,17 @@ import {
   type Connection,
   type EdgeChangeset,
   type NodeChangeset,
+  type ReactFlowInstance,
 } from '@xyflow/react'
-import { Loader2, Plus, Redo2, Save, TriangleAlert, Undo2, Upload } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { Loader2, MessagesSquare, Plus, Redo2, Save, Undo2, Upload } from 'lucide-react'
+import { useReducedMotion } from 'motion/react'
+import { useEffect, useMemo, useState } from 'react'
 import { toast } from 'sonner'
 
-import type { ScenarioDetail, ValidationIssue } from '@/entities/scenario'
+import type { ScenarioDetail } from '@/entities/scenario'
 import { getErrorMessage } from '@/shared/api/errors'
 import { cn } from '@/shared/lib/cn'
+import { pluralize } from '@/shared/lib/format'
 import { Badge } from '@/shared/ui/badge'
 import { Button } from '@/shared/ui/button'
 import { FieldHint } from '@/shared/ui/field-hint'
@@ -36,16 +39,27 @@ import {
   type BuilderEdge,
   type BuilderNode,
 } from '../lib/builder-graph'
+import {
+  countIssues,
+  issueTargetNodeId,
+  mergeServerIssues,
+  validateBuilderGraph,
+  type GraphIssue,
+} from '../lib/graph-issues'
 import { extractValidationIssues, summarizeIssues } from '../lib/publish-issues'
 import { useBuilderHistory } from '../lib/use-builder-history'
 import { ScenarioEdge } from './scenario-edge'
 import { ScenarioNode } from './scenario-node'
 import { ScenarioPropertiesPanel } from './scenario-properties-panel'
+import { ScenarioTestChat } from './scenario-test-chat'
+import { ScenarioValidationPanel } from './scenario-validation-panel'
 
 const nodeTypes = { start: ScenarioNode, message: ScenarioNode, fallback: ScenarioNode }
 const edgeTypes = { scenario: ScenarioEdge }
 
-const VISIBLE_ISSUES = 4
+/** Размеры ноды до того, как React Flow её измерил (w-64 и примерная высота). */
+const NODE_WIDTH_FALLBACK = 256
+const NODE_HEIGHT_FALLBACK = 160
 
 interface ScenarioCanvasProps {
   workspaceId: string
@@ -61,31 +75,6 @@ function miniMapColor(type: string | undefined): string {
     return '#e0b341'
   }
   return '#7c8cb0'
-}
-
-function ValidationBanner({ issues }: { issues: ValidationIssue[] }) {
-  if (issues.length === 0) {
-    return null
-  }
-
-  return (
-    <div role="status" className="rounded-2xl border border-warning/30 bg-warning/10 px-4 py-3">
-      <p className="flex items-center gap-2 text-xs font-medium text-warning">
-        <TriangleAlert className="size-3.5 shrink-0" aria-hidden />
-        Валидатор нашёл замечания по последнему сохранению: {issues.length}
-      </p>
-      <ul className="mt-2 space-y-1 text-xs text-muted-foreground">
-        {issues.slice(0, VISIBLE_ISSUES).map((issue, index) => (
-          <li key={`${issue.code}-${index}`}>· {issue.message}</li>
-        ))}
-      </ul>
-      {issues.length > VISIBLE_ISSUES ? (
-        <p className="mt-1 text-[11px] text-muted-foreground">
-          и ещё {issues.length - VISIBLE_ISSUES}
-        </p>
-      ) : null}
-    </div>
-  )
 }
 
 export function ScenarioCanvas({ workspaceId, scenario, canManage }: ScenarioCanvasProps) {
@@ -106,11 +95,27 @@ export function ScenarioCanvas({ workspaceId, scenario, canManage }: ScenarioCan
   } = useBuilderHistory(initialGraph)
   const saveMutation = useSaveScenarioGraph(workspaceId, scenario.id)
   const publishMutation = usePublishScenario(workspaceId, scenario.id)
+  const reduceMotion = useReducedMotion()
+  const [flowInstance, setFlowInstance] = useState<ReactFlowInstance<
+    BuilderNode,
+    BuilderEdge
+  > | null>(null)
+  const [chatOpen, setChatOpen] = useState(false)
 
   const selectedNodes = graph.nodes.filter((node) => node.selected)
   const selectedEdges = graph.edges.filter((edge) => edge.selected)
   const selectedNode = selectedNodes.length === 1 ? selectedNodes[0] : null
   const selectedEdge = !selectedNode && selectedEdges.length === 1 ? selectedEdges[0] : null
+
+  /**
+   * Пока есть несохранённые правки, проверяется живой граф. После сохранения к нему
+   * добавляются замечания сервера, которые локальная проверка не воспроизводит.
+   */
+  const issues = useMemo(() => {
+    const local = validateBuilderGraph(graph)
+    return dirty ? local : mergeServerIssues(local, scenario.validation)
+  }, [graph, dirty, scenario.validation])
+  const { blocking: blockingCount } = countIssues(issues)
 
   const handleNodesChange = (changes: NodeChangeset<BuilderNode>) => {
     sync((current) => ({ ...current, nodes: changes.applyTo(current.nodes) }))
@@ -129,6 +134,31 @@ export function ScenarioCanvas({ workspaceId, scenario, canManage }: ScenarioCan
 
   const handleAddNode = () => {
     commit((current) => addBuilderNode(current).graph)
+  }
+
+  const handleNavigate = (issue: GraphIssue) => {
+    const nodeId = issueTargetNodeId(issue, graph.edges)
+    if (!nodeId) {
+      return
+    }
+
+    const node = graph.nodes.find((item) => item.id === nodeId)
+    if (!node) {
+      return
+    }
+
+    sync((current) => ({
+      ...current,
+      nodes: current.nodes.map((item) => ({ ...item, selected: item.id === nodeId })),
+      edges: current.edges.map((item) => ({ ...item, selected: false })),
+    }))
+
+    const width = node.measured?.width ?? NODE_WIDTH_FALLBACK
+    const height = node.measured?.height ?? NODE_HEIGHT_FALLBACK
+    flowInstance?.setCenter(node.position.x + width / 2, node.position.y + height / 2, {
+      zoom: 1.15,
+      duration: reduceMotion ? 0 : 300,
+    })
   }
 
   const saveDraft = async () => {
@@ -217,6 +247,7 @@ export function ScenarioCanvas({ workspaceId, scenario, canManage }: ScenarioCan
   }, [canManage, commit, graph.nodes, graph.edges, redo, undo])
 
   const isSaving = saveMutation.isPending || publishMutation.isPending
+  const isPublishBlocked = blockingCount > 0
 
   return (
     <div className="space-y-4">
@@ -275,41 +306,55 @@ export function ScenarioCanvas({ workspaceId, scenario, canManage }: ScenarioCan
           </Badge>
         </div>
 
-        {canManage ? (
-          <div className="flex flex-wrap items-center gap-2">
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              onClick={() => void handleSave()}
-              disabled={isSaving || !dirty}
-            >
-              {saveMutation.isPending ? <Loader2 className="animate-spin" /> : <Save />}
-              Сохранить
-            </Button>
-            <Button
-              type="button"
-              size="sm"
-              onClick={() => void handlePublish()}
-              disabled={isSaving}
-            >
-              {publishMutation.isPending ? <Loader2 className="animate-spin" /> : <Upload />}
-              Опубликовать
-            </Button>
-          </div>
-        ) : null}
-      </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button type="button" size="sm" variant="outline" onClick={() => setChatOpen(true)}>
+            <MessagesSquare />
+            Тест-чат
+          </Button>
 
-      <ValidationBanner issues={scenario.validation} />
+          {canManage ? (
+            <>
+              {isPublishBlocked ? (
+                <span id="scenario-publish-blocked" className="text-[11px] text-warning">
+                  Публикация заблокирована: {blockingCount}{' '}
+                  {pluralize(blockingCount, 'ошибка', 'ошибки', 'ошибок')}
+                </span>
+              ) : null}
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => void handleSave()}
+                disabled={isSaving || !dirty}
+              >
+                {saveMutation.isPending ? <Loader2 className="animate-spin" /> : <Save />}
+                Сохранить
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                onClick={() => void handlePublish()}
+                disabled={isSaving || isPublishBlocked}
+                aria-describedby={isPublishBlocked ? 'scenario-publish-blocked' : undefined}
+              >
+                {publishMutation.isPending ? <Loader2 className="animate-spin" /> : <Upload />}
+                Опубликовать
+              </Button>
+            </>
+          ) : null}
+        </div>
+      </div>
 
       {canManage ? (
         <FieldHint className="mt-0">
           Потяните линию от кнопки или от нижнего выхода ноды к следующей ноде. Режим связи и
-          ветвление меняются в панели свойств справа.
+          ветвление меняются в панели свойств справа. Публикация заблокирована, пока панель проверки
+          находит ошибки.
         </FieldHint>
       ) : (
         <FieldHint className="mt-0">
           Роль «Редактор»: холст доступен только для просмотра — правка и публикация скрыты.
+          Тест-чат запускается с текущего графа.
         </FieldHint>
       )}
 
@@ -320,6 +365,7 @@ export function ScenarioCanvas({ workspaceId, scenario, canManage }: ScenarioCan
             edges={graph.edges}
             nodeTypes={nodeTypes}
             edgeTypes={edgeTypes}
+            onInit={setFlowInstance}
             onNodesChange={handleNodesChange}
             onEdgesChange={handleEdgesChange}
             onConnect={handleConnect}
@@ -361,16 +407,25 @@ export function ScenarioCanvas({ workspaceId, scenario, canManage }: ScenarioCan
           </ReactFlow>
         </div>
 
-        <aside className="w-full shrink-0 lg:w-80">
-          <ScenarioPropertiesPanel
-            node={selectedNode}
-            edge={selectedEdge}
-            nodes={graph.nodes}
+        <aside className="flex w-full shrink-0 flex-col gap-4 lg:w-80">
+          <ScenarioValidationPanel
+            issues={issues}
             canManage={canManage}
-            history={{ commit, patch, remember }}
+            onNavigate={handleNavigate}
           />
+          <div className="min-h-0 flex-1">
+            <ScenarioPropertiesPanel
+              node={selectedNode}
+              edge={selectedEdge}
+              nodes={graph.nodes}
+              canManage={canManage}
+              history={{ commit, patch, remember }}
+            />
+          </div>
         </aside>
       </div>
+
+      <ScenarioTestChat open={chatOpen} onOpenChange={setChatOpen} graph={graph} />
     </div>
   )
 }
