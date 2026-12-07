@@ -9,6 +9,11 @@ import httpx
 
 from app.core.config import get_settings
 from app.core.errors import InvalidBotTokenError, TelegramError
+from app.modules.telegram.formatting import (
+    html_to_plain,
+    markdown_to_telegram_html,
+    split_message_html,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -16,6 +21,7 @@ RETRYABLE_STATUSES = {429, 500, 502, 503, 504}
 MAX_ATTEMPTS = 3
 DEFAULT_RETRY_SECONDS = 1.0
 MAX_RETRY_SECONDS = 5.0
+PARSE_ENTITIES_MARKER = "can't parse entities"
 
 
 @dataclass(frozen=True)
@@ -171,7 +177,30 @@ class TelegramClient:
         )
 
     async def send_message(self, chat_id: int, text: str) -> dict[str, Any]:
-        return await self._call("sendMessage", {"chat_id": chat_id, "text": text})
+        """Отправляет markdown как HTML Bot API; длинный текст — несколькими сообщениями."""
+        result: dict[str, Any] = {}
+        for part in split_message_html(markdown_to_telegram_html(text)):
+            answer = await self._send_html_part(chat_id, part)
+            result = answer if isinstance(answer, dict) else {}
+        return result
+
+    async def _send_html_part(self, chat_id: int, html_text: str) -> Any:
+        payload: dict[str, Any] = {
+            "chat_id": chat_id,
+            "text": html_text,
+            "parse_mode": "HTML",
+        }
+        try:
+            return await self._call("sendMessage", payload)
+        except TelegramError as exc:
+            if PARSE_ENTITIES_MARKER not in exc.message.lower():
+                raise
+        logger.warning(
+            "Telegram API: разметка не разобрана в чате %s, повтор без parse_mode", chat_id
+        )
+        return await self._call(
+            "sendMessage", {"chat_id": chat_id, "text": html_to_plain(html_text)}
+        )
 
     async def send_chat_action(self, chat_id: int, action: str = "typing") -> dict[str, Any]:
         return await self._call("sendChatAction", {"chat_id": chat_id, "action": action})

@@ -211,6 +211,13 @@ async def test_test_telegram_delivery(client: AsyncClient, superadmin: dict, tel
     assert body["failed"][0]["chat_id"] == 111
     assert body["failed"][0]["error"]
     assert any("Тестовое сообщение" in text for text in telegram.messages_to(222))
+    [payload] = [
+        item
+        for method, item in telegram.calls
+        if method == "sendMessage" and item.get("chat_id") == 222
+    ]
+    assert payload["parse_mode"] == "HTML"
+    assert payload["text"] == "Тестовое сообщение от ассистента «Проверка». Связь работает."
 
 
 async def test_test_telegram_requires_token(client: AsyncClient, superadmin: dict) -> None:

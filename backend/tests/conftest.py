@@ -206,6 +206,7 @@ class TelegramMock:
         self.last_error_message: str | None = None
         self.blocked_chat_ids: set[int] = set()
         self.failing_chat_ids: set[int] = set()
+        self.html_rejecting_chat_ids: set[int] = set()
         self.rate_limited_once: set[int] = set()
         self.failed_sends: list[tuple[int, str]] = []
         self._client: httpx.AsyncClient | None = None
@@ -297,6 +298,15 @@ class TelegramMock:
                 return httpx.Response(
                     400,
                     json={"ok": False, "description": "Bad Request: chat not found"},
+                )
+            if chat_id in self.html_rejecting_chat_ids and payload.get("parse_mode"):
+                self.failed_sends.append((chat_id, "parse_entities"))
+                return httpx.Response(
+                    400,
+                    json={
+                        "ok": False,
+                        "description": "Bad Request: can't parse entities: unsupported tag",
+                    },
                 )
             if chat_id in self.rate_limited_once:
                 self.rate_limited_once.discard(chat_id)

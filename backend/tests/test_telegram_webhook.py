@@ -96,6 +96,15 @@ async def post_update(client: AsyncClient, assistant_id: str, secret: str, updat
     )
 
 
+def send_message_payloads(telegram, chat_id: int) -> list[dict]:
+    """Payload-ы успешных sendMessage в указанный чат."""
+    return [
+        payload
+        for method, payload in telegram.calls
+        if method == "sendMessage" and payload.get("chat_id") == chat_id
+    ]
+
+
 async def test_webhook_requires_valid_secret(
     client: AsyncClient, superadmin: dict, session_factory
 ) -> None:
@@ -174,6 +183,62 @@ async def test_text_message_gets_answer_and_history(
     ]
     assert messages[0].content == "Сколько идёт доставка?"
     assert messages[1].content == "Доставка занимает 2–5 дней."
+
+
+async def test_assistant_answer_is_sent_as_html(
+    client: AsyncClient, superadmin: dict, session_factory, telegram, chat
+) -> None:
+    """Ответ LLM уходит размеченным HTML, а в истории остаётся исходный markdown."""
+    _, assistant, secret = await setup_assistant(client, superadmin, session_factory)
+    chat.answer = "**Доставка** за 2 дня\n\n- курьер\n- пункт выдачи"
+    await post_update(client, assistant["id"], secret, make_update(1))
+
+    [payload] = send_message_payloads(telegram, CHAT_ID)
+    assert payload["parse_mode"] == "HTML"
+    assert "<b>Доставка</b>" in payload["text"]
+    assert "• курьер" in payload["text"]
+    assert "**" not in payload["text"]
+
+    async with session_factory() as session:
+        stored = (
+            await session.scalars(
+                select(Message)
+                .where(Message.role == MessageRole.ASSISTANT)
+                .order_by(Message.created_at.asc())
+            )
+        ).all()
+    assert stored[-1].content == chat.answer
+
+
+async def test_escalation_notification_is_sent_as_html(
+    client: AsyncClient, superadmin: dict, session_factory, telegram
+) -> None:
+    """Уведомление администратору уходит с parse_mode HTML и без сырых маркеров."""
+    _, assistant, secret = await setup_assistant(
+        client, superadmin, session_factory, admin_ids=[ADMIN_A]
+    )
+    await post_update(
+        client, assistant["id"], secret, make_update(1, text="**Срочно** позовите оператора")
+    )
+
+    [payload] = send_message_payloads(telegram, ADMIN_A)
+    assert payload["parse_mode"] == "HTML"
+    assert "Требуется внимание" in payload["text"]
+    assert "<b>Срочно</b>" in payload["text"]
+    assert "**" not in payload["text"]
+
+
+async def test_html_parse_error_falls_back_to_plain_text(
+    client: AsyncClient, superadmin: dict, session_factory, telegram, chat
+) -> None:
+    """400 can't parse entities: часть повторяется без parse_mode, отправка не падает."""
+    _, assistant, secret = await setup_assistant(client, superadmin, session_factory)
+    chat.answer = "**Доставка** за 2 дня"
+    telegram.html_rejecting_chat_ids = {CHAT_ID}
+    response = await post_update(client, assistant["id"], secret, make_update(1))
+
+    assert response.status_code == 200
+    assert telegram.messages_to(CHAT_ID) == ["Доставка за 2 дня"]
 
 
 async def test_duplicate_update_is_ignored(

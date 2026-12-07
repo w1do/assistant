@@ -12,7 +12,7 @@
 cd backend && uv run pytest -q     # то же, что make test из корня
 ```
 
-Сейчас это **122 теста**. Настройки pytest — в `backend/pyproject.toml`:
+Сейчас это **158 тестов**. Настройки pytest — в `backend/pyproject.toml`:
 `asyncio_mode = "auto"`, `testpaths = ["tests"]`, `pythonpath = ["."]`.
 
 Как устроено окружение (`backend/tests/conftest.py`):
@@ -37,6 +37,8 @@ cd backend && uv run pytest -q     # то же, что make test из корня
 | `test_documents.py` | загрузка, лимиты, парсинг, индексация, удаление, RBAC |
 | `test_chat_pipeline.py` | тест-чат и проверка доставки: пайплайн, fallback, права |
 | `test_telegram_webhook.py` | секрет вебхука, идемпотентность, диалоги, эскалация, теги |
+| `test_telegram_formatting.py` | markdown → HTML Telegram, текст без разметки, разбивка сообщений длиннее 4096 символов |
+| `test_telegram_client_base_url.py` | подстановка `base_url` клиента Telegram: адрес прокси в `/bot<token>/<method>`, хвостовой слеш, значение по умолчанию в `Settings` |
 | `test_engagement.py` | пользователи бота, теги, сообщения, рассылки |
 | `test_llm_resolver.py` | приоритет ключей LLM: Workspace → глобальный → `llm_not_configured` |
 | `test_rate_limit.py` | rate limit и ретраи клиента Telegram |
@@ -101,6 +103,8 @@ backend для e2e не нужен.
 
 - контракты REST API: коды ответов, формат ошибок, права ролей на каждом маршруте;
 - идемпотентность вебхука, ветки обработки сообщений, эскалация и тегирование;
+- разметка ответов в Telegram: markdown → HTML и разбивка сообщений длиннее 4096
+  символов на части с закрытыми тегами;
 - приоритет ключей LLM, fallback по порогу релевантности;
 - лимиты базы знаний, парсинг всех поддерживаемых форматов, индексация и очистка;
 - чистка токенов и реактивация (cron-задачи вызываются напрямую);
