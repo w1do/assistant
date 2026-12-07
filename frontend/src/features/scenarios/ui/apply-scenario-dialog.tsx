@@ -79,8 +79,9 @@ export function ApplyScenarioDialog({
         <DialogHeader className="gap-2">
           <DialogTitle>Применить к ассистенту</DialogTitle>
           <DialogDescription className="leading-relaxed">
-            Черновик «{scenario.name}» станет активным у выбранного бота без публикации версии.
-            Ассистент начнёт выполнять сценарий раньше ответа по базе знаний.
+            Черновик «{scenario.name}» будет активирован у выбранного бота, но начнёт отвечать
+            только после публикации. Опубликованный сценарий ассистент выполняет сразу, раньше
+            ответа по базе знаний.
           </DialogDescription>
         </DialogHeader>
 
