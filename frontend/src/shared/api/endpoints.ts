@@ -44,10 +44,14 @@ export const endpoints = {
   },
   scenarios: {
     list: (workspaceId: string) => `/workspaces/${workspaceId}/scenarios`,
+    templates: (workspaceId: string) => `/workspaces/${workspaceId}/scenarios/templates`,
+    generate: (workspaceId: string) => `/workspaces/${workspaceId}/scenarios/generate`,
     byId: (workspaceId: string, scenarioId: string) =>
       `/workspaces/${workspaceId}/scenarios/${scenarioId}`,
     publish: (workspaceId: string, scenarioId: string) =>
       `/workspaces/${workspaceId}/scenarios/${scenarioId}/publish`,
+    apply: (workspaceId: string, scenarioId: string) =>
+      `/workspaces/${workspaceId}/scenarios/${scenarioId}/apply`,
     assistantActivations: (workspaceId: string, assistantId: string) =>
       `/workspaces/${workspaceId}/assistants/${assistantId}/scenarios`,
     assistantActivation: (workspaceId: string, assistantId: string, scenarioId: string) =>

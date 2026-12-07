@@ -22,6 +22,11 @@ const CODE_MESSAGES: Record<string, string> = {
   broadcast_rate_limited: 'Рассылка уже запускалась меньше часа назад. Попробуйте позже',
   scenario_invalid: 'Сценарий не прошёл валидацию графа',
   scenario_not_published: 'Активировать можно только опубликованный сценарий',
+  scenario_read_only: 'Сценарий доступен только для чтения: лимит тарифа понижен',
+  scenario_limit_reached: 'Достигнут лимит сценариев по тарифу',
+  scenario_nodes_limit_reached: 'В сценарии больше нод, чем позволяет тариф',
+  scenario_generation_limit_reached: 'Достигнут лимит AI-генераций сценариев в этом месяце',
+  scenario_generation_failed: 'Модель не вернула сценарий по схеме. Переформулируйте промпт',
   activation_order_mismatch: 'Список сценариев изменился. Обновите страницу и повторите',
   rate_limited: 'Слишком много запросов. Подождите немного и попробуйте снова',
 }

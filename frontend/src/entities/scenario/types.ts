@@ -70,6 +70,8 @@ export interface Scenario {
   status: ScenarioStatus
   currentVersion: number
   priority: number
+  /** Тариф понижен: сервер блокирует правку, публикацию и откат версии. */
+  isReadOnly: boolean
   createdAt: string
   updatedAt: string
 }
@@ -90,6 +92,29 @@ export interface ScenarioActivation {
   position: number
   isEnabled: boolean
   createdAt: string
+}
+
+/** Заготовка сценария: промпт для AI-генерации и эталонный граф. */
+export interface ScenarioTemplate {
+  id: string
+  title: string
+  description: string
+  prompt: string
+  graph: ScenarioGraph
+}
+
+/** Результат AI-генерации: сохранённый черновик и замечания валидатора. */
+export interface ScenarioGeneratedDraft {
+  scenario: Scenario
+  draftGraph: ScenarioGraph
+  warnings: ValidationIssue[]
+  attempts: number
+}
+
+/** Применение черновика к ассистенту: активация без публикации версии. */
+export interface ScenarioApplyResult {
+  scenario: ScenarioDetail
+  activation: ScenarioActivation
 }
 
 export const scenarioStatusLabels: Record<ScenarioStatus, string> = {

@@ -4,9 +4,12 @@ import type { ScenarioActivation, ScenarioDetail, ScenarioGraph } from '@/entiti
 
 import {
   activateAssistantScenario,
+  applyScenario,
   createScenario,
   fetchScenario,
+  generateScenario,
   listAssistantScenarios,
+  listScenarioTemplates,
   listScenarios,
   publishScenario,
   reorderAssistantScenarios,
@@ -17,6 +20,7 @@ import {
 export const scenarioKeys = {
   all: ['scenarios'] as const,
   list: (workspaceId: string) => [...scenarioKeys.all, 'list', workspaceId] as const,
+  templates: (workspaceId: string) => [...scenarioKeys.all, 'templates', workspaceId] as const,
   detail: (workspaceId: string, scenarioId: string) =>
     [...scenarioKeys.all, 'detail', workspaceId, scenarioId] as const,
   activations: (workspaceId: string, assistantId: string) =>
@@ -28,6 +32,25 @@ export function useScenarios(workspaceId: string) {
   return useQuery({
     queryKey: scenarioKeys.list(workspaceId),
     queryFn: () => listScenarios(workspaceId),
+  })
+}
+
+export function useScenarioTemplates(workspaceId: string) {
+  return useQuery({
+    queryKey: scenarioKeys.templates(workspaceId),
+    queryFn: () => listScenarioTemplates(workspaceId),
+    staleTime: 5 * 60 * 1000,
+  })
+}
+
+export function useGenerateScenario(workspaceId: string) {
+  const queryClient = useQueryClient()
+
+  return useMutation({
+    mutationFn: (prompt: string) => generateScenario(workspaceId, prompt),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: scenarioKeys.list(workspaceId) })
+    },
   })
 }
 
@@ -78,6 +101,19 @@ export function usePublishScenario(workspaceId: string, scenarioId: string) {
       void queryClient.invalidateQueries({
         queryKey: scenarioKeys.detail(workspaceId, scenarioId),
       })
+    },
+  })
+}
+
+export function useApplyScenario(workspaceId: string, scenarioId: string) {
+  const queryClient = useQueryClient()
+
+  return useMutation({
+    mutationFn: (assistantId: string) => applyScenario(workspaceId, scenarioId, assistantId),
+    onSuccess: (result) => {
+      queryClient.setQueryData(scenarioKeys.detail(workspaceId, scenarioId), result.scenario)
+      void queryClient.invalidateQueries({ queryKey: scenarioKeys.list(workspaceId) })
+      void queryClient.invalidateQueries({ queryKey: scenarioKeys.allActivations() })
     },
   })
 }

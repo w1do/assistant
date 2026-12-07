@@ -12,13 +12,12 @@ import {
   type NodeChangeset,
   type ReactFlowInstance,
 } from '@xyflow/react'
-import { Loader2, MessagesSquare, Plus, Redo2, Save, Undo2, Upload } from 'lucide-react'
+import { Loader2, Lock, MessagesSquare, Plus, Redo2, Save, Undo2, Upload } from 'lucide-react'
 import { useReducedMotion } from 'motion/react'
 import { useEffect, useMemo, useState } from 'react'
 import { toast } from 'sonner'
 
 import type { ScenarioDetail } from '@/entities/scenario'
-import { getErrorMessage } from '@/shared/api/errors'
 import { cn } from '@/shared/lib/cn'
 import { pluralize } from '@/shared/lib/format'
 import { Badge } from '@/shared/ui/badge'
@@ -47,6 +46,7 @@ import {
   type GraphIssue,
 } from '../lib/graph-issues'
 import { extractValidationIssues, summarizeIssues } from '../lib/publish-issues'
+import { getScenarioErrorDescription } from '../lib/scenario-errors'
 import { useBuilderHistory } from '../lib/use-builder-history'
 import { ScenarioEdge } from './scenario-edge'
 import { ScenarioNode } from './scenario-node'
@@ -101,6 +101,7 @@ export function ScenarioCanvas({ workspaceId, scenario, canManage }: ScenarioCan
     BuilderEdge
   > | null>(null)
   const [chatOpen, setChatOpen] = useState(false)
+  const canEdit = canManage && !scenario.isReadOnly
 
   const selectedNodes = graph.nodes.filter((node) => node.selected)
   const selectedEdges = graph.edges.filter((edge) => edge.selected)
@@ -133,6 +134,9 @@ export function ScenarioCanvas({ workspaceId, scenario, canManage }: ScenarioCan
   }
 
   const handleAddNode = () => {
+    if (!canEdit) {
+      return
+    }
     commit((current) => addBuilderNode(current).graph)
   }
 
@@ -172,7 +176,9 @@ export function ScenarioCanvas({ workspaceId, scenario, canManage }: ScenarioCan
       await saveDraft()
       toast.success('Черновик сохранён')
     } catch (error) {
-      toast.error('Не удалось сохранить черновик', { description: getErrorMessage(error) })
+      toast.error('Не удалось сохранить черновик', {
+        description: getScenarioErrorDescription(error),
+      })
     }
   }
 
@@ -194,12 +200,14 @@ export function ScenarioCanvas({ workspaceId, scenario, canManage }: ScenarioCan
         return
       }
 
-      toast.error('Не удалось опубликовать сценарий', { description: getErrorMessage(error) })
+      toast.error('Не удалось опубликовать сценарий', {
+        description: getScenarioErrorDescription(error),
+      })
     }
   }
 
   useEffect(() => {
-    if (!canManage) {
+    if (!canEdit) {
       return
     }
 
@@ -244,16 +252,18 @@ export function ScenarioCanvas({ workspaceId, scenario, canManage }: ScenarioCan
 
     window.addEventListener('keydown', handleKeyDown)
     return () => window.removeEventListener('keydown', handleKeyDown)
-  }, [canManage, commit, graph.nodes, graph.edges, redo, undo])
+  }, [canEdit, commit, graph.nodes, graph.edges, redo, undo])
 
   const isSaving = saveMutation.isPending || publishMutation.isPending
   const isPublishBlocked = blockingCount > 0
+  const saveDisabled = isSaving || !dirty || scenario.isReadOnly
+  const publishDisabled = isSaving || isPublishBlocked || scenario.isReadOnly
 
   return (
     <div className="space-y-4">
       <div className="glass-panel flex flex-wrap items-center justify-between gap-2 rounded-2xl p-2.5">
         <div className="flex flex-wrap items-center gap-1.5">
-          {canManage ? (
+          {canEdit ? (
             <>
               <Button type="button" size="sm" variant="outline" onClick={handleAddNode}>
                 <Plus />
@@ -304,6 +314,23 @@ export function ScenarioCanvas({ workspaceId, scenario, canManage }: ScenarioCan
           >
             {dirty ? 'Есть несохранённые изменения' : 'Изменений нет'}
           </Badge>
+
+          {scenario.isReadOnly ? (
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Badge
+                  variant="outline"
+                  className="ml-1 rounded-full border-warning/35 bg-warning/10 px-2.5 py-0.5 text-[11px] font-normal text-warning"
+                >
+                  <Lock className="size-3" aria-hidden />
+                  Только чтение
+                </Badge>
+              </TooltipTrigger>
+              <TooltipContent side="bottom">
+                Лимит тарифа понижен: правка, сохранение и публикация сценария недоступны
+              </TooltipContent>
+            </Tooltip>
+          ) : null}
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -320,32 +347,63 @@ export function ScenarioCanvas({ workspaceId, scenario, canManage }: ScenarioCan
                   {pluralize(blockingCount, 'ошибка', 'ошибки', 'ошибок')}
                 </span>
               ) : null}
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                onClick={() => void handleSave()}
-                disabled={isSaving || !dirty}
-              >
-                {saveMutation.isPending ? <Loader2 className="animate-spin" /> : <Save />}
-                Сохранить
-              </Button>
-              <Button
-                type="button"
-                size="sm"
-                onClick={() => void handlePublish()}
-                disabled={isSaving || isPublishBlocked}
-                aria-describedby={isPublishBlocked ? 'scenario-publish-blocked' : undefined}
-              >
-                {publishMutation.isPending ? <Loader2 className="animate-spin" /> : <Upload />}
-                Опубликовать
-              </Button>
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <span className="inline-flex">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => void handleSave()}
+                      disabled={saveDisabled}
+                    >
+                      {saveMutation.isPending ? <Loader2 className="animate-spin" /> : <Save />}
+                      Сохранить
+                    </Button>
+                  </span>
+                </TooltipTrigger>
+                <TooltipContent side="bottom">
+                  {scenario.isReadOnly
+                    ? 'Сценарий только для чтения: лимит тарифа понижен, сохранение недоступно'
+                    : 'Сохранить правки черновика'}
+                </TooltipContent>
+              </Tooltip>
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <span className="inline-flex">
+                    <Button
+                      type="button"
+                      size="sm"
+                      onClick={() => void handlePublish()}
+                      disabled={publishDisabled}
+                      aria-describedby={isPublishBlocked ? 'scenario-publish-blocked' : undefined}
+                    >
+                      {publishMutation.isPending ? (
+                        <Loader2 className="animate-spin" />
+                      ) : (
+                        <Upload />
+                      )}
+                      Опубликовать
+                    </Button>
+                  </span>
+                </TooltipTrigger>
+                <TooltipContent side="bottom">
+                  {scenario.isReadOnly
+                    ? 'Сценарий только для чтения: лимит тарифа понижен, публикация недоступна'
+                    : 'Опубликовать черновик новой версией'}
+                </TooltipContent>
+              </Tooltip>
             </>
           ) : null}
         </div>
       </div>
 
-      {canManage ? (
+      {canManage && scenario.isReadOnly ? (
+        <FieldHint className="mt-0">
+          Сценарий доступен только для чтения: лимит тарифа понижен. Правка графа, сохранение и
+          публикация недоступны — тест-чат работает с текущим черновиком.
+        </FieldHint>
+      ) : canManage ? (
         <FieldHint className="mt-0">
           Потяните линию от кнопки или от нижнего выхода ноды к следующей ноде. Режим связи и
           ветвление меняются в панели свойств справа. Публикация заблокирована, пока панель проверки
@@ -372,8 +430,8 @@ export function ScenarioCanvas({ workspaceId, scenario, canManage }: ScenarioCan
             onNodeDragStart={remember}
             onNodeDragStop={touch}
             isValidConnection={(connection) => connection.source !== connection.target}
-            nodesDraggable={canManage}
-            nodesConnectable={canManage}
+            nodesDraggable={canEdit}
+            nodesConnectable={canEdit}
             edgesReconnectable={false}
             elementsSelectable
             deleteKeyCode={null}
@@ -410,7 +468,7 @@ export function ScenarioCanvas({ workspaceId, scenario, canManage }: ScenarioCan
         <aside className="flex w-full shrink-0 flex-col gap-4 lg:w-80">
           <ScenarioValidationPanel
             issues={issues}
-            canManage={canManage}
+            canManage={canEdit}
             onNavigate={handleNavigate}
           />
           <div className="min-h-0 flex-1">
@@ -418,7 +476,8 @@ export function ScenarioCanvas({ workspaceId, scenario, canManage }: ScenarioCan
               node={selectedNode}
               edge={selectedEdge}
               nodes={graph.nodes}
-              canManage={canManage}
+              canManage={canEdit}
+              readOnly={scenario.isReadOnly}
               history={{ commit, patch, remember }}
             />
           </div>

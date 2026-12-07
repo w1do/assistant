@@ -1,17 +1,26 @@
 import {
   mapScenario,
   mapScenarioActivation,
+  mapScenarioApplyResult,
   mapScenarioDetail,
+  mapScenarioGeneratedDraft,
+  mapScenarioTemplate,
   toScenarioGraphDto,
   type ScenarioActivationDto,
+  type ScenarioApplyResultDto,
   type ScenarioDetailDto,
   type ScenarioDto,
+  type ScenarioGeneratedDraftDto,
+  type ScenarioTemplateDto,
 } from '@/entities/scenario'
 import type {
   Scenario,
   ScenarioActivation,
+  ScenarioApplyResult,
   ScenarioDetail,
+  ScenarioGeneratedDraft,
   ScenarioGraph,
+  ScenarioTemplate,
 } from '@/entities/scenario'
 import { endpoints } from '@/shared/api/endpoints'
 import { request } from '@/shared/api/http-client'
@@ -19,6 +28,22 @@ import { request } from '@/shared/api/http-client'
 export async function listScenarios(workspaceId: string): Promise<Scenario[]> {
   const data = await request<ScenarioDto[]>(endpoints.scenarios.list(workspaceId))
   return data.map(mapScenario)
+}
+
+export async function listScenarioTemplates(workspaceId: string): Promise<ScenarioTemplate[]> {
+  const data = await request<ScenarioTemplateDto[]>(endpoints.scenarios.templates(workspaceId))
+  return data.map(mapScenarioTemplate)
+}
+
+export async function generateScenario(
+  workspaceId: string,
+  prompt: string,
+): Promise<ScenarioGeneratedDraft> {
+  const data = await request<ScenarioGeneratedDraftDto>(endpoints.scenarios.generate(workspaceId), {
+    method: 'POST',
+    body: { prompt },
+  })
+  return mapScenarioGeneratedDraft(data)
 }
 
 export async function fetchScenario(
@@ -58,6 +83,18 @@ export async function publishScenario(
     { method: 'POST' },
   )
   return mapScenarioDetail(data)
+}
+
+export async function applyScenario(
+  workspaceId: string,
+  scenarioId: string,
+  assistantId: string,
+): Promise<ScenarioApplyResult> {
+  const data = await request<ScenarioApplyResultDto>(
+    endpoints.scenarios.apply(workspaceId, scenarioId),
+    { method: 'POST', body: { assistant_id: assistantId } },
+  )
+  return mapScenarioApplyResult(data)
 }
 
 export async function listAssistantScenarios(

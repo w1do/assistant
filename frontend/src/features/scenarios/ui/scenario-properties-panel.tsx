@@ -58,6 +58,7 @@ interface ScenarioPropertiesPanelProps {
   edge: BuilderEdge | null
   nodes: BuilderNode[]
   canManage: boolean
+  readOnly?: boolean
   history: Pick<BuilderHistory, 'commit' | 'patch' | 'remember'>
 }
 
@@ -310,6 +311,7 @@ export function ScenarioPropertiesPanel({
   edge,
   nodes,
   canManage,
+  readOnly = false,
   history,
 }: ScenarioPropertiesPanelProps) {
   return (
@@ -333,7 +335,9 @@ export function ScenarioPropertiesPanel({
 
       {!canManage ? (
         <FieldHint className="mt-4">
-          Роль «Редактор»: конструктор доступен только для просмотра.
+          {readOnly
+            ? 'Сценарий доступен только для чтения: лимит тарифа понижен, правка элементов недоступна.'
+            : 'Роль «Редактор»: конструктор доступен только для просмотра.'}
         </FieldHint>
       ) : null}
     </div>

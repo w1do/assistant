@@ -1,8 +1,17 @@
-import { ArrowRight, Plus, RefreshCw, ShieldAlert, TriangleAlert, Workflow } from 'lucide-react'
+import {
+  ArrowRight,
+  Bot,
+  Lock,
+  Plus,
+  RefreshCw,
+  ShieldAlert,
+  TriangleAlert,
+  Workflow,
+} from 'lucide-react'
 import { useState } from 'react'
 import { Link } from 'react-router-dom'
 
-import { scenarioStatusLabels } from '@/entities/scenario'
+import { scenarioStatusLabels, type Scenario } from '@/entities/scenario'
 import { getErrorMessage } from '@/shared/api/errors'
 import { formatDate } from '@/shared/lib/format'
 import { Badge } from '@/shared/ui/badge'
@@ -11,9 +20,12 @@ import { EmptyState } from '@/shared/ui/empty-state'
 import { FieldHint } from '@/shared/ui/field-hint'
 import { GlassCard } from '@/shared/ui/glass-card'
 import { Skeleton } from '@/shared/ui/skeleton'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/shared/ui/tooltip'
 
 import { useScenarios } from '../hooks'
+import { ApplyScenarioDialog } from './apply-scenario-dialog'
 import { CreateScenarioDialog } from './create-scenario-dialog'
+import { ScenarioGenerationPanel } from './scenario-generation-panel'
 
 interface ScenariosPanelProps {
   workspaceId: string
@@ -23,6 +35,7 @@ interface ScenariosPanelProps {
 export function ScenariosPanel({ workspaceId, canManage }: ScenariosPanelProps) {
   const scenariosQuery = useScenarios(workspaceId)
   const [createOpen, setCreateOpen] = useState(false)
+  const [applyTarget, setApplyTarget] = useState<Scenario | null>(null)
 
   return (
     <div className="space-y-5">
@@ -56,6 +69,8 @@ export function ScenariosPanel({ workspaceId, canManage }: ScenariosPanelProps) 
           Ваша роль — «Редактор»: сценарии доступны только для просмотра.
         </FieldHint>
       ) : null}
+
+      {canManage ? <ScenarioGenerationPanel workspaceId={workspaceId} /> : null}
 
       {scenariosQuery.isPending ? (
         <div className="grid gap-3" aria-busy="true">
@@ -125,6 +140,22 @@ export function ScenariosPanel({ workspaceId, canManage }: ScenariosPanelProps) 
                   >
                     {scenarioStatusLabels[scenario.status]}
                   </Badge>
+                  {scenario.isReadOnly ? (
+                    <Tooltip>
+                      <TooltipTrigger asChild>
+                        <Badge
+                          variant="outline"
+                          className="rounded-full border-warning/35 bg-warning/10 text-[11px] text-warning"
+                        >
+                          <Lock className="size-3" aria-hidden />
+                          Только чтение
+                        </Badge>
+                      </TooltipTrigger>
+                      <TooltipContent side="bottom">
+                        Лимит тарифа понижен: правка и публикация сценария недоступны
+                      </TooltipContent>
+                    </Tooltip>
+                  ) : null}
                 </div>
                 <p className="mt-0.5 text-xs text-muted-foreground">
                   {scenario.status === 'published'
@@ -134,15 +165,29 @@ export function ScenariosPanel({ workspaceId, canManage }: ScenariosPanelProps) 
                 </p>
               </div>
 
-              <Button asChild variant="outline" size="sm" className="shrink-0">
-                <Link
-                  to={`/workspaces/${workspaceId}/scenarios/${scenario.id}`}
-                  aria-label={`Открыть холст сценария ${scenario.name}`}
-                >
-                  Открыть холст
-                  <ArrowRight />
-                </Link>
-              </Button>
+              <div className="flex shrink-0 flex-wrap items-center gap-2">
+                {canManage && scenario.status === 'draft' ? (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    aria-label={`Применить сценарий ${scenario.name} к ассистенту`}
+                    onClick={() => setApplyTarget(scenario)}
+                  >
+                    <Bot />
+                    Применить к ассистенту
+                  </Button>
+                ) : null}
+                <Button asChild variant="outline" size="sm">
+                  <Link
+                    to={`/workspaces/${workspaceId}/scenarios/${scenario.id}`}
+                    aria-label={`Открыть холст сценария ${scenario.name}`}
+                  >
+                    Открыть холст
+                    <ArrowRight />
+                  </Link>
+                </Button>
+              </div>
             </GlassCard>
           ))}
         </div>
@@ -153,6 +198,19 @@ export function ScenariosPanel({ workspaceId, canManage }: ScenariosPanelProps) 
         open={createOpen}
         onOpenChange={setCreateOpen}
       />
+
+      {applyTarget ? (
+        <ApplyScenarioDialog
+          workspaceId={workspaceId}
+          scenario={applyTarget}
+          open
+          onOpenChange={(open) => {
+            if (!open) {
+              setApplyTarget(null)
+            }
+          }}
+        />
+      ) : null}
     </div>
   )
 }

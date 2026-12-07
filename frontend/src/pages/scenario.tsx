@@ -1,4 +1,4 @@
-import { ArrowLeft, RefreshCw, TriangleAlert, Workflow } from 'lucide-react'
+import { ArrowLeft, Lock, RefreshCw, TriangleAlert, Workflow } from 'lucide-react'
 import { Link, useParams } from 'react-router-dom'
 
 import { scenarioStatusLabels } from '@/entities/scenario'
@@ -119,12 +119,21 @@ export function ScenarioPage() {
               >
                 {scenarioStatusLabels[scenario.status]}
               </Badge>
-              {!canManage ? (
+              {!canManage && !scenario.isReadOnly ? (
                 <Badge
                   variant="outline"
                   className="rounded-full border-white/10 bg-white/[0.03] px-2.5 py-0.5 text-[11px] text-muted-foreground"
                 >
                   только чтение
+                </Badge>
+              ) : null}
+              {scenario.isReadOnly ? (
+                <Badge
+                  variant="outline"
+                  className="rounded-full border-warning/35 bg-warning/10 px-2.5 py-0.5 text-[11px] text-warning"
+                >
+                  <Lock className="size-3" aria-hidden />
+                  Только чтение
                 </Badge>
               ) : null}
             </div>

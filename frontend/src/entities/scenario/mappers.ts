@@ -3,14 +3,17 @@ import type {
   NodeActionKind,
   Scenario,
   ScenarioActivation,
+  ScenarioApplyResult,
   ScenarioButton,
   ScenarioDetail,
   ScenarioEdge,
   ScenarioEdgeCondition,
+  ScenarioGeneratedDraft,
   ScenarioGraph,
   ScenarioNode,
   ScenarioNodePosition,
   ScenarioStatus,
+  ScenarioTemplate,
   ValidationIssue,
 } from './types'
 import { SCHEMA_VERSION } from './types'
@@ -63,6 +66,7 @@ export interface ScenarioDto {
   status: string
   current_version: number
   priority: number
+  is_read_only?: boolean
   created_at: string
   updated_at: string
 }
@@ -83,6 +87,26 @@ export interface ScenarioActivationDto {
   position: number
   is_enabled: boolean
   created_at: string
+}
+
+export interface ScenarioTemplateDto {
+  id: string
+  title: string
+  description: string
+  prompt: string
+  graph: ScenarioGraphDto
+}
+
+export interface ScenarioGeneratedDraftDto {
+  scenario: ScenarioDto
+  draft_graph: ScenarioGraphDto
+  warnings: ValidationIssueDto[]
+  attempts: number
+}
+
+export interface ScenarioApplyResultDto {
+  scenario: ScenarioDetailDto
+  activation: ScenarioActivationDto
 }
 
 const STATUSES: readonly ScenarioStatus[] = ['draft', 'published']
@@ -197,6 +221,7 @@ export function mapScenario(dto: ScenarioDto): Scenario {
     status: mapScenarioStatus(dto.status),
     currentVersion: dto.current_version ?? 0,
     priority: dto.priority ?? 0,
+    isReadOnly: dto.is_read_only ?? false,
     createdAt: dto.created_at,
     updatedAt: dto.updated_at,
   }
@@ -222,6 +247,32 @@ export function mapScenarioActivation(dto: ScenarioActivationDto): ScenarioActiv
     position: dto.position ?? 0,
     isEnabled: dto.is_enabled,
     createdAt: dto.created_at,
+  }
+}
+
+export function mapScenarioTemplate(dto: ScenarioTemplateDto): ScenarioTemplate {
+  return {
+    id: dto.id,
+    title: dto.title,
+    description: dto.description,
+    prompt: dto.prompt,
+    graph: mapScenarioGraph(dto.graph),
+  }
+}
+
+export function mapScenarioGeneratedDraft(dto: ScenarioGeneratedDraftDto): ScenarioGeneratedDraft {
+  return {
+    scenario: mapScenario(dto.scenario),
+    draftGraph: mapScenarioGraph(dto.draft_graph),
+    warnings: (dto.warnings ?? []).map(mapValidationIssue),
+    attempts: dto.attempts ?? 0,
+  }
+}
+
+export function mapScenarioApplyResult(dto: ScenarioApplyResultDto): ScenarioApplyResult {
+  return {
+    scenario: mapScenarioDetail(dto.scenario),
+    activation: mapScenarioActivation(dto.activation),
   }
 }
 

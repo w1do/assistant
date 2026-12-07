@@ -16,6 +16,7 @@ const SCENARIO: ScenarioDetail = {
   status: 'draft',
   currentVersion: 0,
   priority: 0,
+  isReadOnly: false,
   createdAt: '2026-01-01T00:00:00Z',
   updatedAt: '2026-01-01T00:00:00Z',
   draftGraph: null,
@@ -53,14 +54,14 @@ function mockReducedMotion() {
   )
 }
 
-function renderCanvas() {
+function renderCanvas(scenario: ScenarioDetail = SCENARIO) {
   const queryClient = new QueryClient()
 
   return render(
     <QueryClientProvider client={queryClient}>
       <MemoryRouter>
         <TooltipProvider>
-          <ScenarioCanvas workspaceId="w1" scenario={SCENARIO} canManage />
+          <ScenarioCanvas workspaceId="w1" scenario={scenario} canManage />
         </TooltipProvider>
       </MemoryRouter>
     </QueryClientProvider>,
@@ -105,5 +106,16 @@ describe('ScenarioCanvas', () => {
     expect(
       within(dialog).getByText(/Ветвление «по смыслу» в тест-чате без LLM/),
     ).toBeInTheDocument()
+  })
+
+  it('в режиме только чтения показывает бейдж и блокирует правку, сохранение и публикацию', () => {
+    renderCanvas({ ...SCENARIO, isReadOnly: true })
+
+    expect(screen.getByText('Только чтение')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Сохранить' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Опубликовать' })).toBeDisabled()
+    expect(screen.queryByRole('button', { name: 'Нода' })).not.toBeInTheDocument()
+    expect(screen.getAllByText(/Сценарий доступен только для чтения/).length).toBeGreaterThan(0)
+    expect(screen.getByRole('button', { name: /Тест-чат/ })).toBeEnabled()
   })
 })
