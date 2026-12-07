@@ -7,6 +7,7 @@ import {
   Settings2,
   TriangleAlert,
   Users,
+  Workflow,
 } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import { Link, useParams, useSearchParams } from 'react-router-dom'
@@ -16,6 +17,7 @@ import { AssistantsPanel } from '@/features/assistants/ui/assistants-panel'
 import { WorkspaceBroadcastsPanel } from '@/features/engagement/ui/workspace-broadcasts-panel'
 import { WorkspaceUsersPanel } from '@/features/engagement/ui/workspace-users-panel'
 import { WorkspaceKnowledgePanel } from '@/features/knowledge/ui/workspace-knowledge-panel'
+import { ScenariosPanel } from '@/features/scenarios/ui/scenarios-panel'
 import { useWorkspace } from '@/features/workspaces/hooks'
 import { WorkspaceDangerZone } from '@/features/workspaces/ui/workspace-danger-zone'
 import { WorkspaceInvites } from '@/features/workspaces/ui/workspace-invites'
@@ -32,6 +34,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/shared/ui/tabs'
 
 const TABS = [
   { value: 'assistants', label: 'Ассистенты', icon: Bot },
+  { value: 'scenarios', label: 'Сценарии', icon: Workflow },
   { value: 'knowledge', label: 'База знаний', icon: BookOpen },
   { value: 'users', label: 'Пользователи', icon: Users },
   { value: 'broadcasts', label: 'Рассылки', icon: Send },
@@ -165,6 +168,10 @@ function WorkspaceContent({ workspace }: { workspace: WorkspaceDetails }) {
 
       <TabsContent value="assistants">
         <AssistantsPanel workspaceId={workspace.id} canManage={canManage} />
+      </TabsContent>
+
+      <TabsContent value="scenarios">
+        <ScenariosPanel workspaceId={workspace.id} canManage={canManage} />
       </TabsContent>
 
       <TabsContent value="knowledge">

@@ -1,5 +1,5 @@
 import type { LucideIcon } from 'lucide-react'
-import { BookOpen, Bot, LayoutGrid, Send, Users } from 'lucide-react'
+import { BookOpen, Bot, LayoutGrid, Send, Users, Workflow } from 'lucide-react'
 import { Link, NavLink, useLocation, useParams, useSearchParams } from 'react-router-dom'
 
 import { useAuth } from '@/features/auth/auth-context'
@@ -86,21 +86,20 @@ export function AppSidebar({ onNavigate }: { onNavigate?: () => void }) {
   const [searchParams] = useSearchParams()
   const { data: workspaces } = useWorkspaces()
   const currentWorkspace = workspaces?.find((workspace) => workspace.id === workspaceId)
-  const canManageEngagement = currentWorkspace
-    ? currentWorkspace.role !== 'editor'
-    : true
+  const canManageEngagement = currentWorkspace ? currentWorkspace.role !== 'editor' : true
   const activeTab = searchParams.get('tab')
   const isAssistantPage = location.pathname.includes('/assistants/')
+  const isScenarioPage = location.pathname.includes('/scenarios/')
   const assistantsActive =
     Boolean(workspaceId) &&
+    !isScenarioPage &&
     (isAssistantPage ? activeTab !== 'knowledge' : !activeTab || activeTab === 'assistants')
+  const scenariosActive = Boolean(workspaceId) && (isScenarioPage || activeTab === 'scenarios')
   const knowledgeActive = Boolean(workspaceId) && activeTab === 'knowledge'
   const usersActive = Boolean(workspaceId) && activeTab === 'users'
   const broadcastsActive = Boolean(workspaceId) && activeTab === 'broadcasts'
   const assistantBase =
-    workspaceId && assistantId
-      ? `/workspaces/${workspaceId}/assistants/${assistantId}`
-      : null
+    workspaceId && assistantId ? `/workspaces/${workspaceId}/assistants/${assistantId}` : null
   const usersTo = assistantBase
     ? `${assistantBase}?tab=users`
     : workspaceId
@@ -149,6 +148,13 @@ export function AppSidebar({ onNavigate }: { onNavigate?: () => void }) {
             label="Ассистенты"
             to={workspaceId ? `/workspaces/${workspaceId}?tab=assistants` : null}
             active={assistantsActive}
+            onNavigate={onNavigate}
+          />
+          <WorkspaceNavItem
+            icon={Workflow}
+            label="Конструктор ответов"
+            to={workspaceId ? `/workspaces/${workspaceId}?tab=scenarios` : null}
+            active={scenariosActive}
             onNavigate={onNavigate}
           />
           <WorkspaceNavItem

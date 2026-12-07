@@ -42,6 +42,19 @@ export const endpoints = {
     testTelegram: (workspaceId: string, assistantId: string) =>
       `/workspaces/${workspaceId}/assistants/${assistantId}/test-telegram`,
   },
+  scenarios: {
+    list: (workspaceId: string) => `/workspaces/${workspaceId}/scenarios`,
+    byId: (workspaceId: string, scenarioId: string) =>
+      `/workspaces/${workspaceId}/scenarios/${scenarioId}`,
+    publish: (workspaceId: string, scenarioId: string) =>
+      `/workspaces/${workspaceId}/scenarios/${scenarioId}/publish`,
+    assistantActivations: (workspaceId: string, assistantId: string) =>
+      `/workspaces/${workspaceId}/assistants/${assistantId}/scenarios`,
+    assistantActivation: (workspaceId: string, assistantId: string, scenarioId: string) =>
+      `/workspaces/${workspaceId}/assistants/${assistantId}/scenarios/${scenarioId}`,
+    assistantActivationOrder: (workspaceId: string, assistantId: string) =>
+      `/workspaces/${workspaceId}/assistants/${assistantId}/scenarios/order`,
+  },
   documents: {
     list: (workspaceId: string, assistantId: string) =>
       `/workspaces/${workspaceId}/assistants/${assistantId}/documents`,

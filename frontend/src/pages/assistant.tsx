@@ -9,6 +9,7 @@ import {
   TriangleAlert,
   Users,
   Webhook,
+  Workflow,
 } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import { Link, useParams, useSearchParams } from 'react-router-dom'
@@ -27,6 +28,7 @@ import { TelegramTestButton } from '@/features/assistants/ui/telegram-test-butto
 import { AssistantBroadcastsPanel } from '@/features/engagement/ui/assistant-broadcasts-panel'
 import { AssistantUsersPanel } from '@/features/engagement/ui/assistant-users-panel'
 import { AssistantKnowledgePanel } from '@/features/knowledge/ui/assistant-knowledge-panel'
+import { AssistantScenariosPanel } from '@/features/scenarios/ui/assistant-scenarios-panel'
 import { useWorkspace } from '@/features/workspaces/hooks'
 import { getErrorMessage } from '@/shared/api/errors'
 import { cn } from '@/shared/lib/cn'
@@ -39,6 +41,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/shared/ui/tabs'
 
 const ALL_TABS = [
   { value: 'settings', label: 'Настройки', icon: Settings2 },
+  { value: 'scenarios', label: 'Сценарии', icon: Workflow },
   { value: 'knowledge', label: 'База знаний', icon: BookOpen },
   { value: 'users', label: 'Пользователи', icon: Users },
   { value: 'broadcasts', label: 'Рассылки', icon: Send },
@@ -278,6 +281,21 @@ export function AssistantPage() {
               workspaceId={workspaceId}
               assistantId={assistant.id}
               canManage={canManageKnowledge}
+            />
+          </GlassCard>
+        </TabsContent>
+
+        <TabsContent value="scenarios">
+          <GlassCard className="p-6">
+            <SectionHeading
+              icon={Workflow}
+              title="Сценарии ответов"
+              description="Активированные сценарии проекта и порядок их приоритета. Сценарий выполняется раньше ответа по базе знаний."
+            />
+            <AssistantScenariosPanel
+              workspaceId={workspaceId}
+              assistantId={assistant.id}
+              canManage={canManage}
             />
           </GlassCard>
         </TabsContent>
