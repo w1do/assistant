@@ -2,9 +2,9 @@
 
 Документ описывает, из каких частей состоит платформа, как они связаны и по какому
 маршруту проходит сообщение пользователя от Telegram до ответа. Источник фактов — код
-репозитория и конфигурация; смежные документы: [api.md](api.md), [deployment.md](deployment.md),
-[operations.md](operations.md), [security.md](security.md), [testing.md](testing.md),
-[decisions.md](decisions.md).
+репозитория и конфигурация; смежные документы: [api.md](api.md), [modules.md](modules.md),
+[deployment.md](deployment.md), [operations.md](operations.md), [security.md](security.md),
+[testing.md](testing.md), [decisions.md](decisions.md).
 
 ## 1. Компоненты
 
