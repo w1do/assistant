@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import {
   collectAssistantTabs,
+  collectModuleNavigation,
   collectScenarioNodes,
   findModule,
   registeredModules,
@@ -45,5 +46,15 @@ describe('регистрация модуля «Записи»', () => {
     expect(selectModules(registeredModules, [])).toEqual([])
     expect(collectAssistantTabs(selectModules(registeredModules, []))).toEqual([])
     expect(collectScenarioNodes(selectModules(registeredModules, []))).toEqual([])
+  })
+
+  it('добавляет страницу «Календарь» проекта в сайдбар', () => {
+    const navigation = collectModuleNavigation(registeredModules, ['booking'])
+
+    expect(navigation).toHaveLength(1)
+    expect(navigation[0]?.pages.map((page) => page.label)).toEqual(['Календарь'])
+    expect(navigation[0]?.pages[0]?.id).toBe('calendar')
+    expect(navigation[0]?.pages[0]?.path).toBe('/workspaces/:workspaceId/m/booking/calendar')
+    expect(collectModuleNavigation(registeredModules, [])).toEqual([])
   })
 })

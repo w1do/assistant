@@ -168,6 +168,10 @@ export async function installApiMocks(page: Page): Promise<MockState> {
       })
     }
 
+    if (path === '/workspaces/w-1/modules' && method === 'GET') {
+      return fulfill(route, 200, [])
+    }
+
     if (path === '/workspaces/w-1/assistants' && method === 'GET') {
       return fulfill(route, 200, [assistant])
     }

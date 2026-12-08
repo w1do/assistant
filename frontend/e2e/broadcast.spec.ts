@@ -16,7 +16,10 @@ test('рассылка по тегу с подтверждением и прог
 
   await page.getByRole('link', { name: 'Открыть ассистента Помощник магазина' }).click()
   await page.waitForURL('**/workspaces/w-1/assistants/a-1')
-  await expect(page.getByRole('tab', { name: 'Реактивация' })).toBeVisible()
+
+  await page.getByRole('button', { name: 'Ещё' }).click()
+  await expect(page.getByRole('menuitem', { name: 'Реактивация' })).toBeVisible()
+  await page.keyboard.press('Escape')
 
   await page.getByRole('tab', { name: 'Рассылки' }).click()
   await expect(page.getByText('История рассылок')).toBeVisible()

@@ -61,6 +61,12 @@ export interface ModuleWorkspacePage {
   component: LazyExoticComponent<ComponentType>
 }
 
+/** Модуль с объявленными страницами уровня проекта — пункт навигации панели. */
+export interface ModuleWorkspaceNavigation {
+  module: FrontendModule
+  pages: ModuleWorkspacePage[]
+}
+
 /**
  * Контракт фронтенд-части модуля. Модуль подключается одной строкой в src/modules/index.ts,
  * а видимость его частей определяется данными API: модуль установлен на проект и включён
@@ -69,6 +75,8 @@ export interface ModuleWorkspacePage {
 export interface FrontendModule {
   /** Ключ модуля из каталога API. */
   key: string
+  /** Иконка модуля в навигации панели; без неё ядро рисует нейтральную. */
+  icon?: LucideIcon
   assistantTabs?: ModuleAssistantTab[]
   assistantSettings?: LazyExoticComponent<ComponentType<ModuleAssistantSettingsProps>>
   scenarioNodes?: ModuleScenarioNode[]
@@ -135,4 +143,26 @@ export function findModule(
   key: string,
 ): FrontendModule | undefined {
   return modules.find((module) => module.key === key)
+}
+
+/**
+ * Модули со страницами уровня проекта: только установленные на проект ключи и только
+ * те, у которых в сборке панели объявлены `workspacePages`.
+ */
+export function collectModuleNavigation(
+  modules: readonly FrontendModule[],
+  installedKeys: readonly string[],
+): ModuleWorkspaceNavigation[] {
+  const installed = new Set(installedKeys)
+
+  return modules.flatMap((module) =>
+    installed.has(module.key) && module.workspacePages && module.workspacePages.length > 0
+      ? [{ module, pages: module.workspacePages }]
+      : [],
+  )
+}
+
+/** Адрес страницы модуля: модуль объявляет `path` с подстановкой `:workspaceId`. */
+export function workspacePageHref(page: ModuleWorkspacePage, workspaceId: string): string {
+  return page.path.replace(':workspaceId', workspaceId)
 }

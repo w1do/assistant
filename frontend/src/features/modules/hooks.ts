@@ -1,4 +1,4 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query'
 
 import type { AssistantModule } from '@/entities/module'
 
@@ -35,6 +35,32 @@ export function useAssistantModules(
     queryFn: () => listAssistantModules(workspaceId as string, assistantId as string),
     enabled: Boolean(workspaceId && assistantId),
   })
+}
+
+/**
+ * Ассистенты проекта, у которых включён модуль. Списка «у кого включён модуль» на уровне
+ * проекта в API нет, поэтому тумблеры спрашиваются у каждого ассистента отдельным запросом.
+ */
+export function useAssistantsWithModule(
+  workspaceId: string | undefined,
+  moduleKey: string,
+  assistantIds: readonly string[],
+) {
+  const queries = useQueries({
+    queries: assistantIds.map((assistantId) => ({
+      queryKey: moduleKeys.assistant(workspaceId ?? '', assistantId),
+      queryFn: () => listAssistantModules(workspaceId as string, assistantId),
+      enabled: Boolean(workspaceId),
+    })),
+  })
+
+  return {
+    /** Ассистенты с включённым модулем — в порядке исходного списка. */
+    assistantIds: assistantIds.filter((_, index) =>
+      (queries[index]?.data ?? []).some((module) => module.key === moduleKey && module.enabled),
+    ),
+    isPending: queries.some((query) => query.isPending),
+  }
 }
 
 export function useInstallModule(workspaceId: string) {

@@ -1,3 +1,6 @@
+/** Ключ модуля в API ядра и в реестре фронтенд-частей. */
+export const BOOKING_MODULE_KEY = 'booking'
+
 /** Статус слота в календаре ассистента. */
 export type SlotStatus = 'free' | 'pending' | 'busy' | 'closed'
 

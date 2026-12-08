@@ -51,7 +51,9 @@ import { Button } from '@/shared/ui/button'
 import { EmptyState } from '@/shared/ui/empty-state'
 import { GlassCard } from '@/shared/ui/glass-card'
 import { Skeleton } from '@/shared/ui/skeleton'
-import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/shared/ui/tabs'
+import { Tabs, TabsContent } from '@/shared/ui/tabs'
+
+import { AssistantTabBar } from './assistant-tabs'
 
 interface AssistantTab {
   value: string
@@ -59,18 +61,27 @@ interface AssistantTab {
   icon: LucideIcon
 }
 
-const ALL_TABS: AssistantTab[] = [
+/** Основные вкладки: всегда видны и не скроллятся. */
+const CORE_TABS: AssistantTab[] = [
   { value: 'settings', label: 'Настройки', icon: Settings2 },
   { value: 'scenarios', label: 'Сценарии', icon: Workflow },
   { value: 'knowledge', label: 'База знаний', icon: BookOpen },
   { value: 'users', label: 'Пользователи', icon: Users },
   { value: 'broadcasts', label: 'Рассылки', icon: Send },
+]
+
+/** Служебные вкладки: меню «Ещё» полосы вкладок. */
+const SERVICE_TABS: AssistantTab[] = [
   { value: 'api', label: 'API-доступ', icon: KeyRound },
   { value: 'logs', label: 'Журнал запросов', icon: ScrollText },
   { value: 'test', label: 'Тест', icon: FlaskConical },
   { value: 'reactivation', label: 'Реактивация', icon: Repeat },
-  { value: 'modules', label: 'Модули', icon: Puzzle },
 ]
+
+/** Вкладка настройки модулей: пункт меню «Модули» полосы вкладок. */
+const MODULES_TAB: AssistantTab = { value: 'modules', label: 'Модули', icon: Puzzle }
+
+const CORE_TAB_VALUES = [...CORE_TABS, ...SERVICE_TABS, MODULES_TAB].map((tab) => tab.value)
 
 /** Секции настроек модулей из фронтенд-реестра: ключ модуля → компонент. */
 const MODULE_SETTINGS_SECTIONS: Record<
@@ -194,24 +205,28 @@ export function AssistantPage() {
   const assistant = assistantQuery.data
   const canManage = workspaceQuery.data ? workspaceQuery.data.role !== 'editor' : false
   const canManageKnowledge = Boolean(workspaceQuery.data)
-  const availableTabs = canManage
-    ? ALL_TABS
-    : ALL_TABS.filter(
-        (tab) => tab.value !== 'users' && tab.value !== 'broadcasts' && tab.value !== 'api',
-      )
+  const coreTabs = canManage
+    ? CORE_TABS
+    : CORE_TABS.filter((tab) => tab.value !== 'users' && tab.value !== 'broadcasts')
+  const serviceTabs = canManage
+    ? SERVICE_TABS
+    : SERVICE_TABS.filter((tab) => tab.value !== 'api')
   const enabledModuleKeys = (assistantModulesQuery.data ?? [])
     .filter((module) => module.enabled)
     .map((module) => module.key)
   const moduleTabs = collectAssistantTabs(
     selectModules(registeredModules, enabledModuleKeys),
-    ALL_TABS.map((tab) => tab.value),
+    CORE_TAB_VALUES,
   )
-  const tabs: { value: string; label: string; icon?: LucideIcon }[] = [
-    ...availableTabs,
-    ...moduleTabs.map((tab) => ({ value: tab.id, label: tab.label })),
-  ]
+  const moduleTabItems = moduleTabs.map((tab) => ({ value: tab.id, label: tab.label }))
+  const availableTabValues = [
+    ...coreTabs,
+    ...serviceTabs,
+    MODULES_TAB,
+    ...moduleTabItems,
+  ].map((tab) => tab.value)
   const activeTab =
-    requestedTab && tabs.some((tab) => tab.value === requestedTab) ? requestedTab : 'settings'
+    requestedTab && availableTabValues.includes(requestedTab) ? requestedTab : 'settings'
 
   return (
     <div className="space-y-7">
@@ -274,18 +289,14 @@ export function AssistantPage() {
       </div>
 
       <Tabs value={activeTab} onValueChange={handleTabChange} className="space-y-5">
-        <TabsList className="h-auto! w-full flex-nowrap justify-start gap-1 overflow-x-auto rounded-2xl border border-white/8 bg-white/[0.04] p-1.5 backdrop-blur-xl">
-          {tabs.map((tab) => (
-            <TabsTrigger
-              key={tab.value}
-              value={tab.value}
-              className="flex-none gap-2 rounded-xl px-3 py-2"
-            >
-              {tab.icon ? <tab.icon className="size-4" aria-hidden /> : null}
-              {tab.label}
-            </TabsTrigger>
-          ))}
-        </TabsList>
+        <AssistantTabBar
+          value={activeTab}
+          onChange={handleTabChange}
+          primary={coreTabs}
+          service={serviceTabs}
+          moduleTabs={moduleTabItems}
+          modulesValue={MODULES_TAB.value}
+        />
 
         <TabsContent value="settings">
           <GlassCard className="p-6">

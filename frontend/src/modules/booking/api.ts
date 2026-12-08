@@ -23,11 +23,10 @@ import type {
   Slot,
   SlotsResponse,
 } from './model/types'
-
-const MODULE_KEY = 'booking'
+import { BOOKING_MODULE_KEY } from './model/types'
 
 function modulePath(workspaceId: string, assistantId: string, suffix = ''): string {
-  return `/workspaces/${workspaceId}/assistants/${assistantId}/modules/${MODULE_KEY}${suffix}`
+  return `/workspaces/${workspaceId}/assistants/${assistantId}/modules/${BOOKING_MODULE_KEY}${suffix}`
 }
 
 function query(params: Record<string, string | undefined>): string {
