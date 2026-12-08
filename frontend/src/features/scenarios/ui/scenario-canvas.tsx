@@ -647,6 +647,7 @@ export function ScenarioCanvas({
               nodes={graph.nodes}
               canManage={canEdit}
               readOnly={scenario.isReadOnly}
+              moduleNodes={moduleNodes}
               history={{ commit, patch, remember }}
             />
           </div>

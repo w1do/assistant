@@ -13,6 +13,7 @@ import {
   nodeActionKinds,
   nodeActionLabels,
 } from '@/entities/scenario'
+import type { ModuleScenarioNode } from '@/modules/registry'
 import { Button } from '@/shared/ui/button'
 import { EmptyState } from '@/shared/ui/empty-state'
 import { FieldHint } from '@/shared/ui/field-hint'
@@ -61,26 +62,63 @@ interface ScenarioPropertiesPanelProps {
   canManage: boolean
   readOnly?: boolean
   history: Pick<BuilderHistory, 'commit' | 'patch' | 'remember'>
+  /** Ноды модулей проекта: по типу ноды находится её редактор данных. */
+  moduleNodes?: readonly ModuleScenarioNode[]
 }
 
 function NodeSection({
   node,
   canManage,
   history,
+  moduleNodes,
 }: {
   node: BuilderNode
   canManage: boolean
   history: Pick<BuilderHistory, 'commit' | 'patch' | 'remember'>
+  moduleNodes: readonly ModuleScenarioNode[]
 }) {
   const { commit, patch, remember } = history
   const textLength = node.data.text.length
+  const ModuleEditor = moduleNodes.find((item) => item.type === node.type)?.editor
+
+  const heading = (
+    <div>
+      <h2 className="text-sm font-semibold text-foreground">Свойства ноды</h2>
+      <p className="mt-1 font-mono text-[11px] text-muted-foreground">{node.id}</p>
+    </div>
+  )
+
+  const deleteButton = canManage ? (
+    <Button
+      type="button"
+      variant="ghost"
+      size="sm"
+      className="text-destructive hover:text-destructive"
+      onClick={() => commit((graph) => removeNodes(graph, [node.id]))}
+    >
+      <Trash2 />
+      Удалить ноду
+    </Button>
+  ) : null
+
+  // Ноду модуля редактирует сам модуль: поля ядра к ней не применяются.
+  if (!isCoreBuilderNodeType(node.type) && ModuleEditor) {
+    return (
+      <div className="space-y-5">
+        {heading}
+        <ModuleEditor
+          data={node.data}
+          canEdit={canManage}
+          onChange={(patchData) => commit((graph) => updateNodeData(graph, node.id, patchData))}
+        />
+        {deleteButton}
+      </div>
+    )
+  }
 
   return (
     <div className="space-y-5">
-      <div>
-        <h2 className="text-sm font-semibold text-foreground">Свойства ноды</h2>
-        <p className="mt-1 font-mono text-[11px] text-muted-foreground">{node.id}</p>
-      </div>
+      {heading}
 
       <div className="space-y-2">
         <Label htmlFor="scenario-node-role">Роль ноды</Label>
@@ -218,18 +256,7 @@ function NodeSection({
         </FieldHint>
       </div>
 
-      {canManage ? (
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          className="text-destructive hover:text-destructive"
-          onClick={() => commit((graph) => removeNodes(graph, [node.id]))}
-        >
-          <Trash2 />
-          Удалить ноду
-        </Button>
-      ) : null}
+      {deleteButton}
     </div>
   )
 }
@@ -323,11 +350,17 @@ export function ScenarioPropertiesPanel({
   canManage,
   readOnly = false,
   history,
+  moduleNodes = [],
 }: ScenarioPropertiesPanelProps) {
   return (
     <div className="glass-panel h-full rounded-3xl p-4 lg:overflow-y-auto">
       {node ? (
-        <NodeSection node={node} canManage={canManage} history={history} />
+        <NodeSection
+          node={node}
+          canManage={canManage}
+          history={history}
+          moduleNodes={moduleNodes}
+        />
       ) : edge ? (
         <EdgeSection edge={edge} nodes={nodes} canManage={canManage} history={history} />
       ) : (

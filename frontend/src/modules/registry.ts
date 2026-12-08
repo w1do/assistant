@@ -27,6 +27,15 @@ export interface ModuleAssistantTab {
   component: LazyExoticComponent<ComponentType<ModuleAssistantTabProps>>
 }
 
+/** Пропсы редактора данных ноды модуля в панели свойств сценария. */
+export interface ModuleScenarioNodeEditorProps {
+  /** Данные ноды: поля ядра и собственные поля модуля. */
+  data: Record<string, unknown>
+  /** Патч данных ноды: панель кладёт изменение в историю графа. */
+  onChange: (patch: Record<string, unknown>) => void
+  canEdit: boolean
+}
+
 export interface ModuleScenarioNode {
   /** Тип ноды в графе сценария: ядро сохраняет его как есть. */
   type: string
@@ -35,6 +44,8 @@ export interface ModuleScenarioNode {
   component: ComponentType<NodeProps>
   /** Данные новой ноды; ядро добавит к ним текст ответа, кнопки и действие. */
   createData: () => Record<string, unknown>
+  /** Редактор данных ноды в панели свойств; без него панель показывает подсказку. */
+  editor?: ComponentType<ModuleScenarioNodeEditorProps>
   /** Пункт палитры добавления нод. */
   palette: {
     icon?: LucideIcon
