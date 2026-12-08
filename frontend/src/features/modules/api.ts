@@ -1,11 +1,8 @@
 import {
   mapAssistantModule,
-  mapModuleInstallation,
   mapWorkspaceModule,
   type AssistantModule,
   type AssistantModuleDto,
-  type ModuleInstallation,
-  type ModuleInstallationDto,
   type WorkspaceModule,
   type WorkspaceModuleDto,
 } from '@/entities/module'
@@ -21,30 +18,30 @@ export async function installWorkspaceModule(
   workspaceId: string,
   moduleKey: string,
   version?: string,
-): Promise<ModuleInstallation> {
-  const data = await request<ModuleInstallationDto>(
-    endpoints.modules.module(workspaceId, moduleKey),
+): Promise<WorkspaceModule> {
+  const data = await request<WorkspaceModuleDto>(
+    endpoints.modules.install(workspaceId, moduleKey),
     {
       method: 'POST',
       body: version ? { version } : {},
     },
   )
 
-  return mapModuleInstallation(data)
+  return mapWorkspaceModule(data)
 }
 
 export async function uninstallWorkspaceModule(
   workspaceId: string,
   moduleKey: string,
-): Promise<ModuleInstallation> {
-  const data = await request<ModuleInstallationDto>(
+): Promise<WorkspaceModule> {
+  const data = await request<WorkspaceModuleDto>(
     endpoints.modules.module(workspaceId, moduleKey),
     {
       method: 'DELETE',
     },
   )
 
-  return mapModuleInstallation(data)
+  return mapWorkspaceModule(data)
 }
 
 export async function listAssistantModules(

@@ -1,6 +1,6 @@
 import type {
   AssistantModule,
-  ModuleFrontendManifest,
+  ModuleFrontendKey,
   ModuleInstallation,
   ModuleInstallStatus,
   ModuleSource,
@@ -21,8 +21,8 @@ export interface WorkspaceModuleDto {
   description: string
   source: string
   available_version: string
-  core_api: string
-  frontend: unknown
+  core_api: number
+  frontend: ModuleFrontendKey | null
   scenario_nodes: string[]
   installed: ModuleInstallationDto | null
 }
@@ -32,7 +32,7 @@ export interface AssistantModuleDto {
   name: string
   enabled: boolean
   settings: Record<string, unknown> | null
-  frontend: unknown
+  frontend: ModuleFrontendKey | null
   scenario_nodes: string[]
 }
 
@@ -52,14 +52,6 @@ export function mapModuleStatus(value: string): ModuleInstallStatus {
   return STATUSES.includes(value as ModuleInstallStatus)
     ? (value as ModuleInstallStatus)
     : 'uninstalled'
-}
-
-function mapFrontendManifest(value: unknown): ModuleFrontendManifest | null {
-  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
-    return null
-  }
-
-  return value as ModuleFrontendManifest
 }
 
 function mapSettings(value: Record<string, unknown> | null | undefined): Record<string, unknown> {
@@ -83,8 +75,8 @@ export function mapWorkspaceModule(dto: WorkspaceModuleDto): WorkspaceModule {
     description: dto.description ?? '',
     source: mapModuleSource(dto.source),
     availableVersion: dto.available_version ?? '',
-    coreApi: dto.core_api ?? '',
-    frontend: mapFrontendManifest(dto.frontend),
+    coreApi: dto.core_api,
+    frontend: dto.frontend ?? null,
     scenarioNodes: dto.scenario_nodes ?? [],
     installed: dto.installed ? mapModuleInstallation(dto.installed) : null,
   }
@@ -96,7 +88,7 @@ export function mapAssistantModule(dto: AssistantModuleDto): AssistantModule {
     name: dto.name,
     enabled: dto.enabled,
     settings: mapSettings(dto.settings),
-    frontend: mapFrontendManifest(dto.frontend),
+    frontend: dto.frontend ?? null,
     scenarioNodes: dto.scenario_nodes ?? [],
   }
 }

@@ -9,8 +9,8 @@ export interface ModuleInstallation {
   updatedAt: string
 }
 
-/** Части фронтенда, объявленные модулем в манифесте пакета. */
-export type ModuleFrontendManifest = Record<string, unknown>
+/** Ключ фронтенд-части модуля: каталог `frontend/src/modules/<key>`. */
+export type ModuleFrontendKey = string
 
 /** Модуль в каталоге проекта: доступная версия и состояние установки. */
 export interface WorkspaceModule {
@@ -19,8 +19,9 @@ export interface WorkspaceModule {
   description: string
   source: ModuleSource
   availableVersion: string
-  coreApi: string
-  frontend: ModuleFrontendManifest | null
+  /** Версия контракта ядра, которую требует модуль (`core_api` в манифесте). */
+  coreApi: number
+  frontend: ModuleFrontendKey | null
   scenarioNodes: string[]
   installed: ModuleInstallation | null
 }
@@ -31,7 +32,7 @@ export interface AssistantModule {
   name: string
   enabled: boolean
   settings: Record<string, unknown>
-  frontend: ModuleFrontendManifest | null
+  frontend: ModuleFrontendKey | null
   scenarioNodes: string[]
 }
 

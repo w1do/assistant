@@ -14,6 +14,8 @@ export const endpoints = {
   },
   modules: {
     catalog: (workspaceId: string) => `/workspaces/${workspaceId}/modules`,
+    install: (workspaceId: string, moduleKey: string) =>
+      `/workspaces/${workspaceId}/modules/${encodeURIComponent(moduleKey)}/install`,
     module: (workspaceId: string, moduleKey: string) =>
       `/workspaces/${workspaceId}/modules/${encodeURIComponent(moduleKey)}`,
     assistantModules: (workspaceId: string, assistantId: string) =>

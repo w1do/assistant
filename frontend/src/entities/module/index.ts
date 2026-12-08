@@ -1,6 +1,6 @@
 export type {
   AssistantModule,
-  ModuleFrontendManifest,
+  ModuleFrontendKey,
   ModuleInstallation,
   ModuleInstallStatus,
   ModuleSource,
