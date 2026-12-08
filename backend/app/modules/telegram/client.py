@@ -222,6 +222,49 @@ class TelegramClient:
             },
         )
 
+    async def edit_message_text(
+        self,
+        chat_id: int,
+        message_id: int,
+        text: str,
+        *,
+        reply_markup: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Правит текст отправленного сообщения; разметка — как у `send_message`."""
+        payload: dict[str, Any] = {
+            "chat_id": chat_id,
+            "message_id": message_id,
+            "text": markdown_to_telegram_html(text),
+            "parse_mode": "HTML",
+        }
+        if reply_markup is not None:
+            payload["reply_markup"] = reply_markup
+        try:
+            result = await self._call("editMessageText", payload)
+        except TelegramError as exc:
+            if PARSE_ENTITIES_MARKER not in exc.message.lower():
+                raise
+            logger.warning("Telegram API: разметка не разобрана при правке в чате %s", chat_id)
+            plain = {
+                "chat_id": chat_id,
+                "message_id": message_id,
+                "text": html_to_plain(payload["text"]),
+            }
+            if reply_markup is not None:
+                plain["reply_markup"] = reply_markup
+            result = await self._call("editMessageText", plain)
+        return result if isinstance(result, dict) else {}
+
+    async def edit_message_reply_markup(
+        self, chat_id: int, message_id: int, *, reply_markup: dict[str, Any] | None = None
+    ) -> dict[str, Any]:
+        """Убирает или меняет кнопки у отправленного сообщения."""
+        payload: dict[str, Any] = {"chat_id": chat_id, "message_id": message_id}
+        if reply_markup is not None:
+            payload["reply_markup"] = reply_markup
+        result = await self._call("editMessageReplyMarkup", payload)
+        return result if isinstance(result, dict) else {}
+
     async def answer_callback_query(
         self, callback_query_id: str, text: str | None = None
     ) -> dict[str, Any]:

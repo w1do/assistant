@@ -116,7 +116,7 @@ async def scenario_node_executors(
 
 @dataclass
 class TelegramCallbackContext:
-    """Контекст обработчика кнопок модуля в Telegram."""
+    """Контекст обработчика кнопки или сообщения модуля в Telegram."""
 
     session: AsyncSession
     assistant: Assistant
@@ -126,6 +126,8 @@ class TelegramCallbackContext:
     chat_id: int
     cache: Any
     settings: Any
+    # Сообщение, на котором нажата кнопка: по нему карточка редактируется на месте.
+    message_id: int | None = None
 
 
 async def handle_telegram_callback(
@@ -140,6 +142,7 @@ async def handle_telegram_callback(
     cache: Any,
     settings: Any,
     callback_id: str | None = None,
+    message_id: int | None = None,
 ) -> bool:
     """Передаёт данные кнопки "mod:<key>:..." обработчику модуля.
 
@@ -163,6 +166,7 @@ async def handle_telegram_callback(
         chat_id=chat_id,
         cache=cache,
         settings=settings,
+        message_id=message_id,
     )
     if callback_id is not None:
         try:
@@ -174,3 +178,46 @@ async def handle_telegram_callback(
     except Exception:
         logger.exception("Обработчик кнопки модуля «%s» упал", module.key)
     return True
+
+
+async def handle_telegram_message(
+    *,
+    session: AsyncSession,
+    assistant: Assistant,
+    workspace: Workspace,
+    client: Any,
+    bot_user: Any,
+    chat_id: int,
+    message: dict,
+    cache: Any,
+    settings: Any,
+) -> bool:
+    """Отдаёт входящее сообщение обработчикам включённых модулей.
+
+    Возвращает `True`, если модуль забрал сообщение: тогда общий RAG-пайплайн и
+    ответ «понимаю только текст» не выполняются. Ошибка модуля не мешает диалогу:
+    дальше сообщение идёт обычным путём.
+    """
+    keys = await enabled_module_keys(session, workspace.id, assistant.id)
+    if not keys:
+        return False
+    context = TelegramCallbackContext(
+        session=session,
+        assistant=assistant,
+        workspace=workspace,
+        client=client,
+        bot_user=bot_user,
+        chat_id=chat_id,
+        cache=cache,
+        settings=settings,
+        message_id=message.get("message_id"),
+    )
+    for module, handler in module_store.message_handlers():
+        if module.key not in keys:
+            continue
+        try:
+            if await handler(context, message):
+                return True
+        except Exception:
+            logger.exception("Обработчик сообщений модуля «%s» упал", module.key)
+    return False

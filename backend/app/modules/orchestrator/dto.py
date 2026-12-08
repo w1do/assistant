@@ -58,11 +58,16 @@ class ReplyButton:
 
 @dataclass(frozen=True)
 class ReplyPart:
-    """Одно сообщение ответа: текст ноды и её кнопки."""
+    """Одно сообщение ответа: текст ноды и её кнопки.
+
+    `buttons` маркируются префиксом сценария, у `direct_buttons` данные кнопки
+    готовы заранее — их объявил модуль.
+    """
 
     text: str
     node_id: str | None = None
     buttons: tuple[ReplyButton, ...] = ()
+    direct_buttons: tuple[ReplyButton, ...] = ()
     action: NodeActionKind = NodeActionKind.NONE
 
 
@@ -97,6 +102,10 @@ def build_reply_dto(reply: AssistantReply) -> AssistantReplyDTO:
         ),
         None,
     )
+    active_direct = next(
+        (part for part in parts if part.node_id is not None and part.direct_buttons),
+        None,
+    )
     actions = [
         ReplyActionDTO(kind=part.action, node_id=part.node_id)
         for part in parts
@@ -108,7 +117,10 @@ def build_reply_dto(reply: AssistantReply) -> AssistantReplyDTO:
         text=text,
         buttons=[
             ReplyButtonDTO(id=button.id, label=button.label)
-            for button in (active.buttons if active else ())
+            for button in (
+                list(active.buttons if active else ())
+                + list(active_direct.direct_buttons if active_direct else ())
+            )
         ],
         links=[ReplyLinkDTO(url=url) for url in _links(text)],
         actions=actions,

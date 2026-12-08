@@ -81,7 +81,12 @@ async def deliver_reply(
         )
 
     for part in parts:
-        markup = buttons_markup(part) if part.node_id == reply.awaiting_node_id else None
+        # Кнопки модуля относятся к его собственной ноде, а не к ожидающей ввода.
+        markup = (
+            buttons_markup(part)
+            if part.node_id == reply.awaiting_node_id or part.direct_buttons
+            else None
+        )
         await reply_text(session, client, chat_id, bot_user, part.text, reply_markup=markup)
 
 
@@ -105,17 +110,23 @@ def escalation_reply_text(
 
 
 def buttons_markup(part: ReplyPart) -> dict[str, Any] | None:
-    """Inline-кнопки с callback_data; слишком длинные id уходят в reply-клавиатуру."""
-    if not part.buttons:
+    """Inline-кнопки с callback_data; слишком длинные id уходят в reply-клавиатуру.
+
+    Кнопки сценария получают префикс `scn:`, кнопки модуля несут готовые данные.
+    """
+    if not part.buttons and not part.direct_buttons:
         return None
     inline = [
         [{"text": button.label, "callback_data": f"{CALLBACK_PREFIX}:{button.id}"}]
         for button in part.buttons
     ]
+    inline += [
+        [{"text": button.label, "callback_data": button.id}] for button in part.direct_buttons
+    ]
     if all(len(row[0]["callback_data"]) <= CALLBACK_DATA_LIMIT for row in inline):
         return {"inline_keyboard": inline}
     return {
-        "keyboard": [[{"text": button.label} for button in part.buttons]],
+        "keyboard": [[{"text": button.label} for button in (*part.buttons, *part.direct_buttons)]],
         "resize_keyboard": True,
         "one_time_keyboard": True,
     }

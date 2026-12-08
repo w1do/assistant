@@ -1,0 +1,12 @@
+{
+  "key": "booking",
+  "name": "Записи",
+  "description": "Календарь слотов ассистента, заявки на запись с подтверждением администратором, бот и публичный API",
+  "version": "1.0.0",
+  "core_api": 1,
+  "backend": "module.py",
+  "migrations": "migrations",
+  "scenario_nodes": ["booking"],
+  "frontend": "booking",
+  "permissions": []
+}

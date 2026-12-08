@@ -47,11 +47,16 @@ def _node_action(value: str) -> NodeActionKind:
 
 @dataclass(frozen=True)
 class NodeOutput:
-    """Ответ ноды: текст и кнопки (id, подпись) для отправки в чат."""
+    """Ответ ноды: текст и кнопки для отправки в чат.
+
+    `buttons` — кнопки сценария (id, подпись), ядро маркирует их `scn:<id>`.
+    `direct_buttons` — кнопки модуля (подпись, готовые callback_data).
+    """
 
     node_id: str
     text: str
     buttons: tuple[tuple[str, str], ...] = ()
+    direct_buttons: tuple[tuple[str, str], ...] = ()
     action: NodeActionKind = NodeActionKind.NONE
 
 
@@ -177,6 +182,7 @@ class ScenarioEngine:
                     node_id=node.id,
                     text=execution.text,
                     buttons=execution.buttons,
+                    direct_buttons=execution.direct_buttons,
                     action=_node_action(execution.action),
                 )
             )

@@ -30,13 +30,18 @@ class NodeExecution:
     """Результат исполнения ноды модуля: что показать и куда двигаться дальше."""
 
     text: str = ""
+    # Кнопки сценария: (id, подпись), ядро маркирует их данными "scn:<id>".
     buttons: tuple[tuple[str, str], ...] = ()
+    # Кнопки модуля с готовыми callback_data: (подпись, данные кнопки) как есть.
+    direct_buttons: tuple[tuple[str, str], ...] = ()
     # Значение NodeActionKind ("none", "handoff", "collect_lead", "collect_contact").
     action: str = "none"
 
 
 ScenarioNodeExecutor = Callable[[Any, Any], Awaitable[NodeExecution | None]]
 TelegramCallbackHandler = Callable[[Any, str], Awaitable[bool]]
+# Обработчик входящего сообщения: `handler(context, message)` → True, если обработал.
+TelegramMessageHandler = Callable[[Any, dict], Awaitable[bool]]
 InstallHook = Callable[["InstallContext"], Awaitable[None]]
 
 
@@ -79,6 +84,7 @@ class RegisteredModule:
     public_router: APIRouter | None = None
     scenario_nodes: dict[str, ScenarioNodeDefinition] = field(default_factory=dict)
     callback_routes: list[CallbackRoute] = field(default_factory=list)
+    message_handlers: list[TelegramMessageHandler] = field(default_factory=list)
     arq_functions: list[Callable] = field(default_factory=list)
     cron_jobs: list[Any] = field(default_factory=list)
     on_install: InstallHook | None = None
@@ -99,6 +105,7 @@ class ModuleRegistry:
         self.public_router: APIRouter | None = None
         self.scenario_nodes: dict[str, ScenarioNodeDefinition] = {}
         self.callback_routes: list[CallbackRoute] = []
+        self.message_handlers: list[TelegramMessageHandler] = []
         self.arq_functions: list[Callable] = []
         self.cron_jobs: list[Any] = []
         self.on_install: InstallHook | None = None
@@ -155,6 +162,14 @@ class ModuleRegistry:
             full_prefix = f"{full_prefix}{normalized}:"
         self.callback_routes.append(CallbackRoute(prefix=full_prefix, handler=handler))
 
+    def register_telegram_message_handler(self, handler: TelegramMessageHandler) -> None:
+        """Обработчик входящих сообщений: `handler(context, message)` → True, если обработал.
+
+        Хендлеры включённых у ассистента модулей вызываются до RAG-пайплайна и до
+        ответа «понимаю только текст»: так модуль может принять текст и контакт.
+        """
+        self.message_handlers.append(handler)
+
     def register_arq_function(self, function: Callable) -> None:
         """Задача arq: попадает в WorkerSettings.functions при импорте воркера."""
         self.arq_functions.append(function)
@@ -177,6 +192,7 @@ class ModuleRegistry:
             public_router=self.public_router,
             scenario_nodes=dict(self.scenario_nodes),
             callback_routes=list(self.callback_routes),
+            message_handlers=list(self.message_handlers),
             arq_functions=list(self.arq_functions),
             cron_jobs=list(self.cron_jobs),
             on_install=self.on_install,
@@ -224,6 +240,11 @@ class ModuleStore:
 
     def callback_routes(self) -> list[tuple[RegisteredModule, CallbackRoute]]:
         return [(module, route) for module in self.modules() for route in module.callback_routes]
+
+    def message_handlers(self) -> list[tuple[RegisteredModule, TelegramMessageHandler]]:
+        return [
+            (module, handler) for module in self.modules() for handler in module.message_handlers
+        ]
 
     def arq_functions(self) -> list[Callable]:
         return [function for module in self.modules() for function in module.arq_functions]

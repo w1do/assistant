@@ -217,6 +217,9 @@ def reply_from_turn(
             buttons=tuple(
                 ReplyButton(id=button_id, label=label) for button_id, label in output.buttons
             ),
+            direct_buttons=tuple(
+                ReplyButton(id=data, label=label) for label, data in output.direct_buttons
+            ),
             action=output.action,
         )
         for output in turn.outputs

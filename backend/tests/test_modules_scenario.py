@@ -16,7 +16,9 @@ from app.modules.scenarios.schemas import ScenarioGraph
 from app.modules.scenarios.state import DialogKey, MemoryDialogStateStore
 from app.modules.telegram import handler as telegram_handler
 from app.shared.enums import Channel
-from tests.conftest import FakeCache
+from tests.conftest import (
+    FakeCache,
+)
 from tests.modules_support import (  # noqa: F401 - фикстуры импортируются в тест
     DEMO_KEY,
     assistant_module_row,
@@ -159,3 +161,92 @@ async def test_telegram_callback_ignored_when_module_disabled(modules_db, telegr
     await telegram_handler.handle_update(deps, assistant_id, callback_update("mod:demo:ping:off"))
 
     assert telegram.messages_to(CHAT_ID) == []
+
+
+def message_update(text: str, *, update_id: int = 1) -> dict:
+    return {
+        "update_id": update_id,
+        "message": {
+            "message_id": 11,
+            "from": {"id": CHAT_ID, "is_bot": False, "username": "client", "first_name": "Клиент"},
+            "chat": {"id": CHAT_ID, "type": "private"},
+            "text": text,
+        },
+    }
+
+
+def contact_update(phone: str = "+79990001122") -> dict:
+    update = message_update("", update_id=2)
+    update["message"].pop("text")
+    update["message"]["contact"] = {
+        "phone_number": phone,
+        "user_id": CHAT_ID,
+        "first_name": "Клиент",
+    }
+    return update
+
+
+def module_deps(worker_deps, session_factory):
+    """Зависимости handle_update на базе модульной БД: без сети и без LLM-ключа."""
+    from dataclasses import replace
+
+    return replace(worker_deps, session_factory=session_factory)
+
+
+async def test_telegram_message_reaches_module(modules_db, worker_deps, telegram) -> None:
+    workspace_id, assistant_id = await make_account_rows(modules_db)
+    await install_module_row(modules_db, workspace_id)
+    await assistant_module_row(modules_db, assistant_id, enabled=True)
+
+    await telegram_handler.handle_update(
+        module_deps(worker_deps, modules_db), assistant_id, message_update("demo")
+    )
+
+    assert demo_module().MESSAGES[-1]["text"] == "demo"
+    assert "demo:message" in telegram.messages_to(CHAT_ID)
+
+
+async def test_telegram_contact_reaches_module(modules_db, worker_deps, telegram) -> None:
+    workspace_id, assistant_id = await make_account_rows(modules_db)
+    await install_module_row(modules_db, workspace_id)
+    await assistant_module_row(modules_db, assistant_id, enabled=True)
+
+    await telegram_handler.handle_update(
+        module_deps(worker_deps, modules_db), assistant_id, contact_update()
+    )
+
+    assert demo_module().MESSAGES[-1]["contact"]["phone_number"] == "+79990001122"
+    assert "demo:contact" in telegram.messages_to(CHAT_ID)
+
+
+async def test_telegram_message_skipped_when_module_disabled(
+    modules_db, worker_deps, telegram
+) -> None:
+    workspace_id, assistant_id = await make_account_rows(modules_db)
+    await install_module_row(modules_db, workspace_id)
+    await assistant_module_row(modules_db, assistant_id, enabled=False)
+    seen = len(demo_module().MESSAGES)
+
+    await telegram_handler.handle_update(
+        module_deps(worker_deps, modules_db), assistant_id, message_update("demo")
+    )
+
+    assert len(demo_module().MESSAGES) == seen
+    assert "demo:message" not in telegram.messages_to(CHAT_ID)
+
+
+async def test_telegram_text_not_claimed_goes_to_pipeline(
+    modules_db, worker_deps, telegram
+) -> None:
+    workspace_id, assistant_id = await make_account_rows(modules_db)
+    await install_module_row(modules_db, workspace_id)
+    await assistant_module_row(modules_db, assistant_id, enabled=True)
+
+    await telegram_handler.handle_update(
+        module_deps(worker_deps, modules_db), assistant_id, message_update("привет")
+    )
+
+    assert demo_module().MESSAGES[-1]["text"] == "привет"
+    assert "demo:message" not in telegram.messages_to(CHAT_ID)
+    # Сообщение не забрал модуль: ответ пришёл обычным путём (LLM не настроен).
+    assert telegram.messages_to(CHAT_ID)

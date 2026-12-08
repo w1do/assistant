@@ -16,6 +16,8 @@ RUN uv sync --frozen --no-dev --no-install-project
 COPY alembic.ini ./
 COPY alembic ./alembic
 COPY app ./app
+# Локальные пакеты модулей: MODULES_LOCAL_DIR по умолчанию «modules» от /app.
+COPY modules ./modules
 
 RUN mkdir -p /app/media \
     && useradd --create-home --uid 10001 appuser \

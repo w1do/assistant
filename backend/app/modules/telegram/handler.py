@@ -113,6 +113,21 @@ async def handle_update(deps: HandlerDeps, assistant_id: UUID, update: dict) -> 
         await _count_message(session, bot_user)
         await session.commit()
 
+        # Сообщение модуля (текст или контакт) обрабатывается до RAG-пайплайна.
+        if await module_runtime.handle_telegram_message(
+            session=session,
+            assistant=assistant,
+            workspace=workspace,
+            client=client,
+            bot_user=bot_user,
+            chat_id=chat_id,
+            message=message,
+            cache=deps.cache,
+            settings=settings,
+        ):
+            await _maybe_enqueue_tagging(deps, bot_user, settings)
+            return
+
         if not isinstance(text, str):
             await reply_text(session, client, chat_id, bot_user, NOT_TEXT_REPLY)
             await save_assistant_message(session, assistant, bot_user, NOT_TEXT_REPLY)
@@ -255,6 +270,7 @@ async def _handle_scenario_callback(
             cache=deps.cache,
             settings=settings,
             callback_id=callback.get("id"),
+            message_id=message.get("message_id") if isinstance(message, dict) else None,
         )
         await _maybe_enqueue_tagging(deps, bot_user, settings)
         return
