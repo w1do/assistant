@@ -2,6 +2,7 @@ import type { ValidationIssue } from '@/entities/scenario'
 
 import {
   buttonIdFromHandle,
+  isCoreBuilderNodeType,
   type BuilderEdge,
   type BuilderGraph,
   type BuilderNode,
@@ -47,6 +48,11 @@ function createIssue(
 }
 
 function validateNode(node: BuilderNode, edges: BuilderEdge[]): GraphIssue[] {
+  // Ноды модулей проверяет сам модуль: текста ответа и кнопок ядра у них может не быть.
+  if (!isCoreBuilderNodeType(node.type)) {
+    return []
+  }
+
   const issues: GraphIssue[] = []
 
   if (!node.data.text.trim()) {

@@ -119,6 +119,24 @@ describe('validateBuilderGraph', () => {
     })
   })
 
+  it('не требует текст ответа у ноды модуля', () => {
+    const graph: BuilderGraph = {
+      nodes: [
+        node('start', { text: 'Здравствуйте!' }),
+        {
+          ...node('n2', { text: '' }),
+          type: 'booking_slot',
+          data: { text: '', buttons: [], action: 'none', serviceId: 'cut' },
+        },
+      ],
+      edges: [edge('e1', 'start', 'n2')],
+      startNodeId: 'start',
+      fallbackNodeId: null,
+    }
+
+    expect(codes(graph)).toEqual([])
+  })
+
   it('находит дубли идентификаторов нод, связей и кнопок', () => {
     const graph: BuilderGraph = {
       nodes: [

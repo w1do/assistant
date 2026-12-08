@@ -4,7 +4,9 @@ import type { ScenarioGraph } from '@/entities/scenario'
 
 import {
   addNodeButton,
+  addBuilderNode,
   applyNodeRole,
+  createDefaultBuilderGraph,
   removeNodeButton,
   renameNodeButton,
   toBuilderGraph,
@@ -117,5 +119,24 @@ describe('builder graph', () => {
     const emptyLabel = renameNodeButton(withButton, 'n2', buttonId, '   ')
 
     expect(toScenarioGraph(emptyLabel).nodes[1]?.buttons).toHaveLength(0)
+  })
+
+  it('сохраняет ноду модуля с произвольным типом и данными без потерь', () => {
+    const builder = addBuilderNode(createDefaultBuilderGraph(), 'booking_slot', {
+      serviceId: 'haircut',
+      slotStepMinutes: 30,
+    }).graph
+
+    const graph = toScenarioGraph(builder)
+    const moduleNode = graph.nodes.find((node) => node.type === 'booking_slot')
+
+    expect(moduleNode).toBeDefined()
+    expect(moduleNode?.data).toEqual({ serviceId: 'haircut', slotStepMinutes: 30 })
+
+    const restored = toBuilderGraph(graph).nodes.find((node) => node.id === moduleNode?.id)
+
+    expect(restored?.type).toBe('booking_slot')
+    expect(restored?.data).toMatchObject({ serviceId: 'haircut', slotStepMinutes: 30 })
+    expect(restored?.data.text).toBe('')
   })
 })

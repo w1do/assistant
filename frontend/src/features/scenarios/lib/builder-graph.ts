@@ -16,13 +16,17 @@ import {
   normalizeNodeButtons,
 } from '@/entities/scenario'
 
-export type BuilderNodeType = 'start' | 'message' | 'fallback'
+/** Роли нод ядра: стартовая, обычная и fallback. */
+export type CoreBuilderNodeType = 'start' | 'message' | 'fallback'
+
+/** Тип ноды: роль ядра или тип, зарегистрированный модулем. */
+export type BuilderNodeType = CoreBuilderNodeType | (string & {})
 
 export type BuilderNodeData = {
   text: string
   buttons: ScenarioButton[]
   action: NodeActionKind
-}
+} & Record<string, unknown>
 
 export type BuilderEdgeData = {
   mode: EdgeMode
@@ -43,6 +47,8 @@ export const DEFAULT_SOURCE_HANDLE = 'out'
 export const TARGET_HANDLE = 'in'
 const BUTTON_HANDLE_PREFIX = 'button:'
 const START_NODE_ID = 'start'
+const CORE_NODE_TYPES: readonly CoreBuilderNodeType[] = ['start', 'message', 'fallback']
+const CORE_DATA_KEYS = new Set(['text', 'buttons', 'action'])
 
 export const EDGE_COLORS: Record<EdgeMode, string> = {
   await_input: '#a78bfa',
@@ -126,16 +132,41 @@ export function createDefaultBuilderGraph(): BuilderGraph {
   }
 }
 
-function nodeTypeFor(nodeId: string, graph: ScenarioGraph): BuilderNodeType {
-  if (nodeId === graph.meta.startNodeId) {
+export function isCoreBuilderNodeType(value: string): value is CoreBuilderNodeType {
+  return CORE_NODE_TYPES.includes(value as CoreBuilderNodeType)
+}
+
+function nodeTypeFor(node: ScenarioNode, graph: ScenarioGraph): BuilderNodeType {
+  if (node.id === graph.meta.startNodeId) {
     return 'start'
   }
 
-  if (nodeId === graph.meta.fallbackNodeId) {
+  if (node.id === graph.meta.fallbackNodeId) {
     return 'fallback'
   }
 
-  return 'message'
+  return node.type && node.type.length > 0 ? node.type : 'message'
+}
+
+/** Данные ноды модуля: всё, что не относится к полям ядра. */
+function moduleNodeData(data: BuilderNodeData): Record<string, unknown> | null {
+  const extra: Record<string, unknown> = {}
+
+  for (const [key, value] of Object.entries(data)) {
+    if (!CORE_DATA_KEYS.has(key)) {
+      extra[key] = value
+    }
+  }
+
+  return Object.keys(extra).length > 0 ? extra : null
+}
+
+/**
+ * Роль ноды в графе сценария: стартовая и fallback хранятся в meta графа,
+ * остальные ноды сохраняют свой тип как есть.
+ */
+function serializeNodeType(node: BuilderNode): string {
+  return isCoreBuilderNodeType(node.type) ? 'message' : node.type
 }
 
 function sourceHandleForEdge(edge: ScenarioEdge, node: ScenarioNode): string {
@@ -152,12 +183,13 @@ export function toBuilderGraph(graph: ScenarioGraph | null): BuilderGraph {
   const nodesById = new Map(graph.nodes.map((node) => [node.id, node]))
   const nodes: BuilderNode[] = graph.nodes.map((node) => ({
     id: node.id,
-    type: nodeTypeFor(node.id, graph),
+    type: nodeTypeFor(node, graph),
     position: { x: node.position.x, y: node.position.y },
     data: {
       text: node.text,
       buttons: node.buttons.map((button) => ({ id: button.id, label: button.label })),
       action: node.action.kind,
+      ...(node.data ?? {}),
     },
   }))
 
@@ -194,15 +226,17 @@ export function toScenarioGraph(builder: BuilderGraph): ScenarioGraph {
 
   const nodes: ScenarioNode[] = builder.nodes.map((node) => {
     const buttons = normalizeNodeButtons(node.data.buttons).slice(0, MAX_NODE_BUTTONS)
+    const data = moduleNodeData(node.data)
     buttonsByNode.set(node.id, buttons)
 
     return {
       id: node.id,
-      type: 'message',
+      type: serializeNodeType(node),
       text: node.data.text.slice(0, MAX_NODE_TEXT_LENGTH),
       buttons,
       action: { kind: node.data.action },
       position: { x: Math.round(node.position.x), y: Math.round(node.position.y) },
+      ...(data ? { data } : {}),
     }
   })
 
@@ -241,13 +275,14 @@ export function toScenarioGraph(builder: BuilderGraph): ScenarioGraph {
 export function addBuilderNode(
   builder: BuilderGraph,
   role: BuilderNodeType = 'message',
+  data: Record<string, unknown> = {},
 ): { graph: BuilderGraph; nodeId: string } {
   const nodeId = nextNodeId(builder.nodes)
   const node: BuilderNode = {
     id: nodeId,
     type: role,
     position: nextNodePosition(builder.nodes),
-    data: { text: '', buttons: [], action: 'none' },
+    data: { text: '', buttons: [], action: 'none', ...data },
     selected: true,
   }
 
@@ -260,12 +295,15 @@ export function applyNodeRole(
   nodeId: string,
   role: BuilderNodeType,
 ): BuilderGraph {
+  // Смена роли на стартовую или fallback снимает её с прежней ноды того же типа.
+  const exclusiveRole: CoreBuilderNodeType | null =
+    isCoreBuilderNodeType(role) && role !== 'message' ? role : null
   const nodes = builder.nodes.map((node) => {
     if (node.id === nodeId) {
       return { ...node, type: role }
     }
 
-    if (role !== 'message' && node.type === role) {
+    if (exclusiveRole !== null && node.type === exclusiveRole) {
       return { ...node, type: 'message' as const }
     }
 

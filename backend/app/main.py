@@ -19,6 +19,10 @@ from app.core.config import get_settings
 from app.core.db import dispose_engine, get_session
 from app.core.errors import register_exception_handlers
 from app.core.logging import configure_logging
+from app.core.modules import loader as modules_loader
+from app.core.modules import runtime as modules_runtime
+from app.core.modules.registry import module_store
+from app.core.modules.router import router as modules_router
 from app.core.queue import ArqJobQueue, NullJobQueue
 from app.modules.assistants.router import router as assistants_router
 from app.modules.auth.router import router as auth_router
@@ -75,6 +79,7 @@ OPENAPI_TAGS = [
     {"name": "scenarios", "description": "Конструктор сценариев ответов"},
     {"name": "telegram", "description": "Вебхук Telegram"},
     {"name": "engagement", "description": "Пользователи ботов, теги и рассылки"},
+    {"name": "modules", "description": "Каталог модулей, установка и включение у ассистента"},
 ]
 
 
@@ -150,7 +155,39 @@ def create_app() -> FastAPI:
     app.include_router(billing_admin_router)
     app.include_router(api_keys_router)
     app.include_router(public_api_router)
+    app.include_router(modules_router)
+    _mount_module_routers(app)
     return app
+
+
+def _mount_module_routers(app: FastAPI) -> None:
+    """Монтирует маршруты известных локально и в кэше модулей.
+
+    Доступность решает guard по базе: модуль должен быть установлен на проект, а для
+    маршрутов ассистента — включён тумблером. Новые версии, скачанные после старта,
+    требуют перезапуска процесса: маршруты монтируются один раз.
+    """
+    modules_loader.ensure_modules_loaded()
+    api_prefix = f"{API_V1_PREFIX}/workspaces/{{workspace_id}}"
+    for module in module_store.modules():
+        if module.panel_router is not None:
+            app.include_router(
+                module.panel_router,
+                prefix=(f"{api_prefix}/assistants/{{assistant_id}}/modules/{module.key}"),
+                dependencies=[Depends(modules_runtime.require_module_enabled(module.key))],
+            )
+        if module.workspace_router is not None:
+            app.include_router(
+                module.workspace_router,
+                prefix=f"{api_prefix}/modules/{module.key}",
+                dependencies=[Depends(modules_runtime.require_module_installed(module.key))],
+            )
+        if module.public_router is not None:
+            app.include_router(
+                module.public_router,
+                prefix=f"{API_V1_PREFIX}/public/modules/{module.key}",
+                dependencies=[Depends(modules_runtime.require_module_enabled_for_api(module.key))],
+            )
 
 
 app = create_app()

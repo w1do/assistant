@@ -6,6 +6,7 @@
 
 from collections import deque
 
+from app.core.modules.registry import MESSAGE_NODE_TYPE
 from app.modules.scenarios.schemas import ScenarioGraph, ValidationIssue
 
 
@@ -59,7 +60,8 @@ def validate_graph(graph: ScenarioGraph | None) -> list[ValidationIssue]:
             )
 
     for node in graph.nodes:
-        if not node.text.strip():
+        # Текст ноды модуля не обязателен: его формирует хук исполнения модуля.
+        if node.type == MESSAGE_NODE_TYPE and not node.text.strip():
             issues.append(
                 ValidationIssue(
                     code="empty_text",

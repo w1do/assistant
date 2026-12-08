@@ -29,11 +29,14 @@ export interface ScenarioNodePosition {
 
 export interface ScenarioNode {
   id: string
-  type: 'message'
+  /** Тип ноды: 'message' у нод ядра или тип, зарегистрированный модулем. */
+  type: string
   text: string
   buttons: ScenarioButton[]
   action: ScenarioNodeAction
   position: ScenarioNodePosition
+  /** Данные ноды модуля: ядро не разбирает их и сохраняет граф как есть. */
+  data?: Record<string, unknown> | null
 }
 
 export interface ScenarioEdgeCondition {

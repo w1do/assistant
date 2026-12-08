@@ -5,10 +5,19 @@
 сценарий прогоняется в тестах на `MemoryDialogStateStore`.
 """
 
+import logging
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
+from typing import Any
 from uuid import UUID
 
+from app.core.errors import AppError
+from app.core.modules.registry import (
+    MESSAGE_NODE_TYPE,
+    NodeExecution,
+    ScenarioNodeExecutor,
+    scenario_node_definition,
+)
 from app.modules.scenarios.schemas import (
     EdgeMode,
     NodeActionKind,
@@ -18,12 +27,22 @@ from app.modules.scenarios.schemas import (
 )
 from app.modules.scenarios.state import DialogKey, DialogState, DialogStateStore
 
+logger = logging.getLogger(__name__)
+
 # Защита от цикла «продолжить сразу»: цепочка длиннее числа нод не исполняется.
 MAX_CONTINUE_STEPS = 100
 
 COLLECT_ACTIONS = frozenset({NodeActionKind.COLLECT_CONTACT, NodeActionKind.COLLECT_LEAD})
 
 IntentMatcher = Callable[[str, Sequence[str]], Awaitable[str | None]]
+
+
+def _node_action(value: str) -> NodeActionKind:
+    """Действие из ответа модуля; незнакомое значение — без действия."""
+    try:
+        return NodeActionKind(value)
+    except ValueError:
+        return NodeActionKind.NONE
 
 
 @dataclass(frozen=True)
@@ -50,10 +69,24 @@ class EngineResult:
 
 
 class ScenarioEngine:
-    """Исполняет граф: старт, переходы по кнопке и смыслу, тупики и TTL."""
+    """Исполняет граф: старт, переходы по кнопке и смыслу, тупики и TTL.
 
-    def __init__(self, store: DialogStateStore) -> None:
+    Ноды, объявленные модулями, отдаются хуку модуля: `node_executors` — только
+    включённые у ассистента модули. Если хука нет (модуль выключен), нода ведёт себя
+    как обычная текстовая — сценарий не падает.
+    """
+
+    def __init__(
+        self,
+        store: DialogStateStore,
+        *,
+        node_executors: dict[str, ScenarioNodeExecutor] | None = None,
+        node_context: Any = None,
+    ) -> None:
         self._store = store
+        # None — движок берёт хуки из реестра модулей (когда включённость не важна).
+        self._node_executors = node_executors
+        self._node_context = node_context
 
     async def start(
         self,
@@ -136,14 +169,20 @@ class ScenarioEngine:
         """Показывает ноду и проходит цепочку «продолжить сразу» до ожидания ввода."""
         result = EngineResult()
         for _ in range(MAX_CONTINUE_STEPS):
-            result.outputs.append(
-                NodeOutput(
+            execution = await self._execute_node(node)
+            output = (
+                self._message_output(node)
+                if execution is None
+                else NodeOutput(
                     node_id=node.id,
-                    text=node.text,
-                    buttons=tuple((button.id, button.label) for button in node.buttons),
-                    action=node.action.kind,
+                    text=execution.text,
+                    buttons=execution.buttons,
+                    action=_node_action(execution.action),
                 )
             )
+            result.outputs.append(output)
+            if output.action is NodeActionKind.HANDOFF:
+                result.handoff = True
             if node.action.kind is NodeActionKind.HANDOFF:
                 result.handoff = True
 
@@ -180,6 +219,34 @@ class ScenarioEngine:
         result.finished = True
         result.dead_end = True
         return result
+
+    async def _execute_node(self, node: ScenarioNode) -> NodeExecution | None:
+        """Нода модуля: хук исполнения или `None` — тогда работает обычный текст."""
+        if node.type == MESSAGE_NODE_TYPE:
+            return None
+        if self._node_executors is not None:
+            executor = self._node_executors.get(node.type)
+        else:
+            definition = scenario_node_definition(node.type)
+            executor = definition.execute if definition is not None else None
+        if executor is None:
+            return None
+        try:
+            return await executor(self._node_context, node)
+        except AppError:
+            raise
+        except Exception:
+            logger.warning("Нода «%s» модуля упала: показываем текст ноды", node.type)
+            return None
+
+    @staticmethod
+    def _message_output(node: ScenarioNode) -> NodeOutput:
+        return NodeOutput(
+            node_id=node.id,
+            text=node.text,
+            buttons=tuple((button.id, button.label) for button in node.buttons),
+            action=node.action.kind,
+        )
 
     async def _next_edge(
         self,

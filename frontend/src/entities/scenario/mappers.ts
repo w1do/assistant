@@ -35,6 +35,7 @@ export interface ScenarioNodeDto {
   buttons: ScenarioButtonDto[]
   action: { kind: string }
   position: { x: number; y: number }
+  data?: Record<string, unknown> | null
 }
 
 export interface ScenarioEdgeDto {
@@ -155,11 +156,12 @@ export function mapScenarioGraph(dto: ScenarioGraphDto): ScenarioGraph {
 function mapScenarioNode(dto: ScenarioNodeDto): ScenarioNode {
   return {
     id: dto.id,
-    type: 'message',
+    type: dto.type || 'message',
     text: dto.text ?? '',
     buttons: (dto.buttons ?? []).map((button) => ({ id: button.id, label: button.label })),
     action: { kind: mapNodeActionKind(dto.action?.kind ?? 'none') },
     position: mapPosition(dto.position),
+    data: dto.data ?? null,
   }
 }
 
@@ -187,11 +189,12 @@ export function toScenarioGraphDto(graph: ScenarioGraph): ScenarioGraphDto {
   return {
     nodes: graph.nodes.map((node) => ({
       id: node.id,
-      type: 'message',
+      type: node.type,
       text: node.text,
       buttons: node.buttons.map((button) => ({ id: button.id, label: button.label })),
       action: { kind: node.action.kind },
       position: { x: node.position.x, y: node.position.y },
+      ...(node.data ? { data: node.data } : {}),
     })),
     edges: graph.edges.map((edge) => ({
       id: edge.id,

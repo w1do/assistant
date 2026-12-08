@@ -27,6 +27,13 @@ const CODE_MESSAGES: Record<string, string> = {
   scenario_nodes_limit_reached: 'В сценарии больше нод, чем позволяет тариф',
   scenario_generation_limit_reached: 'Достигнут лимит AI-генераций сценариев в этом месяце',
   scenario_generation_failed: 'Модель не вернула сценарий по схеме. Переформулируйте промпт',
+  module_not_found: 'Модуль не найден в каталоге платформы',
+  module_access_denied: 'Нет доступа к репозиторию модулей: проверьте MODULES_GITLAB_TOKEN',
+  module_source_unavailable:
+    'Репозиторий модулей недоступен: проверьте адрес GitLab и сеть платформы',
+  module_incompatible: 'Версия модуля несовместима с текущей версией платформы',
+  module_not_installed: 'Модуль не установлен на проект',
+  module_disabled: 'Модуль выключен у ассистента',
   activation_order_mismatch: 'Список сценариев изменился. Обновите страницу и повторите',
   rate_limited: 'Слишком много запросов. Подождите немного и попробуйте снова',
   insufficient_funds: 'На балансе аккаунта недостаточно средств — пополните баланс',

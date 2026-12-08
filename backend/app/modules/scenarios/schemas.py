@@ -13,9 +13,14 @@ from enum import StrEnum
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.core.errors import ValidationFailedError
+from app.core.modules.registry import (
+    MESSAGE_NODE_TYPE,
+    registered_scenario_node_types,
+    scenario_node_definition,
+)
 from app.shared.enums import ScenarioStatus
 from app.shared.schemas import APIModel
 
@@ -105,12 +110,36 @@ class NodePosition(GraphModel):
 
 
 class ScenarioNode(GraphModel):
+    """Нода графа: «message» ядра или тип, объявленный установленным модулем.
+
+    `data` — данные ноды модуля; ядро проверяет их схемой, которую модуль
+    зарегистрировал вместе с типом.
+    """
+
     id: NodeId
-    type: Literal["message"] = "message"
+    type: str = MESSAGE_NODE_TYPE
+    data: dict[str, Any] = Field(default_factory=dict)
     text: str = Field(default="", max_length=MAX_NODE_TEXT_LENGTH)
     buttons: list[ScenarioButton] = Field(default_factory=list, max_length=MAX_BUTTONS_PER_NODE)
     action: ScenarioAction = Field(default_factory=ScenarioAction)
     position: NodePosition = Field(default_factory=NodePosition)
+
+    @field_validator("type")
+    @classmethod
+    def _check_type(cls, value: str) -> str:
+        if value not in registered_scenario_node_types():
+            raise ValueError(f"Тип ноды «{value}» не зарегистрирован")
+        return value
+
+    @model_validator(mode="after")
+    def _check_module_data(self) -> "ScenarioNode":
+        """Данные ноды модуля проверяются схемой, объявленной модулем."""
+        if self.type == MESSAGE_NODE_TYPE:
+            return self
+        definition = scenario_node_definition(self.type)
+        if definition is not None and definition.schema is not None:
+            definition.schema.model_validate(self.data)
+        return self
 
 
 class ScenarioEdgeCondition(GraphModel):

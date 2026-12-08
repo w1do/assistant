@@ -10,6 +10,10 @@ from sqlalchemy.ext.asyncio import async_engine_from_config
 
 from app.core.config import get_settings
 from app.core.db import Base, normalize_async_database_url
+from app.core.modules.models import (  # noqa: F401
+    AssistantModule,
+    InstalledModule,
+)
 from app.modules.assistants.models import Assistant  # noqa: F401
 
 # Импорт моделей обязателен: он наполняет Base.metadata

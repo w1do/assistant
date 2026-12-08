@@ -9,31 +9,46 @@ import {
   ReactFlow,
   type Connection,
   type EdgeChangeset,
+  type NodeTypes,
   type NodeChangeset,
   type ReactFlowInstance,
 } from '@xyflow/react'
 import {
+  LifeBuoy,
   Loader2,
   Lock,
+  MessageSquare,
   MessagesSquare,
+  Play,
   Plus,
+  Puzzle,
   Redo2,
   Save,
   Trash2,
   Undo2,
   Upload,
 } from 'lucide-react'
+import type { LucideIcon } from 'lucide-react'
 import { useReducedMotion } from 'motion/react'
 import { useEffect, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { toast } from 'sonner'
 
 import type { ScenarioDetail } from '@/entities/scenario'
+import type { ModuleScenarioNode } from '@/modules/registry'
 import { cn } from '@/shared/lib/cn'
 import { pluralize } from '@/shared/lib/format'
 import { Badge } from '@/shared/ui/badge'
 import { Button } from '@/shared/ui/button'
 import { ConfirmDialog } from '@/shared/ui/confirm-dialog'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@/shared/ui/dropdown-menu'
 import { FieldHint } from '@/shared/ui/field-hint'
 import { Separator } from '@/shared/ui/separator'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/shared/ui/tooltip'
@@ -49,6 +64,7 @@ import {
   toScenarioGraph,
   type BuilderEdge,
   type BuilderNode,
+  type CoreBuilderNodeType,
 } from '../lib/builder-graph'
 import {
   countIssues,
@@ -67,8 +83,33 @@ import { ScenarioTestChat } from './scenario-test-chat'
 import { ScenarioTriggersEditor } from './scenario-triggers-editor'
 import { ScenarioValidationPanel } from './scenario-validation-panel'
 
-const nodeTypes = { start: ScenarioNode, message: ScenarioNode, fallback: ScenarioNode }
 const edgeTypes = { scenario: ScenarioEdge }
+
+const CORE_NODE_PALETTE: {
+  role: CoreBuilderNodeType
+  label: string
+  description: string
+  icon: LucideIcon
+}[] = [
+  {
+    role: 'message',
+    label: 'Нода ответа',
+    description: 'Текст ответа, кнопки и действие',
+    icon: MessageSquare,
+  },
+  {
+    role: 'start',
+    label: 'Стартовая нода',
+    description: 'С неё начинается сценарий',
+    icon: Play,
+  },
+  {
+    role: 'fallback',
+    label: 'Fallback-нода',
+    description: 'Ответ, когда сценарий не подошёл',
+    icon: LifeBuoy,
+  },
+]
 
 /** Размеры ноды до того, как React Flow её измерил (w-64 и примерная высота). */
 const NODE_WIDTH_FALLBACK = 256
@@ -78,6 +119,8 @@ interface ScenarioCanvasProps {
   workspaceId: string
   scenario: ScenarioDetail
   canManage: boolean
+  /** Ноды модулей, доступные в этом проекте. */
+  moduleNodes?: ModuleScenarioNode[]
 }
 
 function miniMapColor(type: string | undefined): string {
@@ -90,7 +133,12 @@ function miniMapColor(type: string | undefined): string {
   return '#7c8cb0'
 }
 
-export function ScenarioCanvas({ workspaceId, scenario, canManage }: ScenarioCanvasProps) {
+export function ScenarioCanvas({
+  workspaceId,
+  scenario,
+  canManage,
+  moduleNodes = [],
+}: ScenarioCanvasProps) {
   const navigate = useNavigate()
   const [initialGraph] = useState(() => toBuilderGraph(scenario.draftGraph ?? scenario.activeGraph))
   const {
@@ -118,6 +166,16 @@ export function ScenarioCanvas({ workspaceId, scenario, canManage }: ScenarioCan
   const [chatOpen, setChatOpen] = useState(false)
   const [deleteOpen, setDeleteOpen] = useState(false)
   const canEdit = canManage && !scenario.isReadOnly
+
+  const nodeTypes = useMemo(() => {
+    const types: NodeTypes = { start: ScenarioNode, message: ScenarioNode, fallback: ScenarioNode }
+
+    for (const node of moduleNodes) {
+      types[node.type] = node.component
+    }
+
+    return types
+  }, [moduleNodes])
 
   const selectedNodes = graph.nodes.filter((node) => node.selected)
   const selectedEdges = graph.edges.filter((edge) => edge.selected)
@@ -149,11 +207,14 @@ export function ScenarioCanvas({ workspaceId, scenario, canManage }: ScenarioCan
     })
   }
 
-  const handleAddNode = () => {
+  const handleAddNode = (
+    role: CoreBuilderNodeType | string = 'message',
+    data?: Record<string, unknown>,
+  ) => {
     if (!canEdit) {
       return
     }
-    commit((current) => addBuilderNode(current).graph)
+    commit((current) => addBuilderNode(current, role, data).graph)
   }
 
   const handleNavigate = (issue: GraphIssue) => {
@@ -294,10 +355,57 @@ export function ScenarioCanvas({ workspaceId, scenario, canManage }: ScenarioCan
         <div className="flex flex-wrap items-center gap-1.5">
           {canEdit ? (
             <>
-              <Button type="button" size="sm" variant="outline" onClick={handleAddNode}>
-                <Plus />
-                Нода
-              </Button>
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button type="button" size="sm" variant="outline">
+                    <Plus />
+                    Нода
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="start" className="w-72">
+                  <DropdownMenuLabel className="text-[11px] tracking-[0.14em] text-muted-foreground uppercase">
+                    Ноды ядра
+                  </DropdownMenuLabel>
+                  {CORE_NODE_PALETTE.map((item) => (
+                    <DropdownMenuItem key={item.role} onSelect={() => handleAddNode(item.role)}>
+                      <item.icon aria-hidden />
+                      <span className="flex flex-col">
+                        <span>{item.label}</span>
+                        <span className="text-[11px] text-muted-foreground">
+                          {item.description}
+                        </span>
+                      </span>
+                    </DropdownMenuItem>
+                  ))}
+
+                  {moduleNodes.length > 0 ? (
+                    <>
+                      <DropdownMenuSeparator />
+                      <DropdownMenuLabel className="text-[11px] tracking-[0.14em] text-muted-foreground uppercase">
+                        Ноды модулей
+                      </DropdownMenuLabel>
+                      {moduleNodes.map((node) => {
+                        const Icon = node.palette.icon ?? Puzzle
+
+                        return (
+                          <DropdownMenuItem
+                            key={node.type}
+                            onSelect={() => handleAddNode(node.type, node.createData())}
+                          >
+                            <Icon aria-hidden />
+                            <span className="flex flex-col">
+                              <span>{node.label}</span>
+                              <span className="text-[11px] text-muted-foreground">
+                                {node.palette.description}
+                              </span>
+                            </span>
+                          </DropdownMenuItem>
+                        )
+                      })}
+                    </>
+                  ) : null}
+                </DropdownMenuContent>
+              </DropdownMenu>
               <Separator orientation="vertical" className="mx-1 h-6" />
               <Tooltip>
                 <TooltipTrigger asChild>

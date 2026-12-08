@@ -194,6 +194,49 @@ class BroadcastRateLimitedError(ConflictError):
     default_message = "Рассылка уже запускалась недавно"
 
 
+class ModuleNotAvailableError(NotFoundError):
+    """Модуля или запрошенной версии нет в каталоге источников."""
+
+    code = "module_not_found"
+    default_message = "Модуль не найден в каталоге"
+
+
+class ModuleAccessDeniedError(ForbiddenError):
+    """Источник отклонил ключ доступа модулей (GitLab вернул 401/403)."""
+
+    code = "module_access_denied"
+    default_message = "Ключ доступа к репозиторию модулей недействителен"
+
+
+class ModuleSourceUnavailableError(AppError):
+    """Источник модулей недоступен: сеть, таймаут или 5xx."""
+
+    code = "module_source_unavailable"
+    status_code = 502
+    default_message = "Репозиторий модулей недоступен, попробуйте позже"
+
+
+class ModuleIncompatibleError(ValidationFailedError):
+    """Манифест модуля не совместим с контрактом ядра."""
+
+    code = "module_incompatible"
+    default_message = "Модуль не совместим с текущей версией ядра"
+
+
+class ModuleNotInstalledError(ConflictError):
+    """Модуль ещё не установлен на проект."""
+
+    code = "module_not_installed"
+    default_message = "Модуль не установлен на проект"
+
+
+class ModuleDisabledError(NotFoundError):
+    """Модуль выключен: маршруты и ноды модуля недоступны."""
+
+    code = "module_disabled"
+    default_message = "Модуль не установлен или выключен"
+
+
 STATUS_TO_CODE = {
     400: "bad_request",
     401: "unauthenticated",

@@ -1,0 +1,176 @@
+"""Runtime модульной системы: guard-зависимости маршрутов, ноды и callback-кнопки.
+
+Ядро монтирует маршруты модуля при старте процесса, а доступность решает база:
+модуль установлен на проект (installed) и, для маршрутов ассистента, включён
+тумблером. Иначе — 404 module_disabled, без утечки данных модуля.
+"""
+
+import logging
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from typing import Any
+from uuid import UUID
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.errors import ModuleDisabledError
+from app.core.modules.models import AssistantModule, InstalledModule
+from app.core.modules.registry import ScenarioNodeExecutor, callback_route, module_store
+from app.core.modules.service import installed_or_raise
+from app.core.rbac import SessionDep
+from app.modules.assistants.models import Assistant
+from app.modules.assistants.service import get_assistant_or_404
+from app.modules.public_api.keys import ApiIdentityDep
+from app.modules.workspaces.models import Workspace
+from app.shared.enums import ModuleStatus
+
+logger = logging.getLogger(__name__)
+
+
+async def enabled_module_keys(
+    session: AsyncSession, workspace_id: UUID, assistant_id: UUID
+) -> set[str]:
+    """Ключи модулей, установленных на проект и включённых у ассистента."""
+    installed = await session.scalars(
+        select(InstalledModule.module_key).where(
+            InstalledModule.workspace_id == workspace_id,
+            InstalledModule.status == ModuleStatus.INSTALLED,
+        )
+    )
+    enabled = await session.scalars(
+        select(AssistantModule.module_key).where(
+            AssistantModule.assistant_id == assistant_id,
+            AssistantModule.enabled.is_(True),
+        )
+    )
+    return set(installed) & set(enabled)
+
+
+def require_module_installed(module_key: str) -> Callable[..., Awaitable[InstalledModule]]:
+    """Guard маршрутов уровня проекта: модуль установлен на проект."""
+
+    async def dependency(workspace_id: UUID, session: SessionDep) -> InstalledModule:
+        return await installed_or_raise(session, workspace_id, module_key)
+
+    return dependency
+
+
+def require_module_enabled(module_key: str) -> Callable[..., Awaitable[InstalledModule]]:
+    """Guard маршрутов ассистента: модуль установлен и включён у этого ассистента."""
+
+    async def dependency(
+        workspace_id: UUID, assistant_id: UUID, session: SessionDep
+    ) -> InstalledModule:
+        assistant = await get_assistant_or_404(
+            session, workspace_id=workspace_id, assistant_id=assistant_id
+        )
+        installed = await installed_or_raise(session, workspace_id, module_key)
+        enabled = await session.scalar(
+            select(AssistantModule).where(
+                AssistantModule.assistant_id == assistant.id,
+                AssistantModule.module_key == module_key,
+                AssistantModule.enabled.is_(True),
+            )
+        )
+        if enabled is None:
+            raise ModuleDisabledError(f"Модуль «{module_key}» выключен у ассистента")
+        return installed
+
+    return dependency
+
+
+def require_module_enabled_for_api(module_key: str) -> Callable[..., Awaitable[InstalledModule]]:
+    """Guard публичных маршрутов модуля: ассистент ключа включил модуль."""
+
+    async def dependency(identity: ApiIdentityDep, session: SessionDep) -> InstalledModule:
+        installed = await installed_or_raise(session, identity.workspace.id, module_key)
+        enabled = await session.scalar(
+            select(AssistantModule).where(
+                AssistantModule.assistant_id == identity.assistant.id,
+                AssistantModule.module_key == module_key,
+                AssistantModule.enabled.is_(True),
+            )
+        )
+        if enabled is None:
+            raise ModuleDisabledError(f"Модуль «{module_key}» выключен у ассистента")
+        return installed
+
+    return dependency
+
+
+async def scenario_node_executors(
+    session: AsyncSession, assistant: Assistant
+) -> dict[str, ScenarioNodeExecutor]:
+    """Исполнители нод включённых у ассистента модулей: тип ноды → хук."""
+    keys = await enabled_module_keys(session, assistant.workspace_id, assistant.id)
+    executors: dict[str, ScenarioNodeExecutor] = {}
+    for module in module_store.modules():
+        if module.key not in keys:
+            continue
+        for node_type, definition in module.scenario_nodes.items():
+            if definition.execute is not None:
+                executors[node_type] = definition.execute
+    return executors
+
+
+@dataclass
+class TelegramCallbackContext:
+    """Контекст обработчика кнопок модуля в Telegram."""
+
+    session: AsyncSession
+    assistant: Assistant
+    workspace: Workspace
+    client: Any
+    bot_user: Any
+    chat_id: int
+    cache: Any
+    settings: Any
+
+
+async def handle_telegram_callback(
+    *,
+    session: AsyncSession,
+    assistant: Assistant,
+    workspace: Workspace,
+    client: Any,
+    bot_user: Any,
+    chat_id: int,
+    data: str,
+    cache: Any,
+    settings: Any,
+    callback_id: str | None = None,
+) -> bool:
+    """Передаёт данные кнопки "mod:<key>:..." обработчику модуля.
+
+    Возвращает `True`, если данные принадлежат модулю. Выключенный модуль не
+    обрабатывает нажатие: диалог ядра ведёт себя как без модуля.
+    """
+    matched = callback_route(data)
+    if matched is None:
+        return False
+    module, route, payload = matched
+    keys = await enabled_module_keys(session, workspace.id, assistant.id)
+    if module.key not in keys:
+        logger.info("Кнопка модуля «%s» пришла при выключенном модуле", module.key)
+        return True
+    context = TelegramCallbackContext(
+        session=session,
+        assistant=assistant,
+        workspace=workspace,
+        client=client,
+        bot_user=bot_user,
+        chat_id=chat_id,
+        cache=cache,
+        settings=settings,
+    )
+    if callback_id is not None:
+        try:
+            await client.answer_callback_query(callback_id)
+        except Exception:  # погасить «часики» важнее, чем упасть на этом
+            logger.debug("Не удалось погасить callback_query %s", callback_id)
+    try:
+        await route.handler(context, payload)
+    except Exception:
+        logger.exception("Обработчик кнопки модуля «%s» упал", module.key)
+    return True

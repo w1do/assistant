@@ -21,6 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
 from app.core.errors import AppError
+from app.core.modules import runtime as module_runtime
 from app.modules.assistants.models import Assistant
 from app.modules.scenarios import repository
 from app.modules.scenarios.classifier import (
@@ -33,7 +34,7 @@ from app.modules.scenarios.classifier import (
 )
 from app.modules.scenarios.engine import EngineResult, NodeOutput, ScenarioEngine
 from app.modules.scenarios.schemas import AWAIT_INPUT_TTL_MINUTES, ScenarioGraph, parse_graph
-from app.modules.scenarios.state import DialogKey, RedisDialogStateStore
+from app.modules.scenarios.state import DialogKey, DialogStateStore, RedisDialogStateStore
 from app.modules.scenarios.triggers import TriggerMatch, match_triggers
 from app.modules.workspaces.models import Workspace
 from app.shared.cache import Cache
@@ -90,7 +91,7 @@ async def handle_scenario_message(ctx: ScenarioContext, text: str) -> ScenarioTu
         return None
 
     store = RedisDialogStateStore(ctx.cache)
-    engine = ScenarioEngine(store)
+    engine = await _engine(ctx, store)
     key = ctx.dialog_key
 
     state = await store.load(key)
@@ -170,7 +171,7 @@ async def handle_scenario_callback(ctx: ScenarioContext, data: str) -> ScenarioT
         return None
 
     store = RedisDialogStateStore(ctx.cache)
-    engine = ScenarioEngine(store)
+    engine = await _engine(ctx, store)
     key = ctx.dialog_key
     state = await store.load(key)
     if state is None:
@@ -192,6 +193,12 @@ async def handle_scenario_callback(ctx: ScenarioContext, data: str) -> ScenarioT
     return await _finish_turn(
         ctx, result, scenario_id=state.scenario_id, text=f"кнопка {button_id}"
     )
+
+
+async def _engine(ctx: ScenarioContext, store: DialogStateStore) -> ScenarioEngine:
+    """Движок с хуками нод модулей, включённых у ассистента."""
+    executors = await module_runtime.scenario_node_executors(ctx.session, ctx.assistant)
+    return ScenarioEngine(store, node_executors=executors, node_context=ctx)
 
 
 async def _load_candidates(session: AsyncSession, assistant: Assistant) -> list[ScenarioCandidate]:

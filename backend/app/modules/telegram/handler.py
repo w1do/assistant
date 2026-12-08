@@ -15,6 +15,8 @@ from app.core.errors import (
     LLMNotConfiguredError,
     TelegramError,
 )
+from app.core.modules import runtime as module_runtime
+from app.core.modules.registry import MODULE_CALLBACK_PREFIX
 from app.core.queue import JobQueue, safe_enqueue
 from app.modules.assistants.models import Assistant
 from app.modules.billing import service as billing
@@ -239,6 +241,24 @@ async def _handle_scenario_callback(
 
     bot_user = await _upsert_bot_user(session, assistant, user_payload)
     await session.commit()
+
+    if data.startswith(f"{MODULE_CALLBACK_PREFIX}:"):
+        # Кнопка модуля: обработчик модуля сам решает, что показать пользователю.
+        await module_runtime.handle_telegram_callback(
+            session=session,
+            assistant=assistant,
+            workspace=workspace,
+            client=client,
+            bot_user=bot_user,
+            chat_id=chat_id,
+            data=data,
+            cache=deps.cache,
+            settings=settings,
+            callback_id=callback.get("id"),
+        )
+        await _maybe_enqueue_tagging(deps, bot_user, settings)
+        return
+
     quote: billing.PriceQuote | None = None
     if settings.billing_enforced:
         try:

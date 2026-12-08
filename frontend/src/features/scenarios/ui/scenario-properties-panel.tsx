@@ -25,6 +25,7 @@ import {
   addNodeButton,
   applyNodeRole,
   buttonIdFromHandle,
+  isCoreBuilderNodeType,
   removeEdges,
   removeNodeButton,
   removeNodes,
@@ -83,27 +84,36 @@ function NodeSection({
 
       <div className="space-y-2">
         <Label htmlFor="scenario-node-role">Роль ноды</Label>
-        <Select
-          value={node.type}
-          disabled={!canManage}
-          onValueChange={(value) => {
-            if (isBuilderNodeType(value)) {
-              commit((graph) => applyNodeRole(graph, node.id, value))
-            }
-          }}
-        >
-          <SelectTrigger id="scenario-node-role" className="w-full">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            {ROLE_OPTIONS.map((option) => (
-              <SelectItem key={option.value} value={option.value}>
-                {option.label}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-        <FieldHint className="mt-0">{ROLE_HINTS[node.type]}</FieldHint>
+        {isCoreBuilderNodeType(node.type) ? (
+          <>
+            <Select
+              value={node.type}
+              disabled={!canManage}
+              onValueChange={(value) => {
+                if (isBuilderNodeType(value)) {
+                  commit((graph) => applyNodeRole(graph, node.id, value))
+                }
+              }}
+            >
+              <SelectTrigger id="scenario-node-role" className="w-full">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {ROLE_OPTIONS.map((option) => (
+                  <SelectItem key={option.value} value={option.value}>
+                    {option.label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            <FieldHint className="mt-0">{ROLE_HINTS[node.type]}</FieldHint>
+          </>
+        ) : (
+          <FieldHint className="mt-0">
+            Нода модуля «{node.type}»: её данные правятся в самой ноде, роль ядра к ней не
+            применяется.
+          </FieldHint>
+        )}
       </div>
 
       <div className="space-y-2">

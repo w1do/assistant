@@ -9,6 +9,8 @@ from arq.connections import RedisSettings
 from app.core.config import get_settings
 from app.core.db import dispose_engine
 from app.core.logging import configure_logging
+from app.core.modules import loader as modules_loader
+from app.core.modules.registry import module_store
 from app.shared.vector.qdrant_store import QdrantVectorStore
 from app.workers.context import build_worker_deps
 from app.workers.tasks import (
@@ -26,6 +28,9 @@ from app.workers.tasks import (
 )
 
 logger = logging.getLogger(__name__)
+
+# Задачи модулей регистрируются при старте реестра: WorkerSettings собирает их ниже.
+modules_loader.ensure_modules_loaded()
 
 
 async def startup(ctx: dict) -> None:
@@ -55,6 +60,7 @@ class WorkerSettings:
         process_api_request,
         tag_bot_user,
         send_broadcast,
+        *module_store.arq_functions(),
     ]
     cron_jobs: ClassVar[list] = [
         cron(cleanup_expired_tokens, minute=5),
@@ -63,6 +69,7 @@ class WorkerSettings:
         cron(recover_stale_broadcasts, minute=set(range(0, 60, 5))),
         # Зависшие задачи API: pending/processing дольше api_task_ttl_minutes
         cron(fail_stale_api_tasks, minute=set(range(0, 60, 5))),
+        *module_store.cron_jobs(),
     ]
     on_startup = startup
     on_shutdown = shutdown

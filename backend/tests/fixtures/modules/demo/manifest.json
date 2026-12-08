@@ -1,0 +1,12 @@
+{
+  "key": "demo",
+  "name": "Демо-модуль",
+  "description": "Тестовый модуль каркаса: маршрут панели, нода сценария и кнопка Telegram",
+  "version": "1.0.0",
+  "core_api": 1,
+  "backend": "module.py",
+  "migrations": "migrations",
+  "scenario_nodes": ["demo"],
+  "frontend": "demo",
+  "permissions": []
+}

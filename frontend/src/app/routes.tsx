@@ -22,6 +22,9 @@ const WorkspacePage = lazy(() =>
 const AssistantPage = lazy(() =>
   import('@/pages/assistant').then((module) => ({ default: module.AssistantPage })),
 )
+const ModulesPage = lazy(() =>
+  import('@/pages/modules').then((module) => ({ default: module.ModulesPage })),
+)
 const ScenarioPage = lazy(() =>
   import('@/pages/scenario').then((module) => ({ default: module.ScenarioPage })),
 )
@@ -59,6 +62,7 @@ export function AppRoutes() {
               path="/workspaces/:workspaceId/assistants/:assistantId"
               element={<AssistantPage />}
             />
+            <Route path="/workspaces/:workspaceId/modules" element={<ModulesPage />} />
             <Route
               path="/workspaces/:workspaceId/scenarios/:scenarioId"
               element={<ScenarioPage />}

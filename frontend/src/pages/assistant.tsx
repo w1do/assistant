@@ -3,6 +3,7 @@ import {
   BookOpen,
   FlaskConical,
   KeyRound,
+  Puzzle,
   RefreshCw,
   Repeat,
   ScrollText,
@@ -14,6 +15,7 @@ import {
   Workflow,
 } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
+import { Suspense, type ComponentType } from 'react'
 import { Link, useParams, useSearchParams } from 'react-router-dom'
 
 import {
@@ -31,9 +33,17 @@ import { TelegramTestButton } from '@/features/assistants/ui/telegram-test-butto
 import { AssistantBroadcastsPanel } from '@/features/engagement/ui/assistant-broadcasts-panel'
 import { AssistantUsersPanel } from '@/features/engagement/ui/assistant-users-panel'
 import { AssistantKnowledgePanel } from '@/features/knowledge/ui/assistant-knowledge-panel'
+import { useAssistantModules } from '@/features/modules/hooks'
+import { AssistantModulesPanel } from '@/features/modules/ui/assistant-modules-panel'
 import { AssistantScenariosPanel } from '@/features/scenarios/ui/assistant-scenarios-panel'
 import { RequestLogsPanel } from '@/features/request-logs/ui/request-logs-panel'
 import { useWorkspace } from '@/features/workspaces/hooks'
+import {
+  collectAssistantTabs,
+  registeredModules,
+  selectModules,
+  type ModuleAssistantSettingsProps,
+} from '@/modules'
 import { getErrorMessage } from '@/shared/api/errors'
 import { cn } from '@/shared/lib/cn'
 import { Badge } from '@/shared/ui/badge'
@@ -43,7 +53,13 @@ import { GlassCard } from '@/shared/ui/glass-card'
 import { Skeleton } from '@/shared/ui/skeleton'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/shared/ui/tabs'
 
-const ALL_TABS = [
+interface AssistantTab {
+  value: string
+  label: string
+  icon: LucideIcon
+}
+
+const ALL_TABS: AssistantTab[] = [
   { value: 'settings', label: 'Настройки', icon: Settings2 },
   { value: 'scenarios', label: 'Сценарии', icon: Workflow },
   { value: 'knowledge', label: 'База знаний', icon: BookOpen },
@@ -53,13 +69,18 @@ const ALL_TABS = [
   { value: 'logs', label: 'Журнал запросов', icon: ScrollText },
   { value: 'test', label: 'Тест', icon: FlaskConical },
   { value: 'reactivation', label: 'Реактивация', icon: Repeat },
-] as const
+  { value: 'modules', label: 'Модули', icon: Puzzle },
+]
 
-type TabValue = (typeof ALL_TABS)[number]['value']
-
-function isTabValue(value: string | null): value is TabValue {
-  return ALL_TABS.some((tab) => tab.value === value)
-}
+/** Секции настроек модулей из фронтенд-реестра: ключ модуля → компонент. */
+const MODULE_SETTINGS_SECTIONS: Record<
+  string,
+  ComponentType<ModuleAssistantSettingsProps>
+> = Object.fromEntries(
+  registeredModules.flatMap((module) =>
+    module.assistantSettings ? [[module.key, module.assistantSettings] as const] : [],
+  ),
+)
 
 function SectionHeading({
   icon: Icon,
@@ -109,6 +130,7 @@ export function AssistantPage() {
 
   const workspaceQuery = useWorkspace(workspaceId)
   const assistantQuery = useAssistant(workspaceId, assistantId)
+  const assistantModulesQuery = useAssistantModules(workspaceId, assistantId)
 
   const requestedTab = searchParams.get('tab')
 
@@ -177,10 +199,19 @@ export function AssistantPage() {
     : ALL_TABS.filter(
         (tab) => tab.value !== 'users' && tab.value !== 'broadcasts' && tab.value !== 'api',
       )
-  const activeTab: TabValue =
-    isTabValue(requestedTab) && availableTabs.some((tab) => tab.value === requestedTab)
-      ? requestedTab
-      : 'settings'
+  const enabledModuleKeys = (assistantModulesQuery.data ?? [])
+    .filter((module) => module.enabled)
+    .map((module) => module.key)
+  const moduleTabs = collectAssistantTabs(
+    selectModules(registeredModules, enabledModuleKeys),
+    ALL_TABS.map((tab) => tab.value),
+  )
+  const tabs: { value: string; label: string; icon?: LucideIcon }[] = [
+    ...availableTabs,
+    ...moduleTabs.map((tab) => ({ value: tab.id, label: tab.label })),
+  ]
+  const activeTab =
+    requestedTab && tabs.some((tab) => tab.value === requestedTab) ? requestedTab : 'settings'
 
   return (
     <div className="space-y-7">
@@ -244,13 +275,13 @@ export function AssistantPage() {
 
       <Tabs value={activeTab} onValueChange={handleTabChange} className="space-y-5">
         <TabsList className="h-auto! w-full flex-nowrap justify-start gap-1 overflow-x-auto rounded-2xl border border-white/8 bg-white/[0.04] p-1.5 backdrop-blur-xl">
-          {availableTabs.map((tab) => (
+          {tabs.map((tab) => (
             <TabsTrigger
               key={tab.value}
               value={tab.value}
               className="flex-none gap-2 rounded-xl px-3 py-2"
             >
-              <tab.icon className="size-4" aria-hidden />
+              {tab.icon ? <tab.icon className="size-4" aria-hidden /> : null}
               {tab.label}
             </TabsTrigger>
           ))}
@@ -392,6 +423,36 @@ export function AssistantPage() {
             />
           </GlassCard>
         </TabsContent>
+
+        <TabsContent value="modules">
+          <GlassCard className="p-6">
+            <SectionHeading
+              icon={Puzzle}
+              title="Модули"
+              description="Модули, установленные на проект, и включение их у этого ассистента. При выключении данные модуля сохраняются."
+            />
+            <AssistantModulesPanel
+              workspaceId={workspaceId}
+              assistantId={assistant.id}
+              canEdit={canManage}
+              settingsComponents={MODULE_SETTINGS_SECTIONS}
+            />
+          </GlassCard>
+        </TabsContent>
+
+        {moduleTabs.map((tab) => (
+          <TabsContent key={tab.id} value={tab.id}>
+            <GlassCard className="p-6">
+              <Suspense fallback={<Skeleton className="h-48 rounded-2xl" />}>
+                <tab.component
+                  workspaceId={workspaceId}
+                  assistantId={assistant.id}
+                  canEdit={canManage}
+                />
+              </Suspense>
+            </GlassCard>
+          </TabsContent>
+        ))}
       </Tabs>
     </div>
   )

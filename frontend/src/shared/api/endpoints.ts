@@ -12,6 +12,15 @@ export const endpoints = {
     byToken: (token: string) => `/invites/${encodeURIComponent(token)}`,
     accept: (token: string) => `/invites/${encodeURIComponent(token)}/accept`,
   },
+  modules: {
+    catalog: (workspaceId: string) => `/workspaces/${workspaceId}/modules`,
+    module: (workspaceId: string, moduleKey: string) =>
+      `/workspaces/${workspaceId}/modules/${encodeURIComponent(moduleKey)}`,
+    assistantModules: (workspaceId: string, assistantId: string) =>
+      `/workspaces/${workspaceId}/assistants/${assistantId}/modules`,
+    assistantModule: (workspaceId: string, assistantId: string, moduleKey: string) =>
+      `/workspaces/${workspaceId}/assistants/${assistantId}/modules/${encodeURIComponent(moduleKey)}`,
+  },
   workspaces: {
     list: '/workspaces',
     byId: (workspaceId: string) => `/workspaces/${workspaceId}`,

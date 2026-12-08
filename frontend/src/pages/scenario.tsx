@@ -1,10 +1,13 @@
 import { ArrowLeft, Lock, RefreshCw, TriangleAlert, Workflow } from 'lucide-react'
+import { useMemo } from 'react'
 import { Link, useParams } from 'react-router-dom'
 
 import { scenarioStatusLabels } from '@/entities/scenario'
+import { useWorkspaceModules } from '@/features/modules/hooks'
 import { useScenario } from '@/features/scenarios/hooks'
 import { ScenarioCanvas } from '@/features/scenarios/ui/scenario-canvas'
 import { useWorkspace } from '@/features/workspaces/hooks'
+import { collectScenarioNodes, registeredModules, selectModules } from '@/modules'
 import { getErrorMessage } from '@/shared/api/errors'
 import { formatDateTime } from '@/shared/lib/format'
 import { Badge } from '@/shared/ui/badge'
@@ -37,6 +40,19 @@ export function ScenarioPage() {
 
   const workspaceQuery = useWorkspace(workspaceId)
   const scenarioQuery = useScenario(workspaceId, scenarioId)
+  const modulesQuery = useWorkspaceModules(workspaceId)
+
+  /**
+   * Ноды модулей берутся из установленных на проект: сценарий принадлежит проекту,
+   * а не ассистенту, поэтому сохранённая нода должна рисоваться в любом случае.
+   */
+  const moduleNodes = useMemo(() => {
+    const installedKeys = (modulesQuery.data ?? [])
+      .filter((module) => module.installed?.status === 'installed')
+      .map((module) => module.key)
+
+    return collectScenarioNodes(selectModules(registeredModules, installedKeys))
+  }, [modulesQuery.data])
 
   if (!workspaceId || !scenarioId) {
     return (
@@ -150,6 +166,7 @@ export function ScenarioPage() {
         workspaceId={workspaceId}
         scenario={scenario}
         canManage={canManage}
+        moduleNodes={moduleNodes}
       />
     </div>
   )

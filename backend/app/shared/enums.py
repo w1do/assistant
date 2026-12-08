@@ -60,6 +60,22 @@ class Channel(StrEnum):
     MAX = "max"
 
 
+class ModuleSource(StrEnum):
+    """Откуда взят пакет модуля: локальный каталог или закрытый GitLab."""
+
+    LOCAL = "local"
+    GITLAB = "gitlab"
+
+
+class ModuleStatus(StrEnum):
+    """Статус установки модуля на проект."""
+
+    INSTALLING = "installing"
+    INSTALLED = "installed"
+    FAILED = "failed"
+    UNINSTALLED = "uninstalled"
+
+
 class RequestStatus(StrEnum):
     """Статус обработки запроса к ассистенту и асинхронной задачи по task_id."""
 

@@ -6,6 +6,7 @@
 на broadcasts.created_by_id → users.id).
 """
 
+from app.core.modules.models import AssistantModule, InstalledModule
 from app.modules.assistants.models import Assistant
 from app.modules.auth.models import EmailConfirmationToken, RefreshToken
 from app.modules.billing.models import (
@@ -32,6 +33,7 @@ from app.modules.workspaces.models import Invite, Membership, Workspace
 __all__ = [
     "ApiKey",
     "Assistant",
+    "AssistantModule",
     "BalanceTransaction",
     "BillingSetting",
     "BotUser",
@@ -40,6 +42,7 @@ __all__ = [
     "Conversation",
     "Document",
     "EmailConfirmationToken",
+    "InstalledModule",
     "IntentLog",
     "Invite",
     "Membership",

@@ -1,5 +1,5 @@
 import type { LucideIcon } from 'lucide-react'
-import { BookOpen, Bot, LayoutGrid, Send, ShieldCheck, Users, Workflow } from 'lucide-react'
+import { BookOpen, Bot, LayoutGrid, Puzzle, Send, ShieldCheck, Users, Workflow } from 'lucide-react'
 import { Link, NavLink, useLocation, useParams, useSearchParams } from 'react-router-dom'
 
 import { useAuth } from '@/features/auth/auth-context'
@@ -91,12 +91,15 @@ export function AppSidebar({ onNavigate }: { onNavigate?: () => void }) {
   const activeTab = searchParams.get('tab')
   const isAssistantPage = location.pathname.includes('/assistants/')
   const isScenarioPage = location.pathname.includes('/scenarios/')
+  const isModulesPage = location.pathname.endsWith('/modules')
   const assistantsActive =
     Boolean(workspaceId) &&
     !isScenarioPage &&
+    !isModulesPage &&
     (isAssistantPage ? activeTab !== 'knowledge' : !activeTab || activeTab === 'assistants')
   const scenariosActive = Boolean(workspaceId) && (isScenarioPage || activeTab === 'scenarios')
   const knowledgeActive = Boolean(workspaceId) && activeTab === 'knowledge'
+  const modulesActive = Boolean(workspaceId) && isModulesPage
   const usersActive = Boolean(workspaceId) && activeTab === 'users'
   const broadcastsActive = Boolean(workspaceId) && activeTab === 'broadcasts'
   const assistantBase =
@@ -163,6 +166,13 @@ export function AppSidebar({ onNavigate }: { onNavigate?: () => void }) {
             label="База знаний"
             to={workspaceId ? `/workspaces/${workspaceId}?tab=knowledge` : null}
             active={knowledgeActive}
+            onNavigate={onNavigate}
+          />
+          <WorkspaceNavItem
+            icon={Puzzle}
+            label="Модули"
+            to={workspaceId ? `/workspaces/${workspaceId}/modules` : null}
+            active={modulesActive}
             onNavigate={onNavigate}
           />
           {canManageEngagement ? (

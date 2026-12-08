@@ -44,6 +44,11 @@ x-backend-env: &backend-env
   RATE_LIMIT_REQUESTS: ${RATE_LIMIT_REQUESTS:-10}
   RATE_LIMIT_WINDOW_SECONDS: ${RATE_LIMIT_WINDOW_SECONDS:-60}
   BILLING_ENFORCED: ${BILLING_ENFORCED:-true}
+  MODULES_LOCAL_DIR: ${MODULES_LOCAL_DIR:-modules}
+  MODULES_GITLAB_URL: ${MODULES_GITLAB_URL:-}
+  MODULES_GITLAB_TOKEN: ${MODULES_GITLAB_TOKEN:-}
+  MODULES_GITLAB_GROUP: ${MODULES_GITLAB_GROUP:-}
+  MODULES_CACHE_DIR: ${MODULES_CACHE_DIR:-var/modules}
   TAGGING_EVERY_MESSAGES: ${TAGGING_EVERY_MESSAGES:-5}
   TAGGING_COOLDOWN_SECONDS: ${TAGGING_COOLDOWN_SECONDS:-3600}
   BROADCAST_MAX_PER_HOUR: ${BROADCAST_MAX_PER_HOUR:-1}
@@ -146,6 +151,7 @@ services:
         condition: service_completed_successfully
     volumes:
       - media_data:/app/media
+      - modules_data:/app/var/modules
     healthcheck:
       test:
         [
@@ -181,6 +187,7 @@ services:
         condition: service_completed_successfully
     volumes:
       - media_data:/app/media
+      - modules_data:/app/var/modules
     healthcheck:
       # arq --check проверяет, что воркер жив и отвечает через Redis.
       test: ["CMD", "arq", "--check", "app.workers.main.WorkerSettings"]
@@ -222,3 +229,4 @@ volumes:
   redis_data:
   qdrant_data:
   media_data:
+  modules_data:

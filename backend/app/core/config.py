@@ -79,6 +79,14 @@ class Settings(BaseSettings):
     # Лимит запросов одного ключа публичного API в минуту
     public_api_rate_limit_per_minute: int = 60
 
+    # Модули: локальный каталог пакетов, закрытый GitLab и кэш артефактов.
+    # Путь локального каталога считается от рабочего каталога backend (backend/modules).
+    modules_local_dir: str = "modules"
+    modules_gitlab_url: str = ""
+    modules_gitlab_token: SecretStr | None = None
+    modules_gitlab_group: str = ""
+    modules_cache_dir: str = "var/modules"
+
     # Вовлечение
     tagging_every_messages: int = 5
     tagging_cooldown_seconds: int = 3600

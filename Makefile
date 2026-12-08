@@ -11,6 +11,7 @@ logs: ## смотреть логи
 
 migrate: ## применить миграции Alembic
 	cd backend && uv run alembic upgrade head
+	cd backend && uv run python -m app.core.modules.migrate
 
 revision: ## создать миграцию: make revision m="add table"
 	cd backend && uv run alembic revision --autogenerate -m "$(m)"
