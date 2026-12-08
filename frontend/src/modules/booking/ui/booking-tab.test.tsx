@@ -5,7 +5,7 @@ import { setupServer } from 'msw/node'
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
 
 import { browserTimezone } from '../model/schedule'
-import { fromDateTimeInZone, todayDateKey } from '../model/week'
+import { addMinutes, fromDateTimeInZone, todayDateKey } from '../model/week'
 import { BookingTab } from './booking-tab'
 import { slotStatusStyles } from './status-styles'
 
@@ -21,8 +21,21 @@ afterAll(() => server.close())
 
 const TODAY = todayDateKey(browserTimezone())
 
+/** Идентификаторы в контракте модуля — UUID: строки вида `s-free` backend отверг бы. */
+const FREE_SLOT_ID = '2c1f5a6e-1111-4a2b-9c3d-000000000001'
+const PENDING_SLOT_ID = '2c1f5a6e-1111-4a2b-9c3d-000000000002'
+const BUSY_SLOT_ID = '2c1f5a6e-1111-4a2b-9c3d-000000000003'
+const CLOSED_SLOT_ID = '2c1f5a6e-1111-4a2b-9c3d-000000000004'
+const APPOINTMENT_ID = '9b7d0f42-2222-4c3e-8a1b-000000000001'
+const CONFIRMED_APPOINTMENT_ID = '9b7d0f42-2222-4c3e-8a1b-000000000002'
+
 function at(time: string): string {
   return fromDateTimeInZone(TODAY, time, TZ).toISOString()
+}
+
+/** Слот по графику: шаг 60 минут, как у настроек по умолчанию. */
+function slotEndsAt(time: string): string {
+  return addMinutes(fromDateTimeInZone(TODAY, time, TZ), 60).toISOString()
 }
 
 function slotDto(
@@ -34,7 +47,7 @@ function slotDto(
   return {
     id,
     starts_at: at(time),
-    ends_at: at(time),
+    ends_at: slotEndsAt(time),
     status,
     source: 'grid',
     appointment,
@@ -44,34 +57,34 @@ function slotDto(
 const SLOTS = {
   timezone: TZ,
   items: [
-    slotDto('s-free', '10:00', 'free'),
-    slotDto('s-pending', '12:00', 'pending', {
-      id: 'ap1',
+    slotDto(FREE_SLOT_ID, '10:00', 'free'),
+    slotDto(PENDING_SLOT_ID, '12:00', 'pending', {
+      id: APPOINTMENT_ID,
       status: 'pending',
       client_name: 'Анна',
       client_contact: '+7 999 000-00-00',
       client_channel: 'telegram',
     }),
-    slotDto('s-busy', '14:00', 'busy', {
-      id: 'ap2',
+    slotDto(BUSY_SLOT_ID, '14:00', 'busy', {
+      id: CONFIRMED_APPOINTMENT_ID,
       status: 'confirmed',
       client_name: 'Игорь',
       client_contact: '+7 999 111-11-11',
       client_channel: 'api',
     }),
-    slotDto('s-closed', '16:00', 'closed'),
+    slotDto(CLOSED_SLOT_ID, '16:00', 'closed'),
   ],
 }
 
 const APPOINTMENTS = {
   items: [
     {
-      id: 'ap1',
+      id: APPOINTMENT_ID,
       status: 'pending',
       client_name: 'Анна',
       client_contact: '+7 999 000-00-00',
       client_channel: 'telegram',
-      slot: { id: 's-pending', starts_at: at('12:00'), ends_at: at('12:00') },
+      slot: { id: PENDING_SLOT_ID, starts_at: at('12:00'), ends_at: slotEndsAt('12:00') },
       pending_slot: null,
       comment: 'Хочу короткую стрижку',
       created_at: '2026-03-01T08:00:00.000Z',
@@ -119,17 +132,17 @@ describe('вкладка «Записи»', () => {
 
     expect((await screen.findAllByText('Анна')).length).toBeGreaterThan(0)
 
-    const pendingCell = container.querySelector('[data-slot-id="s-pending"]')
+    const pendingCell = container.querySelector(`[data-slot-id="${PENDING_SLOT_ID}"]`)
     expect(pendingCell).not.toBeNull()
     expect(pendingCell).toHaveAttribute('data-status', 'pending')
     expect(pendingCell?.className).toContain(slotStatusStyles.pending.cell)
     expect(within(pendingCell as HTMLElement).getByText('+7 999 000-00-00')).toBeInTheDocument()
 
-    const freeCell = container.querySelector('[data-slot-id="s-free"]')
+    const freeCell = container.querySelector(`[data-slot-id="${FREE_SLOT_ID}"]`)
     expect(freeCell).toHaveAttribute('data-status', 'free')
     expect(freeCell?.className).toContain(slotStatusStyles.free.cell)
 
-    const closedCell = container.querySelector('[data-slot-id="s-closed"]')
+    const closedCell = container.querySelector(`[data-slot-id="${CLOSED_SLOT_ID}"]`)
     expect(closedCell?.className).toContain(slotStatusStyles.closed.cell)
 
     for (const label of ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс']) {

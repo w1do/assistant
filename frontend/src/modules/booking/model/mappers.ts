@@ -19,7 +19,7 @@ export interface SlotAppointmentDto {
   id: string
   status: string
   client_name: string
-  client_contact: string
+  client_contact: string | null
   client_channel: string
 }
 
@@ -47,7 +47,7 @@ export interface AppointmentDto {
   id: string
   status: string
   client_name: string
-  client_contact: string
+  client_contact: string | null
   client_channel: string
   slot: AppointmentSlotDto
   pending_slot: AppointmentSlotDto | null

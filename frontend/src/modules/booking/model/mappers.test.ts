@@ -64,7 +64,7 @@ describe('статус и событие «Завершена»', () => {
       kind: 'completed',
       actor: 'system',
       actor_user_id: null,
-      payload: null,
+      payload: {},
       created_at: '2026-03-10T07:00:00.000Z',
     })
 
