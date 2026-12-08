@@ -50,6 +50,7 @@
 | `frontend/src/modules/index.ts` | Список подключённых фронтенд-модулей |
 | `frontend/src/features/modules/` | API, хуки и панели каталога и тумблеров |
 | `frontend/src/pages/modules.tsx` | Страница «Модули» проекта |
+| `frontend/src/pages/module-page.tsx` | Страница модуля уровня проекта: компонент по ключам из адреса или заглушка |
 
 ## 3. Переменные окружения
 
@@ -151,19 +152,50 @@ API отдаёт его в карточках каталога и ассисте
 ключу модуля. Модуль подключается одной строкой в `frontend/src/modules/index.ts`;
 контракт — `FrontendModule` в `modules/registry.ts`:
 
+- `icon` — необязательная иконка модуля в навигации панели (`LucideIcon`); без неё ядро
+  рисует `Puzzle`;
 - `assistantTabs` — вкладка карточки ассистента (`ModuleAssistantTabProps`:
   `workspaceId`, `assistantId`, `canEdit`);
 - `assistantSettings` — секция настроек во вкладке «Модули» ассистента
   (`ModuleAssistantSettingsProps`, включая `settings` и `onSave`);
 - `scenarioNodes` — нода в палитре конструктора: компонент холста, `createData`, редактор
   данных и подпись в палитре;
-- `workspacePages` — страницы уровня проекта: поле объявлено в контракте, но в
-  `frontend/src/app/routes.tsx` ещё не подключено, поэтому ни один модуль его не использует.
+- `workspacePages` — страницы уровня проекта (`ModuleWorkspacePage`: `id`, `label`, `path`,
+  `component`). Модуль объявляет путь с подстановкой `:workspaceId` (в «Записях» —
+  `/workspaces/:workspaceId/m/booking/calendar`), а панель открывает страницу маршрутом
+  `/workspaces/:workspaceId/m/:moduleKey/:pageKey` (`frontend/src/app/routes.tsx`);
+  `pageKey` — это `id` страницы. Рендерит страницу
+  `frontend/src/pages/module-page.tsx`: модуль не установлен на проект или страницы нет в
+  сборке — заглушка «Страница модуля недоступна» со ссылкой на каталог модулей, в адресе
+  нет ключей — «Страница модуля не найдена».
 
 Видимость решают данные API: вкладки — только у ассистентов с включённым модулем
-(`frontend/src/pages/assistant.tsx`, `enabledModuleKeys`), ноды — у проектов, где модуль
-установлен (`frontend/src/pages/scenario.tsx`, статус `installed`). Пересечения с
-вкладками и нодами ядра отсекаются (`collectAssistantTabs`, `collectScenarioNodes`).
+(`frontend/src/pages/assistant.tsx`, `enabledModuleKeys`), ноды и страницы проекта — у
+проектов, где модуль установлен (`frontend/src/pages/scenario.tsx`, статус `installed`;
+`collectModuleNavigation`). Пересечения с вкладками и нодами ядра отсекаются
+(`collectAssistantTabs`, `collectScenarioNodes`).
+
+Модуль попадает в группу «Модули» боковой панели, когда выполнены три условия: он
+установлен на проект (статус `installed`), есть в сборке панели и объявил хотя бы одну
+страницу в `workspacePages`. Пункты группы собирает
+`frontend/src/widgets/app-shell/app-sidebar.tsx` (`collectModuleNavigation`,
+`workspacePageHref`), имя пункта берётся из карточки модуля в API, адрес — подстановкой
+`:workspaceId` в `path` страницы. Если установленных модулей нет, группа показывает пункт
+«Подключить модуль» со ссылкой на каталог.
+
+Навигация панели разбита на группы «Основное», «Модули» и «Системные»; в «Системных» —
+«Каталог модулей» и «Админ-панель» у super-admin. Свёрнутость групп запоминается в
+`localStorage` под ключом `assistant-platform:nav-sections`, раскрытие самого модуля —
+ключом `module:<key>` (`frontend/src/widgets/app-shell/use-nav-sections.ts`). Открытая
+страница модуля держит группу и свой пункт раскрытыми, даже если их свернули раньше.
+
+Вкладки карточки ассистента показывает `frontend/src/pages/assistant-tabs.tsx`: основные
+всегда видны («Настройки», «Сценарии», «База знаний», «Пользователи», «Рассылки»),
+вкладки включённых модулей — в меню «Модули ▾» вместе с пунктом «Настройка модулей»,
+служебные («API-доступ», «Журнал запросов», «Тест», «Реактивация») — в меню «Ещё ▾».
+У редактора нет «Пользователей», «Рассылок» и «API-доступа». Горизонтального скролла нет,
+значения вкладок в адресе (`?tab=`) прежние, включая `modules`; активная вкладка из меню
+подписана на кнопке этого меню.
 
 ## 5. Жизненный цикл
 
