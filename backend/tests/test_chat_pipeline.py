@@ -7,7 +7,6 @@ from app.core.config import get_settings
 from app.modules.chat.prompts import (
     HUMAN_TRANSFER_REPLY,
     NEUTRAL_NO_LLM,
-    UNCERTAIN_NOTE,
 )
 from tests.conftest import (
     VALID_BOT_TOKEN,
@@ -87,6 +86,7 @@ async def test_relevant_answer_with_sources(
     assert "Помощник" in system_prompt
     assert "Доставка занимает 2–5 дней." in system_prompt
     assert "по-русски" in system_prompt
+    assert "строго по теме вопроса пользователя" in system_prompt
     assert chat.messages[-1][1] == {"role": "user", "content": "Здравствуйте"}
 
 
@@ -110,8 +110,12 @@ async def test_low_score_gives_fallback(
     )
     body = response.json()
     assert body["fallback"] is True
-    assert body["answer"].endswith(UNCERTAIN_NOTE)
+    assert body["answer"] == "Похоже, что доставка занимает около недели."
+    assert "администратор" not in body["answer"]
     assert body["sources"][0]["filename"] == "old.txt"
+    system_prompt = chat.messages[-1][0]["content"]
+    assert "Ответь по смыслу вопроса" in system_prompt
+    assert "без упоминания базы знаний" in system_prompt
 
 
 async def test_no_knowledge_base_answers_by_prompt(

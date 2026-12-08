@@ -2,6 +2,7 @@ import {
   ArrowLeft,
   BookOpen,
   FlaskConical,
+  Inbox,
   KeyRound,
   Puzzle,
   RefreshCw,
@@ -33,6 +34,7 @@ import { TelegramTestButton } from '@/features/assistants/ui/telegram-test-butto
 import { AssistantBroadcastsPanel } from '@/features/engagement/ui/assistant-broadcasts-panel'
 import { AssistantUsersPanel } from '@/features/engagement/ui/assistant-users-panel'
 import { AssistantKnowledgePanel } from '@/features/knowledge/ui/assistant-knowledge-panel'
+import { LeadsPanel } from '@/features/leads/ui/leads-panel'
 import { useAssistantModules } from '@/features/modules/hooks'
 import { AssistantModulesPanel } from '@/features/modules/ui/assistant-modules-panel'
 import { AssistantScenariosPanel } from '@/features/scenarios/ui/assistant-scenarios-panel'
@@ -67,6 +69,7 @@ const CORE_TABS: AssistantTab[] = [
   { value: 'scenarios', label: 'Сценарии', icon: Workflow },
   { value: 'knowledge', label: 'База знаний', icon: BookOpen },
   { value: 'users', label: 'Пользователи', icon: Users },
+  { value: 'leads', label: 'Заявки', icon: Inbox },
   { value: 'broadcasts', label: 'Рассылки', icon: Send },
 ]
 
@@ -358,6 +361,21 @@ export function AssistantPage() {
               description="База пользователей Telegram, теги, статус блокировки и история диалогов."
             />
             <AssistantUsersPanel
+              workspaceId={workspaceId}
+              assistantId={assistant.id}
+              canManage={canManage}
+            />
+          </GlassCard>
+        </TabsContent>
+
+        <TabsContent value="leads">
+          <GlassCard className="p-6">
+            <SectionHeading
+              icon={Inbox}
+              title="Заявки клиентов"
+              description="Заявки из диалога и сценариев: контакт, услуга и удобное время. Карточка уходит администраторам бота, повторную отправку и решение принимает администратор проекта."
+            />
+            <LeadsPanel
               workspaceId={workspaceId}
               assistantId={assistant.id}
               canManage={canManage}

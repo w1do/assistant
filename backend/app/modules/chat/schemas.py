@@ -5,7 +5,13 @@ from uuid import UUID
 
 from pydantic import Field
 
-from app.shared.enums import Channel, MessageRole, RequestStatus, WebhookStatus
+from app.shared.enums import (
+    Channel,
+    LeadDeliveryStatus,
+    MessageRole,
+    RequestStatus,
+    WebhookStatus,
+)
 from app.shared.schemas import APIModel
 
 
@@ -30,6 +36,9 @@ class TestChatResponse(APIModel):
     sources: list[ChatSourceRead] = Field(default_factory=list)
     fallback: bool = False
     escalated: bool = False
+    # Заявка, созданная в тест-чате: админам она не отправляется, её видно в панели.
+    lead_id: UUID | None = None
+    lead_delivery_status: LeadDeliveryStatus | None = None
 
 
 class TestTelegramFailure(APIModel):

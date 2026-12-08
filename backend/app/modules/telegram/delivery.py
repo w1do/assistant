@@ -11,17 +11,25 @@ from app.core.errors import TelegramError
 from app.modules.assistants.models import Assistant
 from app.modules.chat import repository as chat_repository
 from app.modules.chat.escalation import EscalationOutcome, notify_admins
-from app.modules.chat.prompts import HUMAN_TRANSFER_REPEAT_REPLY, HUMAN_TRANSFER_UNAVAILABLE
+from app.modules.chat.lead_guard import claims_lead_sent, has_substance, strip_lead_claims
+from app.modules.chat.prompts import (
+    HUMAN_TRANSFER_REPEAT_REPLY,
+    HUMAN_TRANSFER_UNAVAILABLE,
+    LEAD_NOT_DELIVERED_REPLY,
+)
 from app.modules.engagement.models import BotUser
 from app.modules.orchestrator.dto import AssistantReply, ReplyPart
 from app.modules.scenarios.runtime import CALLBACK_PREFIX
 from app.modules.telegram.client import TelegramClient
 from app.shared.cache import Cache
-from app.shared.enums import Channel, MessageRole
+from app.shared.enums import Channel, LeadDeliveryStatus, MessageRole
 
 logger = logging.getLogger(__name__)
 
 CALLBACK_DATA_LIMIT = 64
+
+# Карточка заявки ушла администраторам (хотя бы одному): текст сценария не правим.
+LEAD_DELIVERED_STATUSES = (LeadDeliveryStatus.DELIVERED, LeadDeliveryStatus.PARTIAL)
 
 
 async def deliver_reply(
@@ -37,19 +45,9 @@ async def deliver_reply(
     settings: Settings,
 ) -> None:
     """Транспорт Telegram: уведомления, кнопки ноды и та же история, что и в других каналах."""
-    if reply.collected:
-        summary = "; ".join(f"{key}: {value}" for key, value in reply.collected.items())
-        await notify_admins(
-            client=client,
-            assistant=assistant,
-            bot_user=bot_user,
-            question=summary,
-            reason="scenario_lead",
-            cache=cache,
-            settings=settings,
-        )
+    parts = list(reply.parts)
     if reply.handoff:
-        await notify_admins(
+        outcome = await notify_admins(
             client=client,
             assistant=assistant,
             bot_user=bot_user,
@@ -58,8 +56,18 @@ async def deliver_reply(
             cache=cache,
             settings=settings,
         )
+        if parts:
+            # Кулдаун уже уведомил оператора раньше; молчание об этом не обещаем.
+            parts[-1] = replace(
+                parts[-1],
+                text=escalation_reply_text(
+                    outcome,
+                    notified=parts[-1].text,
+                    already=parts[-1].text,
+                    unavailable=HUMAN_TRANSFER_UNAVAILABLE,
+                ),
+            )
 
-    parts = list(reply.parts)
     if reply.escalated and parts:
         outcome = await notify_admins(
             client=client,
@@ -80,6 +88,7 @@ async def deliver_reply(
             ),
         )
 
+    parts = correct_lead_claim(parts, reply)
     for part in parts:
         # Кнопки модуля относятся к его собственной ноде, а не к ожидающей ввода.
         markup = (
@@ -88,6 +97,26 @@ async def deliver_reply(
             else None
         )
         await reply_text(session, client, chat_id, bot_user, part.text, reply_markup=markup)
+
+
+def correct_lead_claim(parts: list[ReplyPart], reply: AssistantReply) -> list[ReplyPart]:
+    """Карточку заявки доставили не все админы — сценарий не должен утверждать обратное."""
+    if reply.lead_id is None or reply.lead_delivery_status in LEAD_DELIVERED_STATUSES:
+        return parts
+    if not parts or not claims_lead_sent(parts[-1].text):
+        return parts
+    logger.warning(
+        "Заявка %s: доставка администраторам — %s, текст сценария исправлен",
+        reply.lead_id,
+        reply.lead_delivery_status,
+    )
+    stripped = strip_lead_claims(parts[-1].text)
+    # Остаток текста сценария сохраняем, но обещание заменяем честной оговоркой.
+    if has_substance(stripped):
+        parts[-1] = replace(parts[-1], text=f"{stripped}\n\n{LEAD_NOT_DELIVERED_REPLY}")
+    else:
+        parts[-1] = replace(parts[-1], text=LEAD_NOT_DELIVERED_REPLY)
+    return parts
 
 
 def escalation_reply_text(

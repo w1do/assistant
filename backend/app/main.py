@@ -31,6 +31,7 @@ from app.modules.billing.router import router as billing_router
 from app.modules.chat.router import router as chat_router
 from app.modules.engagement.router import router as engagement_router
 from app.modules.knowledge.router import router as knowledge_router
+from app.modules.leads.router import router as leads_router
 from app.modules.public_api.panel_router import router as api_keys_router
 from app.modules.public_api.router import router as public_api_router
 from app.modules.scenarios.router import router as scenarios_router
@@ -79,6 +80,7 @@ OPENAPI_TAGS = [
     {"name": "scenarios", "description": "Конструктор сценариев ответов"},
     {"name": "telegram", "description": "Вебхук Telegram"},
     {"name": "engagement", "description": "Пользователи ботов, теги и рассылки"},
+    {"name": "leads", "description": "Заявки клиентов: список, решение и повторная отправка"},
     {"name": "modules", "description": "Каталог модулей, установка и включение у ассистента"},
 ]
 
@@ -151,6 +153,7 @@ def create_app() -> FastAPI:
     app.include_router(scenarios_router)
     app.include_router(telegram_router)
     app.include_router(engagement_router)
+    app.include_router(leads_router)
     app.include_router(billing_router)
     app.include_router(billing_admin_router)
     app.include_router(api_keys_router)

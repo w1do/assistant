@@ -22,6 +22,7 @@ from app.modules.orchestrator.dto import (
     build_reply_dto,
 )
 from app.modules.scenarios import runtime as scenario_runtime
+from app.modules.telegram.deps import TelegramClientFactory
 from app.modules.workspaces.models import Workspace
 from app.shared.cache import Cache
 from app.shared.enums import Channel, MessageRole, RequestStatus
@@ -48,6 +49,8 @@ class OrchestratorDeps:
     bot_user_id: UUID | None = None
     chat_id: int | None = None
     api_key_id: UUID | None = None
+    # Клиент бота для карточек заявок и эскалации; в тестах подменяется.
+    telegram_factory: TelegramClientFactory | None = None
 
 
 class AssistantOrchestrator:
@@ -172,6 +175,7 @@ class AssistantOrchestrator:
             cache=deps.cache,
             chat_factory=deps.chat_factory,
             settings=deps.settings,
+            telegram_factory=deps.telegram_factory,
         )
         channel, external_user_id = deps.channel, deps.external_user_id
         turn = await scenario_runtime.handle_scenario_message(context, message)
@@ -190,12 +194,18 @@ class AssistantOrchestrator:
             embedder_factory=deps.embedder_factory,
             chat_factory=deps.chat_factory,
             vector_store=deps.vector_store,
+            session=deps.session,
+            telegram_factory=deps.telegram_factory,
         )
         result = await pipeline.answer(
             assistant=deps.assistant,
             workspace=deps.workspace,
             question=message,
             history=history,
+            conversation_id=conversation_id,
+            bot_user_id=deps.bot_user_id,
+            external_user_id=deps.external_user_id,
+            channel=deps.channel,
         )
         return _reply_from_chat(
             result, conversation_id, channel=channel, external_user_id=external_user_id
@@ -233,6 +243,8 @@ def reply_from_turn(
         awaiting_node_id=turn.awaiting_node_id,
         handoff=turn.handoff,
         collected=dict(turn.collected),
+        lead_id=turn.lead_id,
+        lead_delivery_status=turn.lead_delivery_status,
     )
 
 
@@ -252,6 +264,8 @@ def _reply_from_chat(
         fallback=result.fallback,
         escalated=result.escalated,
         escalation_reason=result.escalation_reason,
+        lead_id=result.lead_id,
+        lead_delivery_status=result.lead_delivery_status,
     )
 
 

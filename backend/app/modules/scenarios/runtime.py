@@ -23,6 +23,12 @@ from app.core.config import Settings
 from app.core.errors import AppError
 from app.core.modules import runtime as module_runtime
 from app.modules.assistants.models import Assistant
+from app.modules.leads.actions.create_lead_action import (
+    CreateLeadAction,
+    LeadCommand,
+    lead_fields_from_collected,
+)
+from app.modules.leads.models import Lead
 from app.modules.scenarios import repository
 from app.modules.scenarios.classifier import (
     IntentClassifier,
@@ -36,9 +42,10 @@ from app.modules.scenarios.engine import EngineResult, NodeOutput, ScenarioEngin
 from app.modules.scenarios.schemas import AWAIT_INPUT_TTL_MINUTES, ScenarioGraph, parse_graph
 from app.modules.scenarios.state import DialogKey, DialogStateStore, RedisDialogStateStore
 from app.modules.scenarios.triggers import TriggerMatch, match_triggers
+from app.modules.telegram.deps import TelegramClientFactory
 from app.modules.workspaces.models import Workspace
 from app.shared.cache import Cache
-from app.shared.enums import Channel
+from app.shared.enums import Channel, LeadDeliveryStatus, LeadSource
 from app.shared.llm.deps import ChatClientFactory
 from app.shared.llm.resolver import resolve_llm_credentials
 from app.shared.time import utcnow
@@ -62,6 +69,8 @@ class ScenarioContext:
     settings: Settings
     # Чат Telegram для журналов; у не-Telegram каналов его нет.
     chat_id: int | None = None
+    # Клиент бота для карточки заявки администраторам; в тестах подменяется.
+    telegram_factory: TelegramClientFactory | None = None
 
     @property
     def dialog_key(self) -> DialogKey:
@@ -82,6 +91,8 @@ class ScenarioTurn:
     awaiting_node_id: str | None = None
     handoff: bool = False
     collected: dict[str, str] = field(default_factory=dict)
+    lead_id: UUID | None = None
+    lead_delivery_status: LeadDeliveryStatus | None = None
 
 
 async def handle_scenario_message(ctx: ScenarioContext, text: str) -> ScenarioTurn | None:
@@ -309,8 +320,9 @@ async def _run_fallback(
 async def _finish_turn(
     ctx: ScenarioContext, result: EngineResult, *, scenario_id: UUID, text: str
 ) -> ScenarioTurn:
+    lead: Lead | None = None
     if result.collected:
-        await _save_lead(ctx, scenario_id, result)
+        lead = await _save_lead(ctx, scenario_id, result)
     awaiting_node_id = None
     if result.state is not None and result.state.awaiting_input:
         awaiting_node_id = result.state.node_id
@@ -321,11 +333,13 @@ async def _finish_turn(
         awaiting_node_id=awaiting_node_id,
         handoff=result.handoff,
         collected=dict(result.collected),
+        lead_id=lead.id if lead is not None else None,
+        lead_delivery_status=lead.delivery_status if lead is not None else None,
     )
 
 
-async def _save_lead(ctx: ScenarioContext, scenario_id: UUID, result: EngineResult) -> None:
-    """Заявка сохраняется в снимке состояния диалога канала."""
+async def _save_lead(ctx: ScenarioContext, scenario_id: UUID, result: EngineResult) -> Lead:
+    """Заявка: снимок диалога канала и ядровая строка `leads` с карточкой админам."""
     await repository.save_dialog_snapshot(
         ctx.session,
         workspace_id=ctx.assistant.workspace_id,
@@ -339,6 +353,22 @@ async def _save_lead(ctx: ScenarioContext, scenario_id: UUID, result: EngineResu
         expires_at=utcnow() + timedelta(minutes=AWAIT_INPUT_TTL_MINUTES),
     )
     await ctx.session.commit()
+    fields = lead_fields_from_collected(result.collected_fields)
+    outcome = await CreateLeadAction(ctx.session, factory=ctx.telegram_factory).handle(
+        assistant=ctx.assistant,
+        command=LeadCommand(
+            source=LeadSource.SCENARIO,
+            channel=ctx.channel,
+            external_user_id=ctx.external_user_id,
+            client_name=fields.client_name,
+            contact=fields.contact,
+            service=fields.service,
+            preferred_time=fields.preferred_time,
+            comment=fields.comment,
+            details=fields.details,
+        ),
+    )
+    return outcome.lead
 
 
 async def _log_intent(

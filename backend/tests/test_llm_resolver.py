@@ -8,7 +8,11 @@ from app.core.crypto import SecretCipher
 from app.core.errors import LLMNotConfiguredError
 from app.modules.users.repository import create_user
 from app.modules.workspaces.models import Workspace
-from app.shared.llm.resolver import resolve_llm_api_key, resolve_llm_credentials
+from app.shared.llm.base import ChatResult
+from app.shared.llm.resolver import (
+    resolve_llm_api_key,
+    resolve_llm_credentials,
+)
 from app.shared.llm.tagging import global_api_key, tag_text
 
 
@@ -100,6 +104,9 @@ async def test_tag_text_parses_answer() -> None:
         async def chat(self, messages, *, model: str) -> str:
             self.models.append(model)
             return "доставка, оплата, возврат"
+
+        async def chat_with_tools(self, messages, *, model, tools) -> ChatResult:
+            return ChatResult(content=await self.chat(messages, model=model))
 
     client = FakeClient()
     tags = await tag_text("Хочу вернуть заказ", client=client)

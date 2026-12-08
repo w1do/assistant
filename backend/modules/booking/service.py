@@ -645,8 +645,13 @@ async def create_appointment(
     comment: str | None = None,
     now: datetime | None = None,
     factory: TelegramClientFactory | None = None,
+    notify_admins: bool = True,
 ) -> BookingAppointment:
-    """Создаёт заявку в статусе pending и занимает слот атомарно."""
+    """Создаёт заявку в статусе pending и занимает слот атомарно.
+
+    `notify_admins=False` нужен боту: он сам отправляет карточку и знает её итог,
+    чтобы не писать клиенту «Заявка отправлена», когда админам ничего не ушло.
+    """
     moment = ensure_utc(now or utcnow())
     slot = await get_slot(session, assistant.id, slot_id)
     if slot.starts_at <= moment:
@@ -673,7 +678,8 @@ async def create_appointment(
         payload={"slot_id": str(slot.id), "channel": str(channel)},
     )
     await session.commit()
-    await notify.notify_admins(session, assistant, appointment, kind="created", factory=factory)
+    if notify_admins:
+        await notify.notify_admins(session, assistant, appointment, kind="created", factory=factory)
     return appointment
 
 
@@ -875,6 +881,7 @@ async def request_reschedule(
     channel: Channel,
     external_user_id: str,
     factory: TelegramClientFactory | None = None,
+    notify_admins: bool = True,
 ) -> BookingAppointment:
     """Перенос от клиента: новый слот держится pending, старый — до решения админа."""
     appointment = await get_appointment(
@@ -901,7 +908,10 @@ async def request_reschedule(
         payload={"from_slot_id": str(appointment.slot_id), "to_slot_id": str(slot.id)},
     )
     await session.commit()
-    await notify.notify_admins(session, assistant, appointment, kind="reschedule", factory=factory)
+    if notify_admins:
+        await notify.notify_admins(
+            session, assistant, appointment, kind="reschedule", factory=factory
+        )
     return appointment
 
 

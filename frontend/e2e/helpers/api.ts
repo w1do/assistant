@@ -103,6 +103,33 @@ const broadcastBase: Omit<BroadcastDto, 'id' | 'tag' | 'text'> = {
   finished_at: null,
 }
 
+const leads = [
+  {
+    id: 'lead-1',
+    workspace_id: 'w-1',
+    assistant_id: 'a-1',
+    bot_user_id: null,
+    conversation_id: null,
+    channel: 'telegram',
+    external_user_id: '555000111',
+    source: 'chat',
+    client_name: 'Иван Петров',
+    contact: '@ivan',
+    service: 'Доставка',
+    preferred_time: 'завтра до 12:00',
+    comment: 'Нужно к открытию магазина',
+    details: {},
+    status: 'new',
+    delivery_status: 'delivered',
+    delivered_count: 1,
+    delivery_errors: [],
+    decided_by: null,
+    created_at: '2026-12-05T10:00:00Z',
+    updated_at: '2026-12-05T10:00:00Z',
+    delivered_at: '2026-12-05T10:00:02Z',
+  },
+]
+
 async function fulfill(route: Route, status: number, body: unknown) {
   await route.fulfill({
     status,
@@ -284,6 +311,19 @@ export async function installApiMocks(page: Page): Promise<MockState> {
         status: 'cancelled',
       }))
       return fulfill(route, 200, state.broadcasts[0])
+    }
+
+    if (path === '/workspaces/w-1/assistants/a-1/leads' && method === 'GET') {
+      return fulfill(route, 200, leads)
+    }
+
+    if (path === '/workspaces/w-1/assistants/a-1/leads/lead-1/resend' && method === 'POST') {
+      return fulfill(route, 200, leads[0])
+    }
+
+    if (path === '/workspaces/w-1/assistants/a-1/leads/lead-1' && method === 'PATCH') {
+      const payload = (request.postDataJSON()) as { status: string }
+      return fulfill(route, 200, { ...leads[0], status: payload.status })
     }
 
     return fulfill(route, 404, {

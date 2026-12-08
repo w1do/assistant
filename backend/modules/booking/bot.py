@@ -42,6 +42,11 @@ NO_SLOTS_TEXT = "Свободных слотов пока нет — загля�
 NO_RECORDS_TEXT = "У вас пока нет активных записей."
 NOT_ADMIN_TEXT = "Решение по заявке принимает администратор."
 SUCCESS_TEXT = "Заявка отправлена. Ждите подтверждения администратора."
+SAVED_TEXT = "Заявка сохранена, администратор увидит её в панели и свяжется с вами."
+RESCHEDULE_SENT_TEXT = "Запрос на перенос отправлен администратору. Ждите подтверждения."
+RESCHEDULE_SAVED_TEXT = (
+    "Запрос на перенос сохранён, администратор увидит его в панели и подтвердит время."
+)
 SLOT_TAKEN_TEXT = "Это время уже заняли. Выберите другое, пожалуйста."
 DIALOG_CANCELLED_TEXT = "Запись отменена. Если передумаете — начните заново."
 CANCEL_WORDS = {"отмена", "cancel", "/cancel", "/отмена"}
@@ -293,7 +298,7 @@ async def _finish(context, dialog, *, comment: str | None) -> None:
         await _offer_other_times(context)
         return
     try:
-        await service.create_appointment(
+        appointment = await service.create_appointment(
             context.session,
             context.assistant,
             slot_id=slot.id,
@@ -303,15 +308,26 @@ async def _finish(context, dialog, *, comment: str | None) -> None:
             client_contact=contact,
             comment=comment,
             factory=_factory(context),
+            # Карточку отправляем сами: её итог решает текст клиенту.
+            notify_admins=False,
         )
     except ConflictError:
         await _offer_other_times(context)
         return
+    outcome = await notify.notify_admins(
+        context.session,
+        context.assistant,
+        appointment,
+        kind="created",
+        factory=_factory(context),
+    )
     success = await context.cache.get(_cache_key("success", context.assistant.id, context.chat_id))
+    # Свой текст ноды тоже не обещает отправку, если карточка не дошла ни одному админу.
+    base_text = (success or SUCCESS_TEXT) if outcome.ok else SAVED_TEXT
     tz = await notify.timezone_for(context.session, context.assistant.id)
     await context.client.send_message(
         context.chat_id,
-        f"{success or SUCCESS_TEXT}\nВремя: {notify.format_moment(slot.starts_at, tz)} ({tz.key})",
+        f"{base_text}\nВремя: {notify.format_moment(slot.starts_at, tz)} ({tz.key})",
         # Вход в «Мои записи»: reply-клавиатура телефона уже снята на шаге контакта.
         reply_markup=notify.inline_markup(notify.records_button(), size=1),
     )
@@ -486,7 +502,7 @@ async def _reschedule_time(context, arg: str) -> None:
     if slot is None or slot.status is not SlotStatus.FREE:
         await context.client.send_message(context.chat_id, SLOT_TAKEN_TEXT)
         return
-    await service.request_reschedule(
+    appointment = await service.request_reschedule(
         context.session,
         context.assistant,
         appointment_id,
@@ -494,9 +510,17 @@ async def _reschedule_time(context, arg: str) -> None:
         channel=Channel.TELEGRAM,
         external_user_id=_external_id(context),
         factory=_factory(context),
+        notify_admins=False,
+    )
+    outcome = await notify.notify_admins(
+        context.session,
+        context.assistant,
+        appointment,
+        kind="reschedule",
+        factory=_factory(context),
     )
     await context.client.send_message(
-        context.chat_id, "Запрос на перенос отправлен администратору. Ждите подтверждения."
+        context.chat_id, RESCHEDULE_SENT_TEXT if outcome.ok else RESCHEDULE_SAVED_TEXT
     )
 
 

@@ -76,6 +76,34 @@ class ModuleStatus(StrEnum):
     UNINSTALLED = "uninstalled"
 
 
+class LeadSource(StrEnum):
+    """Откуда пришла заявка: свободный диалог с моделью или сценарий ответов."""
+
+    CHAT = "chat"
+    SCENARIO = "scenario"
+
+
+class LeadStatus(StrEnum):
+    """Решение администратора по заявке; `new` — ещё никто не решал."""
+
+    NEW = "new"
+    CONFIRMED = "confirmed"
+    DECLINED = "declined"
+
+
+class LeadDeliveryStatus(StrEnum):
+    """Итог доставки карточки заявки администраторам бота."""
+
+    # Заявка сохранена, карточка ещё не отправлялась.
+    PENDING = "pending"
+    DELIVERED = "delivered"
+    # Часть администраторов карточку не получила.
+    PARTIAL = "partial"
+    FAILED = "failed"
+    # У ассистента не заданы администраторы.
+    NO_ADMINS = "no_admins"
+
+
 class RequestStatus(StrEnum):
     """Статус обработки запроса к ассистенту и асинхронной задачи по task_id."""
 

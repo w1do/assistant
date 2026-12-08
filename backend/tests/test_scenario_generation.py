@@ -12,6 +12,7 @@ from app.core.config import get_settings
 from app.modules.scenarios.prompts import TEMPLATES
 from app.modules.scenarios.schemas import ScenarioGraph
 from app.modules.scenarios.validation import validate_graph
+from app.shared.llm.base import ChatResult
 from app.shared.llm.deps import get_chat_client_factory
 from tests.conftest import (
     add_member,
@@ -44,6 +45,11 @@ class GenerationChat:
         if not self.answers:
             return "{}"
         return self.answers[0] if len(self.answers) == 1 else self.answers.pop(0)
+
+    async def chat_with_tools(
+        self, messages: list[dict[str, str]], *, model: str, tools: list[dict]
+    ) -> ChatResult:
+        return ChatResult(content=await self.chat(messages, model=model))
 
 
 def use_chat(app: FastAPI, chat: GenerationChat) -> None:

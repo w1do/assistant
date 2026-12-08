@@ -24,6 +24,7 @@ from app.modules.scenarios.models import (
 from app.modules.scenarios.state import DialogKey
 from app.modules.workspaces.models import Workspace
 from app.shared.enums import Channel, MessageRole, RequestStatus, ScenarioStatus
+from app.shared.llm.base import ChatResult
 from tests.conftest import (
     VALID_BOT_TOKEN,
     create_assistant,
@@ -68,6 +69,12 @@ class RoutingChat:
             )
         self.rag_calls += 1
         return self.rag_answer
+
+    async def chat_with_tools(
+        self, messages: list[dict[str, str]], *, model: str, tools: list[dict]
+    ) -> ChatResult:
+        self.rag_calls += 1
+        return ChatResult(content=self.rag_answer)
 
 
 @pytest.fixture
@@ -402,8 +409,9 @@ async def test_button_collects_lead_and_notifies_admins(
         make_update(3, text="Иван, +7 999 000-00-00"),
     )
 
+    # Собранная заявка теперь ядровая: администратору уходит карточка с кнопками решения.
     admin_message = telegram.messages_to(ADMIN_ID)[-1]
-    assert "сценарий собрал контакт или заявку" in admin_message
+    assert "Новая заявка" in admin_message
     assert "+7 999 000-00-00" in admin_message
     async with session_factory() as session:
         snapshot = await session.scalar(

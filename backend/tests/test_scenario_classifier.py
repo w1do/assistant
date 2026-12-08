@@ -22,6 +22,7 @@ from app.modules.scenarios.schemas import ScenarioGraph
 from app.modules.users.repository import create_user
 from app.modules.workspaces.models import Workspace
 from app.shared.enums import ScenarioStatus
+from app.shared.llm.base import ChatResult
 from tests.conftest import FakeCache
 
 
@@ -47,6 +48,11 @@ class FakeClassifierChat:
         if self.error is not None:
             raise self.error
         return self.answer
+
+    async def chat_with_tools(
+        self, messages: list[dict[str, str]], *, model: str, tools: list[dict]
+    ) -> ChatResult:
+        return ChatResult(content=await self.chat(messages, model=model))
 
 
 def make_settings(*, timeout: float = 0.05, min_confidence: float = 0.5) -> Settings:

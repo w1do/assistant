@@ -105,6 +105,14 @@ export const endpoints = {
   },
   requestLogs: (workspaceId: string, assistantId: string) =>
     `/workspaces/${workspaceId}/assistants/${assistantId}/request-logs`,
+  leads: {
+    list: (workspaceId: string, assistantId: string) =>
+      `/workspaces/${workspaceId}/assistants/${assistantId}/leads`,
+    byId: (workspaceId: string, assistantId: string, leadId: string) =>
+      `/workspaces/${workspaceId}/assistants/${assistantId}/leads/${leadId}`,
+    resend: (workspaceId: string, assistantId: string, leadId: string) =>
+      `/workspaces/${workspaceId}/assistants/${assistantId}/leads/${leadId}/resend`,
+  },
   billing: {
     byWorkspace: (workspaceId: string) => `/workspaces/${workspaceId}/billing`,
     transactions: (workspaceId: string) => `/workspaces/${workspaceId}/billing/transactions`,

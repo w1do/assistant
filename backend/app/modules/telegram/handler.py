@@ -33,6 +33,8 @@ from app.modules.chat.prompts import (
 )
 from app.modules.engagement import repository as engagement_repository
 from app.modules.engagement.models import BotUser
+from app.modules.leads import service as leads_service
+from app.modules.leads.delivery import CALLBACK_PREFIX as LEAD_CALLBACK_PREFIX
 from app.modules.orchestrator.dto import build_reply_dto
 from app.modules.orchestrator.orchestrator import (
     AssistantOrchestrator,
@@ -155,6 +157,7 @@ async def handle_update(deps: HandlerDeps, assistant_id: UUID, update: dict) -> 
                 settings=settings,
                 bot_user_id=bot_user.id,
                 chat_id=chat_id,
+                telegram_factory=deps.telegram_factory,
             )
         )
         try:
@@ -257,6 +260,18 @@ async def _handle_scenario_callback(
     bot_user = await _upsert_bot_user(session, assistant, user_payload)
     await session.commit()
 
+    if data.startswith(f"{LEAD_CALLBACK_PREFIX}:"):
+        # Кнопка карточки заявки: решение принимает только администратор ассистента.
+        await leads_service.handle_callback(
+            session=session,
+            assistant=assistant,
+            client=client,
+            callback=callback,
+            data=data,
+        )
+        await _maybe_enqueue_tagging(deps, bot_user, settings)
+        return
+
     if data.startswith(f"{MODULE_CALLBACK_PREFIX}:"):
         # Кнопка модуля: обработчик модуля сам решает, что показать пользователю.
         await module_runtime.handle_telegram_callback(
@@ -302,6 +317,7 @@ async def _handle_scenario_callback(
         cache=deps.cache,
         chat_factory=deps.chat_client_factory,
         settings=settings,
+        telegram_factory=deps.telegram_factory,
     )
     turn = await scenario_runtime.handle_scenario_callback(context, data)
     callback_id = callback.get("id")

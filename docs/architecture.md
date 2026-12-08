@@ -85,9 +85,13 @@ backend/
       engagement/            пользователи бота, теги, рассылки, реактивация
       scenarios/             конструктор ответов: граф, версии, активации, движок,
                              классификатор интентов, AI-генерация черновиков
+      leads/                 заявки клиентов: создание, доставка карточки админам,
+                             решение по кнопкам и из панели, повторная отправка
     workers/                 WorkerSettings, задачи и имена задач arq
   alembic/versions/          0001_initial, 0002_assistants_knowledge, 0003_dialogues_engagement,
-                             0004_scenario_builder, 0005_scenario_limits
+                             0004_scenario_builder, 0005_scenario_limits, 0006_scenario_triggers,
+                             0007_channels_billing_public_api, 0008_billing_hardening,
+                             0009_modules, 0010_leads
   tests/                     pytest, SQLite в памяти, фейки внешних сервисов
 ```
 
@@ -154,6 +158,14 @@ Cron-задачи: `cleanup_expired_tokens` каждый час в минуту 
 `LLM_EMBEDDING_MODEL`, `LLM_TAGGING_MODEL`. Автотегирование всегда идёт глобальным
 ключом и моделью `LLM_TAGGING_MODEL` (`backend/app/workers/tasks.py`, `tag_bot_user`).
 
+Инструменты модели. Протокол `ChatModel` (`backend/app/shared/llm/base.py`) объявляет два
+метода: `chat` — прежний путь строкой (классификатор, тегирование, генерация текста) и
+`chat_with_tools` — ответ `ChatResult` с текстом и вызовами `ToolCall`. Реализация в
+`backend/app/shared/llm/client.py` отправляет `tools` и `tool_choice: "auto"` в
+`/chat/completions`; аргументы инструмента разбираются из JSON, битые аргументы дают пустой
+словарь и предупреждение в лог, ответ модели при этом не теряется. Сейчас модели разрешён
+один инструмент — `create_lead` (см. раздел 6).
+
 ## 6. Поток обработки сообщения Telegram
 
 1. **Вебхук.** Telegram делает `POST /api/v1/telegram/webhook/{assistant_id}`
@@ -184,16 +196,74 @@ Cron-задачи: `cleanup_expired_tokens` каждый час в минуту 
    запрос эмбеддится, в Qdrant ищутся `RAG_TOP_K` ближайших фрагментов с фильтром по
    `assistant_id`.
 9. **Генерация.** Фрагменты со score ниже `SCORE_THRESHOLD` (0.55) отбрасываются. Если
-   результаты есть, но релевантных нет — включается fallback: модель отвечает по
-   ближайшим фрагментам, а к ответу добавляется оговорка о неуверенности. Промпт собирает
-   `build_system_prompt` из личности ассистента и контекста, затем идут история и вопрос.
+   результаты есть, но релевантных нет — включается fallback: модель отвечает по смыслу
+   вопроса, опираясь на ближайшие фрагменты, без упоминания базы знаний, неуверенности и
+   администратора; отдельной оговорки к ответу не добавляется. Промпт собирает
+   `build_system_prompt` из личности ассистента, контекста и правил ответа (при доступной
+   сессии — ещё и правила заявок), затем идут история и вопрос. Модель вызывается через
+   `chat_with_tools` с инструментом `create_lead`; без сессии в пайплайне инструмент не
+   предлагается и работает простой `chat`.
 10. **Ответ и эскалация.** Ответ отправляется в чат через Bot API и сохраняется вместе с
     источниками, флагами `is_fallback` и `is_escalation`. Эскалация срабатывает на просьбу
-    о живом человеке (маркеры в `escalation.py`), на отсутствие ключа LLM и на сбой
-    пайплайна: администраторы бота получают сообщение от самого бота, повтор по одному
-    пользователю подавляется на `ESCALATION_COOLDOWN_SECONDS` (600 секунд).
+    о живом человеке (маркеры в `escalation.py`), на отсутствие ключа LLM, на сбой
+    пайплайна и на передачу диалога сценарием: администраторы бота получают сообщение от
+    самого бота, повтор по одному пользователю подавляется на
+    `ESCALATION_COOLDOWN_SECONDS` (600 секунд). Заявки через эскалацию не идут — у них свой
+    дедуп, см. «Заявка клиента».
 11. **Тегирование.** После каждого `TAGGING_EVERY_MESSAGES`-го сообщения (5) ставится
     задача `tag_bot_user`, не чаще раза в `TAGGING_COOLDOWN_SECONDS` (3600 секунд).
+
+### Заявка клиента (`backend/app/modules/leads/`)
+
+Заявка — ядровая сущность, а не текст в истории диалога. Таблица `leads` (миграция
+`0010_leads`) хранит `workspace_id`, `assistant_id`, `bot_user_id`, `conversation_id`,
+`channel`, `external_user_id`, `source` (`chat` — свободный диалог, `scenario` — сценарий),
+поля обращения (`client_name`, `contact`, `service`, `preferred_time`, `comment`, `details`)
+и итог доставки.
+
+1. **Создание.** Одна точка входа — `CreateLeadAction.handle`
+   (`actions/create_lead_action.py`), в неё приходят оба источника:
+   - свободный диалог: модель вызывает инструмент `create_lead`; аргументы разбирает
+     `lead_fields_from_arguments`. Минимум для заявки — услуга и хотя бы один способ связи
+     (`contact` или `preferred_time`); иначе клиент получает просьбу уточнить данные, а
+     заявка не создаётся;
+   - сценарий: ноды сбора (`collect_contact` и `collect_lead`) отдают собранные поля,
+     `runtime._save_lead` по-прежнему пишет снимок в `scenario_dialog_state` и дополнительно
+     создаёт заявку с источником `scenario` из накопленных `collected_fields`
+     (`lead_fields_from_collected`: известные ключи раскладываются по колонкам, остальные
+     остаются в `details`). Заявка создаётся на каждый ход, где нода сбора получила значение;
+     повтор с тем же содержимым в пределах окна дедупа схлопывается в одну.
+2. **Сохранение до отправки.** Заявка коммитится отдельной транзакцией до обращения к
+   Telegram: сбой доставки не теряет данные. `delivery_status` по умолчанию `pending`.
+3. **Дедуп.** Одинаковое обращение того же пользователя бота за 10 минут
+   (`DEDUP_WINDOW_MINUTES`) — та же заявка: содержимое нормализуется (регистр, пробелы,
+   порядок полей) и сравнивается по отпечатку. Второй карточки нет; если прошлая доставка
+   не удалась (`delivered`/`partial` не выставлены), повторяется доставка на той же заявке.
+   Кулдаун эскалации к заявкам не применяется.
+4. **Доставка.** `leads/delivery.py::deliver_lead` отправляет карточку каждому
+   `assistant.admin_ids` через бота ассистента: клиент, контакт, услуга, удобное время,
+   комментарий, источник и дополнительные поля; для новой заявки — кнопки «✅ Подтвердить»
+   и «❌ Отклонить» (`callback_data = lead:appr:<uuid>` / `lead:decl:<uuid>`). Итог пишется
+   в `delivery_status` (`delivered`, `partial`, `failed`, `no_admins`), `delivered_count`,
+   `delivery_errors` (список `{"chat_id", "error"}`) и `delivered_at`. Исключение наружу не
+   поднимается: сбой логируется как `warning` и остаётся в заявке, повтор — из панели.
+5. **Текст клиенту.** Ответ строится по факту доставки: `delivered` или `partial` —
+   «Заявка передана администратору…»; иначе — «Заявку сохранил, но не смог сразу уведомить
+   администратора…». Если модель написала о передаче, не вызвав инструмент, guard
+   `chat/lead_guard.py` вырезает такие предложения и пишет в лог
+   `lead_claim_without_action`; пустой после вырезания ответ заменяется просьбой уточнить
+   данные. Такой же guard правит последнюю часть ответа сценария, когда заявка создана, но
+   карточка не дошла (`telegram/delivery.py::correct_lead_claim`).
+6. **Решение.** Кнопки карточки обрабатывает `leads/service.py::handle_callback` из
+   `telegram/handler.py`: решает только администратор из `assistant.admin_ids`, повторное
+   нажатие ничего не меняет, карточка правится на месте (кнопки снимаются), клиенту в
+   Telegram уходит итог, в заявке остаются `status` и `decided_by`.
+7. **Тест-чат.** Пайплайн панели создаёт заявку с `deliver=False`: `delivery_status`
+   остаётся `pending`, администраторам ничего не уходит, отправить карточку можно кнопкой
+   «Отправить повторно». В ответе `test-chat` — `lead_id` и `lead_delivery_status`.
+
+Панель читает и меняет заявки маршрутами `backend/app/modules/leads/router.py` (раздел
+«Заявки» в [api.md](api.md)); пользовательская часть — в [user-guide.md](user-guide.md).
 
 Состояние диалога конструктора живёт в Redis, а не в PostgreSQL: ключ
 `scenario:dialog:<assistant_id>:<chat_id>`, TTL — 15 минут (`AWAIT_INPUT_TTL_MINUTES`
@@ -209,7 +279,8 @@ Cron-задачи: `cleanup_expired_tokens` каждый час в минуту 
 `trigger:<фраза>`, `fallback`, `none`, `unavailable`), уверенность, сценарий и чат; сбой
 записи лога диалог не прерывает.
 Собранные контакт или заявка дополнительно снимаются в `scenario_dialog_state` с тем же
-TTL.
+TTL, а для нод сбора (`collect_contact`, `collect_lead`) создаётся и ядровая заявка (см.
+«Заявка клиента»).
 
 Тот же пайплайн обслуживает тест-чат панели (`POST .../test-chat`), поэтому ответы по базе
 знаний в интерфейсе совпадают с ответами бота; разница только в транспорте и в том, что
@@ -256,8 +327,8 @@ frontend/src/
   app/          Providers, роуты, защищённый маршрут, полноэкранный загрузчик
   pages/        login, register, confirm-email, invite, workspaces, workspace, assistant, not-found
   widgets/      app-shell: каркас панели
-  features/     auth, workspaces, assistants, knowledge, engagement, invites
-  entities/     user, workspace, assistant, document, bot-user, broadcast, invite
+  features/     auth, workspaces, assistants, knowledge, engagement, leads, invites
+  entities/     user, workspace, assistant, document, bot-user, broadcast, lead, invite
   shared/       api (в том числе http-client), ui (ui-kit), hooks, lib, styles
 ```
 

@@ -5,6 +5,7 @@ from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
 from app.core.crypto import get_cipher
@@ -55,12 +56,18 @@ def build_pipeline(
     embedder_factory: EmbedderFactory,
     chat_factory: ChatClientFactory,
     vector_store: VectorStore,
+    session: AsyncSession | None = None,
+    telegram_factory: TelegramClientFactory | None = None,
+    deliver_leads: bool = True,
 ) -> ChatPipeline:
     return ChatPipeline(
         settings=get_settings(),
         embedder_factory=embedder_factory,
         chat_factory=chat_factory,
         vector_store=vector_store,
+        session=session,
+        telegram_factory=telegram_factory,
+        deliver_leads=deliver_leads,
     )
 
 
@@ -74,6 +81,7 @@ async def test_chat(
     session: SessionDep,
     embedder_factory: EmbedderFactoryDep,
     chat_factory: ChatClientFactoryDep,
+    telegram_factory: TelegramFactoryDep,
     vector_store: VectorStoreDep,
     assistant_id: UUID,
 ) -> TestChatResponse:
@@ -84,6 +92,10 @@ async def test_chat(
         embedder_factory=embedder_factory,
         chat_factory=chat_factory,
         vector_store=vector_store,
+        session=session,
+        telegram_factory=telegram_factory,
+        # Тест-чат панели не тревожит администраторов: заявка сохраняется для панели.
+        deliver_leads=False,
     )
     history = [
         {"role": message.role.value, "content": message.content} for message in payload.history
@@ -94,6 +106,8 @@ async def test_chat(
             workspace=access.workspace,
             question=payload.message,
             history=history,
+            external_user_id=f"panel:{access.user.id}",
+            channel=Channel.API,
         )
     except LLMNotConfiguredError:
         return TestChatResponse(answer=NEUTRAL_NO_LLM, sources=[], fallback=False, escalated=True)
@@ -108,6 +122,8 @@ async def test_chat(
         ],
         fallback=result.fallback,
         escalated=result.escalated,
+        lead_id=result.lead_id,
+        lead_delivery_status=result.lead_delivery_status,
     )
 
 

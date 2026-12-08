@@ -252,6 +252,47 @@ async def test_bot_dialog_requires_name_phone_and_comment(
     assert "mod:booking:rec:0" in str(success.get("reply_markup"))
 
 
+async def test_booking_without_admin_card_does_not_promise_sending(
+    modules_client, modules_db, telegram_booking
+) -> None:
+    """Ни один админ не получил карточку: клиенту честный текст вместо «Заявка отправлена»."""
+    owner = await owner_session(modules_client)
+    workspace_id, assistant_id, _ = await seed_booking(modules_db)
+    target = today(1)
+    await put_settings(
+        modules_client,
+        owner["token"],
+        workspace_id,
+        assistant_id,
+        work_days=[target.weekday()],
+        work_start="09:00",
+        work_end="10:00",
+    )
+    telegram_booking.failing_chat_ids.add(ADMIN_TG_ID)
+    handler_deps = deps(modules_db, telegram_booking, FakeCache())
+    await _pick_time(handler_deps, assistant_id, telegram_booking, target)
+    await telegram_handler.handle_update(
+        handler_deps, assistant_id, message_update("Иван", update_id=10)
+    )
+    await telegram_handler.handle_update(
+        handler_deps, assistant_id, message_update("+7 999 000-11-22", update_id=11)
+    )
+    await telegram_handler.handle_update(
+        handler_deps,
+        assistant_id,
+        callback_update("mod:booking:sk:0", update_id=12, message_id=42),
+    )
+
+    answer = texts_to(telegram_booking, CLIENT_TG_ID)[-1]
+    assert "Заявка сохранена, администратор увидит её в панели" in answer
+    assert "Заявка отправлена" not in answer
+    appointment = await modules_client.get(
+        panel_url(workspace_id, assistant_id, "/appointments"),
+        headers=auth(owner["token"]),
+    )
+    assert [item["status"] for item in appointment.json()["items"]] == ["pending"]
+
+
 async def test_dialog_asks_phone_again_and_does_not_reserve_slot(
     modules_client, modules_db, telegram_booking
 ) -> None:

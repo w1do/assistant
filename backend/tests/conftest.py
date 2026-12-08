@@ -24,6 +24,7 @@ from app.modules.telegram.client import TelegramClient
 from app.modules.telegram.deps import get_telegram_client_factory
 from app.modules.workspaces.models import Invite, Membership, Workspace  # noqa: F401
 from app.shared.cache import get_cache
+from app.shared.llm.base import ChatResult, ToolCall
 from app.shared.llm.deps import get_chat_client_factory, get_embedder_factory
 from app.shared.vector.base import ChunkPoint
 from app.shared.vector.deps import get_vector_store
@@ -63,6 +64,9 @@ class FakeChat:
         self.answer = answer
         self.messages: list[list[dict[str, str]]] = []
         self.models: list[str] = []
+        self.tools: list[list[dict]] = []
+        # Вызовы инструментов, которые фейк вернёт в ответ на следующее сообщение.
+        self.tool_calls: list[ToolCall] = []
         self.error: Exception | None = None
 
     async def chat(self, messages: list[dict[str, str]], *, model: str) -> str:
@@ -71,6 +75,16 @@ class FakeChat:
         if self.error is not None:
             raise self.error
         return self.answer
+
+    async def chat_with_tools(
+        self, messages: list[dict[str, str]], *, model: str, tools: list[dict]
+    ) -> ChatResult:
+        self.messages.append(messages)
+        self.models.append(model)
+        self.tools.append(tools)
+        if self.error is not None:
+            raise self.error
+        return ChatResult(content=self.answer, tool_calls=list(self.tool_calls))
 
 
 class FakeVectorStore:

@@ -8,7 +8,7 @@ from pydantic import Field
 
 from app.modules.chat.pipeline import ChatSource
 from app.modules.scenarios.engine import NodeActionKind
-from app.shared.enums import Channel
+from app.shared.enums import Channel, LeadDeliveryStatus
 from app.shared.schemas import APIModel
 
 _LINK_RE = re.compile(r"""https?://[^\s<>"')]+""")
@@ -48,6 +48,9 @@ class AssistantReplyDTO(APIModel):
     node_id: str | None = None
     sources: list[ReplySourceDTO] = Field(default_factory=list)
     fallback: bool = False
+    # Заявка, созданная моделью или сценарием в этом ходе, и итог её доставки админам.
+    lead_id: UUID | None = None
+    lead_delivery_status: LeadDeliveryStatus | None = None
 
 
 @dataclass(frozen=True)
@@ -87,6 +90,8 @@ class AssistantReply:
     escalation_reason: str | None = None
     handoff: bool = False
     collected: dict[str, str] = field(default_factory=dict)
+    lead_id: UUID | None = None
+    lead_delivery_status: LeadDeliveryStatus | None = None
     request_log_id: UUID | None = None
 
 
@@ -131,6 +136,8 @@ def build_reply_dto(reply: AssistantReply) -> AssistantReplyDTO:
             for source in reply.sources
         ],
         fallback=reply.fallback,
+        lead_id=reply.lead_id,
+        lead_delivery_status=reply.lead_delivery_status,
     )
 
 

@@ -7,6 +7,7 @@
 """
 
 import logging
+from dataclasses import dataclass, field
 from datetime import date, datetime
 from uuid import UUID
 from zoneinfo import ZoneInfo
@@ -42,6 +43,23 @@ TIME_LABEL = "%H:%M"
 MAX_DATE_BUTTONS = 10
 DATE_BUTTONS_PER_ROW = 5
 TIME_BUTTONS_PER_ROW = 4
+MAX_ERROR_LENGTH = 300
+
+NO_ADMINS_ERROR = "у ассистента не заданы администраторы"
+NO_TOKEN_ERROR = "у ассистента нет токена бота"
+
+
+@dataclass
+class NotifyOutcome:
+    """Кому из администраторов ушла карточка и что ответил Telegram."""
+
+    delivered: list[int] = field(default_factory=list)
+    failed: list[dict] = field(default_factory=list)
+
+    @property
+    def ok(self) -> bool:
+        return bool(self.delivered)
+
 
 CARD_TITLES = {
     "created": "🆕 Новая заявка на запись",
@@ -253,14 +271,17 @@ async def notify_admins(
     kind: str = "created",
     factory: TelegramClientFactory | None = None,
     reason: str | None = None,
-) -> list[int]:
+) -> NotifyOutcome:
     """Отправляет карточку всем `admin_ids`; сбой одного не мешает остальным."""
+    outcome = NotifyOutcome()
     if not assistant.admin_ids:
         logger.warning("Записи: у ассистента %s не заданы admin_ids", assistant.id)
-        return []
+        outcome.failed.append({"chat_id": None, "error": NO_ADMINS_ERROR})
+        return outcome
     client = client_for(assistant, factory)
     if client is None:
-        return []
+        outcome.failed.append({"chat_id": None, "error": NO_TOKEN_ERROR})
+        return outcome
     slot, pending_slot = await _slots(session, appointment)
     text = card_text(
         assistant,
@@ -272,20 +293,31 @@ async def notify_admins(
         reason=reason,
     )
     markup = card_keyboard(appointment) if kind in {"created", "reschedule", "reminder"} else None
-    delivered: list[int] = []
     for admin_id in assistant.admin_ids:
         try:
             await client.send_message(int(admin_id), text, reply_markup=markup)
-        except Exception:  # Telegram не должен ронять заявку и задачу планировщика
+        except Exception as exc:  # Telegram не должен ронять заявку и задачу планировщика
             logger.warning(
-                "Записи: администратор %s не получил карточку заявки %s",
+                "Записи: администратор %s не получил карточку заявки %s (ассистент %s): %s",
                 admin_id,
                 appointment.id,
+                assistant.id,
+                exc,
                 exc_info=True,
             )
+            outcome.failed.append(
+                {"chat_id": _chat_id(admin_id), "error": str(exc)[:MAX_ERROR_LENGTH]}
+            )
             continue
-        delivered.append(int(admin_id))
-    return delivered
+        outcome.delivered.append(int(admin_id))
+    return outcome
+
+
+def _chat_id(admin_id) -> int | None:
+    try:
+        return int(admin_id)
+    except (TypeError, ValueError):
+        return None
 
 
 async def edit_card(

@@ -18,6 +18,7 @@ from app.modules.billing.models import (
 from app.modules.chat.models import Conversation, Message, RequestLog
 from app.modules.engagement.models import BotUser, Broadcast, BroadcastRecipient
 from app.modules.knowledge.models import Document
+from app.modules.leads.models import Lead
 from app.modules.public_api.models import ApiKey
 from app.modules.scenarios.models import (
     IntentLog,
@@ -45,6 +46,7 @@ __all__ = [
     "InstalledModule",
     "IntentLog",
     "Invite",
+    "Lead",
     "Membership",
     "Message",
     "ProcessedUpdate",

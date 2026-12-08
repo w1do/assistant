@@ -15,14 +15,15 @@
   (`multipart/form-data`).
 - Файлы и аватары раздаются статикой по `/media` (`StaticFiles` в `backend/app/main.py`).
 
-**Сколько маршрутов.** В модулях объявлено **61** маршрут: **59** через декораторы
-`@router.*` и **2** через второй роутер `invites_router` в
+**Сколько маршрутов.** В модулях, описанных в этом документе, объявлено **65** маршрутов:
+**63** через декораторы `@router.*` и **2** через второй роутер `invites_router` в
 `backend/app/modules/workspaces/router.py` (приглашения по адресу `/api/v1/invites`).
-Проверка `grep -rhnE "@router\.(get|post|patch|put|delete)" backend/app/modules/*/router.py | wc -l`
-возвращает `59`, а `grep -rn "router\.\(get\|post\|patch\|put\|delete\)"
-backend/app/modules/*/router.py | wc -l` — `61`. Дополнительно есть служебный
-`GET /api/v1/health`, объявленный в `backend/app/main.py` декоратором `@app.get`; он не
-входит ни в одно из этих чисел и описан отдельным разделом.
+Общий `grep -rhnE "@router\.(get|post|patch|put|delete)" backend/app/modules/*/router.py |
+wc -l` вернёт больше (**70**): в документе пока не описаны маршруты модулей `billing`
+(`billing/router.py`, 3) и `public_api` (`public_api/router.py`, 3; выпуск и отзыв ключей —
+`public_api/panel_router.py`, 4). Дополнительно есть служебный `GET /api/v1/health`,
+объявленный в `backend/app/main.py` декоратором `@app.get`; он не входит ни в одно из этих
+чисел и описан отдельным разделом.
 
 ## 2. Аутентификация
 
@@ -197,7 +198,7 @@ Super-admin платформы получает эффективную роль 
 
 | Метод | Путь | Назначение | Роль | Тело запроса | Ответ |
 |---|---|---|---|---|---|
-| POST | `/{workspace_id}/assistants/{assistant_id}/test-chat` | Ответ ассистента по базе знаний без Telegram | участник | `message` (до 8000), `history[]` (`role`, `content`) | `answer`, `sources[]` (`filename`, `page`, `score`), `fallback`, `escalated` |
+| POST | `/{workspace_id}/assistants/{assistant_id}/test-chat` | Ответ ассистента по базе знаний без Telegram | участник | `message` (до 8000), `history[]` (`role`, `content`) | `answer`, `sources[]` (`filename`, `page`, `score`), `fallback`, `escalated`, `lead_id`, `lead_delivery_status` |
 | POST | `/{workspace_id}/assistants/{assistant_id}/test-telegram` | Отправить тестовое сообщение администраторам бота и показать диагностику webhook | админ | — | `ok`, `delivered_to[]`, `failed[]` (`chat_id`, `error`), `webhook_url`, `pending_update_count`, `last_error_message`, `webhook_status` |
 
 Тест-чат идёт тем же пайплайном, что и Telegram: если ключ LLM не задан или пайплайн
@@ -206,6 +207,12 @@ Super-admin платформы получает эффективную роль 
 обработчику Telegram (`backend/app/modules/telegram/handler.py`), поэтому тест-чат отвечает
 по базе знаний; поведение сценариев описано в [scenarios.md](scenarios.md).
 `test-telegram` требует сохранённого токена бота, иначе `400` с кодом `bad_request`.
+
+Тест-чат создаёт заявку, если модель в ответ на сообщение вызвала инструмент
+`create_lead`, но администраторам её не отправляет: заявка сохраняется со
+`delivery_status = pending`, а в ответе приходят `lead_id` и `lead_delivery_status`
+(`null`, если заявки не было). Отправить карточку можно `POST .../leads/{lead_id}/resend`
+(раздел «Заявки»). Клиент тест-чата — `external_user_id = panel:<user_id>`, канал `api`.
 
 Поля диагностики в ответе `test-telegram` берутся из `getWebhookInfo`:
 
@@ -296,7 +303,42 @@ Super-admin платформы получает эффективную роль 
 сохраняется со статусом `failed`, а ответ — `503` с кодом `queue_unavailable`.
 Повтор отправки уже созданной рассылки отдельным эндпоинтом не предусмотрен.
 
-## 13. Конструктор сценариев
+## 13. Заявки
+
+Префикс: `/api/v1/workspaces`. Заявку создаёт бот (свободный диалог или сценарий), панель
+её читает, повторяет доставку карточки администраторам и фиксирует решение. Поток заявки —
+в [architecture.md](architecture.md) (раздел 6), пользовательская часть — в
+[user-guide.md](user-guide.md).
+
+| Метод | Путь | Назначение | Роль | Тело / параметры | Ответ |
+|---|---|---|---|---|---|
+| GET | `/{workspace_id}/assistants/{assistant_id}/leads` | Список заявок ассистента, новые первыми | участник | `status`, `delivery_status`, пагинация | массив `LeadRead` |
+| GET | `/{workspace_id}/assistants/{assistant_id}/leads/{lead_id}` | Одна заявка | участник | — | `LeadRead` |
+| POST | `/{workspace_id}/assistants/{assistant_id}/leads/{lead_id}/resend` | Повторно отправить карточку всем `admin_ids` и обновить `delivery_*` | админ | — | `LeadRead` |
+| PATCH | `/{workspace_id}/assistants/{assistant_id}/leads/{lead_id}` | Решение из панели | админ | `status`: `new`, `confirmed`, `declined` | `LeadRead` |
+
+`LeadRead`: `id`, `workspace_id`, `assistant_id`, `bot_user_id`, `conversation_id`,
+`channel` (`telegram`, `api`, `avito`, `max`), `external_user_id`, `source` (`chat`,
+`scenario`), `client_name`, `contact`, `service`, `preferred_time`, `comment`, `details`,
+`status`, `delivery_status`, `delivered_count`, `delivery_errors` (список `{chat_id, error}`),
+`decided_by`, `created_at`, `updated_at`, `delivered_at`.
+
+Статусы: `status` — `new`, `confirmed`, `declined`; `delivery_status` — `pending` (заявка
+сохранена, карточка ещё не уходила: тест-чат панели), `delivered`, `partial` (часть
+администраторов не получила), `failed`, `no_admins`.
+
+Особенности:
+
+- заявка сохраняется до отправки карточки, поэтому `resend` работает и после решения, и
+  когда Telegram был недоступен: он заново пишет `delivered_count`, `delivery_errors` и
+  `delivered_at`;
+- `PATCH` меняет только решение в базе: карточку в Telegram панель не правит, клиенту
+  панель ничего не отправляет (уведомляет кнопка в боте);
+- одинаковое обращение того же `external_user_id` за 10 минут — та же заявка, второй записи
+  не появляется;
+- заявка другого ассистента в этом `assistant_id` не находится: `404 not_found`.
+
+## 14. Конструктор сценариев
 
 Префикс: `/api/v1/workspaces`. Пользовательская часть — в [scenarios.md](scenarios.md),
 место домена в пайплайне ответа — в [architecture.md](architecture.md).
@@ -458,17 +500,17 @@ activation_order_mismatch`. Порядок (`position`, от 0) решает, к
 Чтение — роль «участник»; создание, правка, публикация, откат, активация и генерация —
 «админ» (owner или admin). Редактор получает `403 forbidden`.
 
-## 14. Служебный маршрут
+## 15. Служебный маршрут
 
 | Метод | Путь | Назначение | Роль | Ответ |
 |---|---|---|---|---|
 | GET | `/api/v1/health` | Проверка живости и доступности базы | без токена | `{"status": "ok", "db": "ok"}` или `503` `{"status": "degraded", "db": "error"}` |
 
-Маршрут объявлен в `backend/app/main.py`, а не в модуле, поэтому в счёт 59
+Маршрут объявлен в `backend/app/main.py`, а не в модуле, поэтому в счёт 63
 маршрутов `@router.*` не входит. Его используют healthcheck'и backend, а подробности
 диагностики — в [operations.md](operations.md).
 
-## 15. Сводка
+## 16. Сводка
 
 | Модуль | Файл | Маршрутов |
 |---|---|---|
@@ -476,13 +518,14 @@ activation_order_mismatch`. Порядок (`position`, от 0) решает, к
 | Workspace | `backend/app/modules/workspaces/router.py` (`router`) | 9 |
 | Приглашения | `backend/app/modules/workspaces/router.py` (`invites_router`) | 2 |
 | Ассистенты | `backend/app/modules/assistants/router.py` | 11 |
-| Чат и проверка доставки | `backend/app/modules/chat/router.py` | 2 |
+| Чат и проверка доставки | `backend/app/modules/chat/router.py` | 3 |
 | База знаний | `backend/app/modules/knowledge/router.py` | 5 |
 | Telegram | `backend/app/modules/telegram/router.py` | 1 |
 | Вовлечение | `backend/app/modules/engagement/router.py` | 9 |
 | Конструктор сценариев | `backend/app/modules/scenarios/router.py` | 15 |
-| **Итого** | | **61** |
+| Заявки | `backend/app/modules/leads/router.py` | 4 |
+| **Итого** | | **65** |
 
-Из 61 маршрута 59 объявлены декоратором `@router.*` (это число и возвращает
-`grep`-проверка), 2 — через `invites_router`. Плюс служебный `GET /api/v1/health` в
-`backend/app/main.py`.
+Из 65 маршрутов 63 объявлены декоратором `@router.*`, 2 — через `invites_router`.
+Маршруты модулей `billing` и `public_api` в эту таблицу не входят — см. раздел 1. Плюс
+служебный `GET /api/v1/health` в `backend/app/main.py`.

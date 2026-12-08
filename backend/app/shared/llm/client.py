@@ -1,9 +1,15 @@
 """HTTP-клиент OpenCode Go (OpenAI-совместимые /embeddings и /chat/completions)."""
 
+import json
+import logging
+from typing import Any
+
 import httpx
 
 from app.core.errors import LLMNotConfiguredError, LLMProviderError
-from app.shared.llm.base import Embedder
+from app.shared.llm.base import ChatResult, Embedder, ToolCall
+
+logger = logging.getLogger(__name__)
 
 
 class OpenCodeGoClient:
@@ -67,6 +73,54 @@ class OpenCodeGoClient:
         if not choices:
             raise LLMProviderError("LLM-провайдер вернул пустой ответ")
         return str(choices[0].get("message", {}).get("content", ""))
+
+    async def chat_with_tools(
+        self,
+        messages: list[dict[str, str]],
+        *,
+        model: str,
+        tools: list[dict[str, Any]],
+    ) -> ChatResult:
+        """Ответ с инструментами: модель сама решает, вызвать функцию или ответить текстом."""
+        data = await self._post(
+            "/chat/completions",
+            {
+                "model": model,
+                "messages": messages,
+                "tools": tools,
+                "tool_choice": "auto",
+            },
+        )
+        choices = data.get("choices") or []
+        if not choices:
+            raise LLMProviderError("LLM-провайдер вернул пустой ответ")
+        message = choices[0].get("message") or {}
+        content = str(message.get("content") or "")
+        return ChatResult(content=content, tool_calls=_tool_calls(message.get("tool_calls")))
+
+
+def _tool_calls(raw_calls: Any) -> list[ToolCall]:
+    """Разбор `message.tool_calls`; битые аргументы не ломают ответ модели."""
+    calls: list[ToolCall] = []
+    for raw in raw_calls or []:
+        if not isinstance(raw, dict):
+            continue
+        function = raw.get("function")
+        if not isinstance(function, dict):
+            continue
+        name = str(function.get("name") or "").strip()
+        if not name:
+            continue
+        raw_arguments = function.get("arguments")
+        try:
+            arguments = json.loads(raw_arguments) if isinstance(raw_arguments, str) else {}
+        except ValueError:
+            logger.warning("LLM: аргументы инструмента %s не разобраны как JSON", name)
+            arguments = {}
+        calls.append(
+            ToolCall(name=name, arguments=arguments if isinstance(arguments, dict) else {})
+        )
+    return calls
 
 
 class OpenCodeGoEmbedder(Embedder):

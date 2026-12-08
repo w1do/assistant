@@ -6,6 +6,7 @@ from fastapi import FastAPI
 from httpx import AsyncClient
 
 from app.core.config import get_settings
+from app.shared.llm.base import ChatResult
 from app.shared.llm.deps import get_chat_client_factory
 from tests.conftest import auth_headers, create_workspace
 
@@ -123,6 +124,9 @@ async def test_generation_blocked_by_scenario_limit(
 
     class UnavailableChat:
         async def chat(self, messages, *, model: str) -> str:
+            raise AssertionError("LLM не должен вызываться при превышенном лимите")
+
+        async def chat_with_tools(self, messages, *, model, tools) -> ChatResult:
             raise AssertionError("LLM не должен вызываться при превышенном лимите")
 
     app.dependency_overrides[get_chat_client_factory] = lambda: (
