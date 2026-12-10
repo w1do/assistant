@@ -9,6 +9,7 @@ export interface RequestLog {
   answer: string | null
   status: RequestStatus
   errorCode: string | null
+  errorMessage: string | null
   durationMs: number | null
   basePriceMinor: number
   priceMinor: number

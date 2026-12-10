@@ -63,9 +63,16 @@ export function RequestLogDetailsDialog({ log, onClose }: RequestLogDetailsDialo
           </div>
         </div>
 
-        {log.status === 'failed' && log.errorCode ? (
+        {log.status === 'failed' && (log.errorCode || log.errorMessage) ? (
           <FieldHint tone="error" className="mt-0">
-            Код ошибки: <span className="font-mono">{log.errorCode}</span>
+            {log.errorCode ? (
+              <>
+                Код ошибки: <span className="font-mono">{log.errorCode}</span>
+              </>
+            ) : null}
+            {log.errorMessage ? (
+              <span className="block break-words">{log.errorMessage}</span>
+            ) : null}
           </FieldHint>
         ) : null}
 

@@ -232,6 +232,14 @@ export function RequestLogsPanel({ workspaceId, assistantId }: RequestLogsPanelP
 
               <span className="min-w-0">
                 <span className="block truncate text-sm text-foreground">{log.question}</span>
+                {log.status === 'failed' && log.errorMessage ? (
+                  <span
+                    className="block truncate text-[11px] text-destructive/80"
+                    title={log.errorMessage}
+                  >
+                    {log.errorMessage}
+                  </span>
+                ) : null}
                 {log.isFallback ? (
                   <span className="text-[11px] text-muted-foreground">ответ по базе знаний</span>
                 ) : null}

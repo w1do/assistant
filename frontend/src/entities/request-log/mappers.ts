@@ -8,6 +8,7 @@ export interface RequestLogDto {
   answer: string | null
   status: string
   error_code: string | null
+  error_message: string | null
   duration_ms: number | null
   base_price_minor: number
   price_minor: number
@@ -38,6 +39,7 @@ export function mapRequestLog(dto: RequestLogDto): RequestLog {
     answer: dto.answer,
     status: mapRequestStatus(dto.status),
     errorCode: dto.error_code,
+    errorMessage: dto.error_message ?? null,
     durationMs: dto.duration_ms,
     basePriceMinor: dto.base_price_minor ?? 0,
     priceMinor: dto.price_minor ?? 0,

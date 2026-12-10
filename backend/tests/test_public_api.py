@@ -554,6 +554,32 @@ async def test_request_logs_filter_by_channel_and_status(
     assert failed_logs.json() == []
 
 
+async def test_request_logs_include_error_message_for_failed_request(
+    client: AsyncClient,
+    superadmin: dict,
+    chat,
+) -> None:
+    workspace, assistant, headers = await setup_api(client, superadmin)
+    chat.error = LLMProviderError("provider down")
+
+    response = await client.post(
+        "/api/v1/public/assistant/query",
+        json=query_payload(assistant["id"]),
+        headers=headers,
+    )
+    assert response.status_code == 502, response.text
+
+    base_path = f"/api/v1/workspaces/{workspace['id']}/assistants/{assistant['id']}/request-logs"
+    failed_logs = await client.get(
+        base_path, params={"status": "failed"}, headers=auth_headers(superadmin["token"])
+    )
+    assert failed_logs.status_code == 200, failed_logs.text
+    [failed_log] = failed_logs.json()
+    assert failed_log["status"] == "failed"
+    assert failed_log["error_code"] == "llm_provider_error"
+    assert failed_log["error_message"] == "provider down"
+
+
 async def test_trigger_starts_scenario_without_classifier(
     client: AsyncClient,
     superadmin: dict,

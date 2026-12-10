@@ -76,6 +76,7 @@ class RequestLogRead(APIModel):
     answer: str | None = None
     status: RequestStatus
     error_code: str | None = None
+    error_message: str | None = None
     duration_ms: int | None = None
     base_price_minor: int = 0
     price_minor: int = 0
