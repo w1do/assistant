@@ -98,6 +98,13 @@ services:
     volumes:
       - media_data:/app/media
       - modules_data:/app/var/modules
+    # frontend/nginx.conf проксирует /api/, /media/ и /docs на backend-internal:
+    # алиас уникален внутри сети стека, короткое имя `backend` может принадлежать
+    # контейнеру другого стека. В dev вся сеть неявная (default), алиас задаётся в ней.
+    networks:
+      default:
+        aliases:
+          - backend-internal
     command: uvicorn app.main:app --host 0.0.0.0 --port 8000
 
   worker:
