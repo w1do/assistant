@@ -109,6 +109,9 @@ async def create_assistant(
         reactivation_enabled=payload.reactivation_enabled,
         reactivation_days=payload.reactivation_days,
         reactivation_text=payload.reactivation_text,
+        strict_mode=payload.strict_mode,
+        topic_scope=payload.topic_scope,
+        blocked_topics=payload.blocked_topics,
     )
     return await assistant_payload(session, assistant)
 

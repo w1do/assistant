@@ -9,6 +9,7 @@ import {
   deleteAssistant,
   duplicateAssistant,
   fetchAssistant,
+  fetchGuardEvents,
   listAssistants,
   sendTestChatMessage,
   setAssistantActive,
@@ -24,6 +25,8 @@ export const assistantKeys = {
   list: (workspaceId: string) => [...assistantKeys.all, 'list', workspaceId] as const,
   detail: (workspaceId: string, assistantId: string) =>
     [...assistantKeys.all, 'detail', workspaceId, assistantId] as const,
+  guardEvents: (workspaceId: string, assistantId: string) =>
+    [...assistantKeys.all, 'guard-events', workspaceId, assistantId] as const,
 }
 
 export function useAssistants(workspaceId: string) {
@@ -38,6 +41,13 @@ export function useAssistant(workspaceId: string | undefined, assistantId: strin
     queryKey: assistantKeys.detail(workspaceId ?? '', assistantId ?? ''),
     queryFn: () => fetchAssistant(workspaceId as string, assistantId as string),
     enabled: Boolean(workspaceId && assistantId),
+  })
+}
+
+export function useAssistantGuardEvents(workspaceId: string, assistantId: string) {
+  return useQuery({
+    queryKey: assistantKeys.guardEvents(workspaceId, assistantId),
+    queryFn: () => fetchGuardEvents(workspaceId, assistantId),
   })
 }
 

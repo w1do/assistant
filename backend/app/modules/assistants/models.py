@@ -82,3 +82,12 @@ class Assistant(TimestampMixin, Base):
     api_enabled: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=True, server_default="true"
     )
+    # Страховка ассистента: в строгом режиме запрещены код, безопасность, инъекции
+    # и уход от темы. Выключение возвращает прежнее свободное поведение.
+    strict_mode: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default="true"
+    )
+    # Тема ассистента; пусто — держимся темы проекта.
+    topic_scope: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    # Свои запретные темы; пустой список означает дефолтный набор (chat/guard_in.py).
+    blocked_topics: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)

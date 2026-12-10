@@ -22,6 +22,7 @@ from app.modules.chat.pipeline import ChatPipeline
 from app.modules.chat.prompts import NEUTRAL_ERROR, NEUTRAL_NO_LLM
 from app.modules.chat.schemas import (
     ChatSourceRead,
+    GuardEventRead,
     RequestLogRead,
     TestChatRequest,
     TestChatResponse,
@@ -114,6 +115,8 @@ async def test_chat(
     except AppError:
         logger.warning("Тест-чат: ошибка пайплайна для ассистента %s", assistant.id)
         return TestChatResponse(answer=NEUTRAL_ERROR, sources=[], fallback=False, escalated=True)
+    # Срабатывания страховки пишутся в той же сессии: фиксируем их для панели.
+    await session.commit()
     return TestChatResponse(
         answer=result.answer,
         sources=[
@@ -206,3 +209,21 @@ async def get_request_logs(
         params,
     )
     return [RequestLogRead.model_validate(log) for log in page.items]
+
+
+@router.get(
+    "/{workspace_id}/assistants/{assistant_id}/guard-events",
+    response_model=list[GuardEventRead],
+)
+async def get_guard_events(
+    access: WorkspaceMember,
+    session: SessionDep,
+    assistant_id: UUID,
+    limit: Annotated[int, Query(ge=1, le=200, description="Сколько событий вернуть")] = 50,
+) -> list[GuardEventRead]:
+    """Последние срабатывания страховки ассистента: вход и ответ модели."""
+    assistant = await get_assistant_or_404(
+        session, workspace_id=access.workspace.id, assistant_id=assistant_id
+    )
+    events = await session.scalars(chat_repository.guard_events_stmt(assistant.id, limit))
+    return [GuardEventRead.model_validate(event) for event in events.all()]

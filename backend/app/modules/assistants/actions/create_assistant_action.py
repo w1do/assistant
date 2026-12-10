@@ -49,6 +49,9 @@ class CreateAssistantAction:
         reactivation_enabled: bool = False,
         reactivation_days: int = 14,
         reactivation_text: str | None = None,
+        strict_mode: bool = True,
+        topic_scope: str | None = None,
+        blocked_topics: list[str] | None = None,
     ) -> Assistant:
         clean_token = (bot_token or "").strip() or None
         async with UnitOfWork(self._session):
@@ -63,6 +66,9 @@ class CreateAssistantAction:
                 reactivation_enabled=reactivation_enabled,
                 reactivation_days=reactivation_days,
                 reactivation_text=reactivation_text,
+                strict_mode=strict_mode,
+                topic_scope=topic_scope,
+                blocked_topics=blocked_topics or [],
                 is_active=False,
                 webhook_status=WebhookStatus.NONE,
             )

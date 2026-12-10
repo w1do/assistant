@@ -27,9 +27,9 @@ interface LeadDetailsDialogProps {
   lead: Lead | null
   canManage: boolean
   resending: boolean
-  deciding: LeadStatus | null
+  updating: LeadStatus | null
   onResend: () => void
-  onDecide: (status: LeadStatus) => void
+  onChangeStatus: (status: LeadStatus) => void
   onClose: () => void
 }
 
@@ -53,16 +53,16 @@ export function LeadDetailsDialog({
   lead,
   canManage,
   resending,
-  deciding,
+  updating,
   onResend,
-  onDecide,
+  onChangeStatus,
   onClose,
 }: LeadDetailsDialogProps) {
   if (!lead) {
     return null
   }
 
-  const pending = resending || deciding !== null
+  const pending = resending || updating !== null
   const details = Object.entries(lead.details)
   const issue = leadDeliveryIssue(lead)
 
@@ -119,7 +119,7 @@ export function LeadDetailsDialog({
               value={lead.deliveredAt ? formatDateTime(lead.deliveredAt) : '—'}
             />
             <DetailRow
-              label="Решение принял"
+              label="Обработал"
               value={lead.decidedBy === null ? '—' : String(lead.decidedBy)}
             />
           </dl>
@@ -178,21 +178,20 @@ export function LeadDetailsDialog({
             <Button type="button" variant="outline" onClick={onResend} disabled={pending}>
               Отправить повторно
             </Button>
-            {lead.status !== 'confirmed' ? (
-              <Button type="button" onClick={() => onDecide('confirmed')} disabled={pending}>
-                Подтвердить
+            {lead.status === 'new' ? (
+              <Button type="button" onClick={() => onChangeStatus('done')} disabled={pending}>
+                Отметить обработанной
               </Button>
-            ) : null}
-            {lead.status !== 'declined' ? (
+            ) : (
               <Button
                 type="button"
-                variant="destructive"
-                onClick={() => onDecide('declined')}
+                variant="outline"
+                onClick={() => onChangeStatus('new')}
                 disabled={pending}
               >
-                Отклонить
+                Вернуть в новые
               </Button>
-            ) : null}
+            )}
           </DialogFooter>
         ) : null}
       </DialogContent>

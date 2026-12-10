@@ -52,6 +52,8 @@ export const endpoints = {
       `/workspaces/${workspaceId}/assistants/${assistantId}/test-chat`,
     testTelegram: (workspaceId: string, assistantId: string) =>
       `/workspaces/${workspaceId}/assistants/${assistantId}/test-telegram`,
+    guardEvents: (workspaceId: string, assistantId: string) =>
+      `/workspaces/${workspaceId}/assistants/${assistantId}/guard-events`,
   },
   scenarios: {
     list: (workspaceId: string) => `/workspaces/${workspaceId}/scenarios`,

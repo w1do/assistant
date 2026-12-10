@@ -1,10 +1,13 @@
 import {
   mapAssistant,
+  mapGuardEvent,
   mapValidateBotToken,
   mapWebhookStatus,
   type AssistantDto,
   type AssistantUpdateInput,
   type AssistantCreateInput,
+  type GuardEvent,
+  type GuardEventDto,
   type WebhookStatus,
   type ValidateBotTokenDto,
 } from '@/entities/assistant'
@@ -19,6 +22,9 @@ interface AssistantPayloadDto {
   system_prompt?: string
   tone?: string
   language?: string
+  strict_mode?: boolean
+  topic_scope?: string | null
+  blocked_topics?: string[]
   reactivation_enabled?: boolean
   reactivation_days?: number
   reactivation_text?: string
@@ -33,6 +39,9 @@ function mapCreatePayload(input: AssistantCreateInput): AssistantPayloadDto {
     ...(input.systemPrompt !== undefined ? { system_prompt: input.systemPrompt } : {}),
     ...(input.tone !== undefined ? { tone: input.tone } : {}),
     ...(input.language !== undefined ? { language: input.language } : {}),
+    ...(input.strictMode !== undefined ? { strict_mode: input.strictMode } : {}),
+    ...(input.topicScope !== undefined ? { topic_scope: input.topicScope } : {}),
+    ...(input.blockedTopics !== undefined ? { blocked_topics: input.blockedTopics } : {}),
   }
 }
 
@@ -44,6 +53,9 @@ function mapUpdatePayload(input: AssistantUpdateInput): AssistantPayloadDto {
     ...(input.systemPrompt !== undefined ? { system_prompt: input.systemPrompt } : {}),
     ...(input.tone !== undefined ? { tone: input.tone } : {}),
     ...(input.language !== undefined ? { language: input.language } : {}),
+    ...(input.strictMode !== undefined ? { strict_mode: input.strictMode } : {}),
+    ...(input.topicScope !== undefined ? { topic_scope: input.topicScope } : {}),
+    ...(input.blockedTopics !== undefined ? { blocked_topics: input.blockedTopics } : {}),
     ...(input.reactivationEnabled !== undefined
       ? { reactivation_enabled: input.reactivationEnabled }
       : {}),
@@ -195,6 +207,20 @@ export async function sendTestChatMessage(
     fallback: Boolean(data.fallback),
     escalated: Boolean(data.escalated),
   }
+}
+
+/** Сколько последних срабатываний гардов показывает панель. */
+export const GUARD_EVENTS_LIMIT = 50
+
+export async function fetchGuardEvents(
+  workspaceId: string,
+  assistantId: string,
+): Promise<GuardEvent[]> {
+  const data = await request<GuardEventDto[]>(
+    `${endpoints.assistants.guardEvents(workspaceId, assistantId)}?limit=${GUARD_EVENTS_LIMIT}`,
+  )
+
+  return data.map(mapGuardEvent)
 }
 
 export interface TestTelegramResult {

@@ -51,12 +51,66 @@ describe('assistantWizardSchema', () => {
 })
 
 describe('assistantSettingsSchema', () => {
+  const validSettingsValues = {
+    ...validWizardValues,
+    botToken: '',
+    strictMode: true,
+    topicScope: 'Бьюти-услуги, запись на процедуры и уход',
+    blockedTopics: ['код', 'уязвимости'],
+  }
+
   it('разрешает пустой токен при редактировании', () => {
+    const result = assistantSettingsSchema.safeParse(validSettingsValues)
+    expect(result.success).toBe(true)
+  })
+
+  it('допускает пустые тему и список запрещённых тем', () => {
     const result = assistantSettingsSchema.safeParse({
-      ...validWizardValues,
-      botToken: '',
+      ...validSettingsValues,
+      topicScope: '',
+      blockedTopics: [],
     })
     expect(result.success).toBe(true)
+  })
+
+  it('отклоняет тему длиннее 500 символов', () => {
+    const result = assistantSettingsSchema.safeParse({
+      ...validSettingsValues,
+      topicScope: 'а'.repeat(501),
+    })
+    expect(result.success).toBe(false)
+  })
+
+  it('не допускает больше 20 запрещённых тем', () => {
+    const result = assistantSettingsSchema.safeParse({
+      ...validSettingsValues,
+      blockedTopics: Array.from({ length: 21 }, (_, index) => `тема-${index}`),
+    })
+    expect(result.success).toBe(false)
+  })
+
+  it('отклоняет запрещённую тему длиннее 64 символов', () => {
+    const result = assistantSettingsSchema.safeParse({
+      ...validSettingsValues,
+      blockedTopics: ['к'.repeat(65)],
+    })
+    expect(result.success).toBe(false)
+  })
+
+  it('принимает системный промпт до 10000 символов', () => {
+    const result = assistantSettingsSchema.safeParse({
+      ...validSettingsValues,
+      systemPrompt: 'п'.repeat(10000),
+    })
+    expect(result.success).toBe(true)
+  })
+
+  it('отклоняет системный промпт длиннее 10000 символов', () => {
+    const result = assistantSettingsSchema.safeParse({
+      ...validSettingsValues,
+      systemPrompt: 'п'.repeat(10001),
+    })
+    expect(result.success).toBe(false)
   })
 })
 

@@ -6,7 +6,7 @@ from sqlalchemy import Select, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.modules.chat.models import Conversation, Message, RequestLog
+from app.modules.chat.models import Conversation, GuardEvent, Message, RequestLog
 from app.shared.enums import Channel, MessageRole, RequestStatus
 
 
@@ -154,3 +154,27 @@ def request_logs_stmt(
     if status is not None:
         stmt = stmt.where(RequestLog.status == status)
     return stmt.order_by(RequestLog.created_at.desc())
+
+
+async def create_guard_event(
+    session: AsyncSession,
+    *,
+    assistant_id: UUID,
+    kind: str,
+    reason: str,
+    snippet: str,
+) -> GuardEvent:
+    """Срабатывание страховки ассистента: вход (`in`) или ответ модели (`out`)."""
+    event = GuardEvent(assistant_id=assistant_id, kind=kind, reason=reason, snippet=snippet)
+    session.add(event)
+    await session.flush()
+    return event
+
+
+def guard_events_stmt(assistant_id: UUID, limit: int) -> Select:
+    return (
+        select(GuardEvent)
+        .where(GuardEvent.assistant_id == assistant_id)
+        .order_by(GuardEvent.created_at.desc())
+        .limit(limit)
+    )

@@ -22,10 +22,12 @@ import { useUpdateAssistant } from '../hooks'
 import {
   assistantPromptPresets,
   assistantSettingsSchema,
+  SYSTEM_PROMPT_MAX_LENGTH,
   type AssistantSettingsValues,
 } from '../schemas'
 import { AdminIdsInput, AdminIdsStatus } from './admin-ids-input'
 import { BotTokenField } from './bot-token-field'
+import { DialogGuardSection } from './dialog-guard-section'
 
 const TONES: AssistantTone[] = ['friendly', 'formal', 'neutral', 'playful']
 const LANGUAGES: AssistantLanguage[] = ['ru', 'en', 'auto']
@@ -51,6 +53,9 @@ export function AssistantSettingsForm({
       systemPrompt: assistant.systemPrompt,
       tone: assistant.tone,
       language: assistant.language,
+      strictMode: assistant.strictMode,
+      topicScope: assistant.topicScope ?? '',
+      blockedTopics: assistant.blockedTopics,
     },
   })
   const adminIds = useWatch({ control: form.control, name: 'adminIds' }) ?? []
@@ -64,6 +69,9 @@ export function AssistantSettingsForm({
         systemPrompt: values.systemPrompt,
         tone: values.tone,
         language: values.language,
+        strictMode: values.strictMode,
+        topicScope: values.topicScope ? values.topicScope : null,
+        blockedTopics: values.blockedTopics,
         ...(values.botToken.trim() ? { botToken: values.botToken.trim() } : {}),
       })
       form.resetField('botToken', { defaultValue: '' })
@@ -150,7 +158,9 @@ export function AssistantSettingsForm({
       <div className="space-y-2">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <Label htmlFor="assistant-settings-prompt">Системный промпт</Label>
-          <span className="text-xs text-muted-foreground">{systemPrompt.length} / 4000</span>
+          <span className="text-xs text-muted-foreground">
+            {systemPrompt.length} / {SYSTEM_PROMPT_MAX_LENGTH}
+          </span>
         </div>
         <Textarea
           id="assistant-settings-prompt"
@@ -184,6 +194,13 @@ export function AssistantSettingsForm({
           </div>
         )}
       </div>
+
+      <DialogGuardSection
+        workspaceId={workspaceId}
+        assistantId={assistant.id}
+        form={form}
+        canManage={canManage}
+      />
 
       <div className="grid gap-4 sm:grid-cols-2">
         <div className="space-y-2">

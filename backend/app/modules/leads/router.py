@@ -1,4 +1,4 @@
-"""HTTP-эндпоинты заявок ассистента: список, карточка, повтор отправки и решение."""
+"""HTTP-эндпоинты заявок ассистента: список, карточка, повтор отправки и статус."""
 
 from typing import Annotated
 from uuid import UUID
@@ -33,7 +33,7 @@ async def list_leads(
     status: Annotated[LeadStatus | None, Query()] = None,
     delivery_status: Annotated[LeadDeliveryStatus | None, Query()] = None,
 ) -> list[LeadRead]:
-    """Заявки ассистента, новые первыми, с отбором по решению и итогу доставки."""
+    """Заявки ассистента, новые первыми, с отбором по статусу и итогу доставки."""
     assistant = await get_assistant_or_404(
         session, workspace_id=access.workspace.id, assistant_id=assistant_id
     )
@@ -92,7 +92,7 @@ async def update_lead(
     assistant_id: UUID,
     lead_id: UUID,
 ) -> LeadRead:
-    """Решение из панели: `confirmed` или `declined`."""
+    """Статус из панели: `new` — ждёт обработки, `done` — обработана."""
     await get_assistant_or_404(session, workspace_id=access.workspace.id, assistant_id=assistant_id)
     lead = await service.get_lead_or_404(session, assistant_id=assistant_id, lead_id=lead_id)
     await UpdateLeadStatusAction(session).handle(lead=lead, status=payload.status)

@@ -1,4 +1,11 @@
-import type { Assistant, AssistantLanguage, AssistantTone, WebhookStatus } from './types'
+import type {
+  Assistant,
+  AssistantLanguage,
+  AssistantTone,
+  GuardEvent,
+  GuardEventKind,
+  WebhookStatus,
+} from './types'
 
 export interface AssistantDto {
   id: string
@@ -12,6 +19,9 @@ export interface AssistantDto {
   system_prompt: string
   tone: string
   language: string
+  strict_mode?: boolean | null
+  topic_scope?: string | null
+  blocked_topics?: string[] | null
   is_active: boolean
   webhook_status: string
   webhook_error: string | null
@@ -24,6 +34,14 @@ export interface AssistantDto {
   updated_at: string
 }
 
+export interface GuardEventDto {
+  id: string
+  kind: string
+  reason: string
+  snippet: string
+  created_at: string
+}
+
 export interface ValidateBotTokenDto {
   ok: boolean
   bot_username: string | null
@@ -34,6 +52,7 @@ export interface ValidateBotTokenDto {
 const TONES: readonly AssistantTone[] = ['friendly', 'formal', 'neutral', 'playful']
 const LANGUAGES: readonly AssistantLanguage[] = ['ru', 'en', 'auto']
 const WEBHOOK_STATUSES: readonly WebhookStatus[] = ['none', 'ok', 'error']
+const GUARD_EVENT_KINDS: readonly GuardEventKind[] = ['in', 'out']
 
 export function mapAssistantTone(value: string): AssistantTone {
   return TONES.includes(value as AssistantTone) ? (value as AssistantTone) : 'neutral'
@@ -45,6 +64,10 @@ export function mapAssistantLanguage(value: string): AssistantLanguage {
 
 export function mapWebhookStatus(value: string): WebhookStatus {
   return WEBHOOK_STATUSES.includes(value as WebhookStatus) ? (value as WebhookStatus) : 'none'
+}
+
+export function mapGuardEventKind(value: string): GuardEventKind {
+  return GUARD_EVENT_KINDS.includes(value as GuardEventKind) ? (value as GuardEventKind) : 'in'
 }
 
 export function mapAssistant(dto: AssistantDto): Assistant {
@@ -60,6 +83,12 @@ export function mapAssistant(dto: AssistantDto): Assistant {
     systemPrompt: dto.system_prompt ?? '',
     tone: mapAssistantTone(dto.tone),
     language: mapAssistantLanguage(dto.language),
+    // Строгий режим включён по умолчанию, если бэкенд ещё не отдаёт поле.
+    strictMode: dto.strict_mode ?? true,
+    topicScope: dto.topic_scope ?? null,
+    blockedTopics: (dto.blocked_topics ?? []).filter(
+      (topic) => typeof topic === 'string' && topic.trim() !== '',
+    ),
     isActive: Boolean(dto.is_active),
     webhookStatus: mapWebhookStatus(dto.webhook_status),
     webhookError: dto.webhook_error,
@@ -70,6 +99,16 @@ export function mapAssistant(dto: AssistantDto): Assistant {
     documentsCount: typeof dto.documents_count === 'number' ? dto.documents_count : null,
     createdAt: dto.created_at,
     updatedAt: dto.updated_at,
+  }
+}
+
+export function mapGuardEvent(dto: GuardEventDto): GuardEvent {
+  return {
+    id: dto.id,
+    kind: mapGuardEventKind(dto.kind),
+    reason: dto.reason ?? '',
+    snippet: dto.snippet ?? '',
+    createdAt: dto.created_at,
   }
 }
 

@@ -1,4 +1,4 @@
-"""Смена решения по заявке из панели."""
+"""Смена статуса заявки из панели."""
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -8,7 +8,7 @@ from app.shared.unit_of_work import UnitOfWork
 
 
 class UpdateLeadStatusAction:
-    """Записывает статус решения; карточку в Telegram панель не правит."""
+    """Записывает статус `new` / `done`; карточку в Telegram панель не правит."""
 
     def __init__(self, session: AsyncSession) -> None:
         self._session = session

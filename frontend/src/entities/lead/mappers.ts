@@ -34,7 +34,12 @@ export interface LeadDto {
 
 const CHANNELS: readonly LeadChannel[] = ['telegram', 'api', 'avito', 'max']
 const SOURCES: readonly LeadSource[] = ['chat', 'scenario']
-const STATUSES: readonly LeadStatus[] = ['new', 'confirmed', 'declined']
+const STATUSES: readonly LeadStatus[] = ['new', 'done']
+/**
+ * Статусы прежней модели: заявку уже разобрали, поэтому в новой это «Обработана».
+ * Приходят из кеша панели и от ещё не обновлённого бэкенда.
+ */
+const LEGACY_DONE_STATUSES: readonly string[] = ['confirmed', 'declined']
 const DELIVERY_STATUSES: readonly LeadDeliveryStatus[] = [
   'pending',
   'delivered',
@@ -52,7 +57,11 @@ export function mapLeadSource(value: string): LeadSource {
 }
 
 export function mapLeadStatus(value: string): LeadStatus {
-  return STATUSES.includes(value as LeadStatus) ? (value as LeadStatus) : 'new'
+  if (STATUSES.includes(value as LeadStatus)) {
+    return value as LeadStatus
+  }
+
+  return LEGACY_DONE_STATUSES.includes(value) ? 'done' : 'new'
 }
 
 export function mapLeadDeliveryStatus(value: string): LeadDeliveryStatus {

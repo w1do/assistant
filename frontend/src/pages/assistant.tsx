@@ -306,7 +306,7 @@ export function AssistantPage() {
             <SectionHeading
               icon={Settings2}
               title="Профиль и подключение"
-              description="Название, токен бота, администраторы, промпт, тон и язык ответов."
+              description="Название, токен бота, администраторы, промпт, защита диалога, тон и язык ответов."
             />
             <div className="mb-6 border-b border-white/8 pb-6">
               <AvatarUploader

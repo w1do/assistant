@@ -1,4 +1,4 @@
-"""API панели: список заявок, карточка, повторная отправка и решение с правами ролей."""
+"""API панели: список заявок, карточка, повторная отправка и статус с правами ролей."""
 
 from uuid import UUID, uuid4
 
@@ -113,8 +113,8 @@ async def test_list_filters_by_status_and_delivery(
         leads_url(workspace, assistant) + "?delivery_status=no_admins",
         headers=auth_headers(superadmin["token"]),
     )
-    confirmed = await client.get(
-        leads_url(workspace, assistant) + "?status=confirmed",
+    done = await client.get(
+        leads_url(workspace, assistant) + "?status=done",
         headers=auth_headers(superadmin["token"]),
     )
     page = await client.get(
@@ -124,8 +124,8 @@ async def test_list_filters_by_status_and_delivery(
 
     assert failed.status_code == 200, failed.text
     assert [item["contact"] for item in failed.json()] == ["+7 999 000-11-22"]
-    assert confirmed.status_code == 200, confirmed.text
-    assert confirmed.json() == []
+    assert done.status_code == 200, done.text
+    assert done.json() == []
     assert page.status_code == 200, page.text
     assert len(page.json()) == 1
 
@@ -192,15 +192,23 @@ async def test_resend_delivers_card_again(
         if method == "sendMessage" and payload.get("chat_id") == ADMIN_ID
     ]
     assert "Иван" in str(card["text"])
-    assert "lead:appr:" in str(card["reply_markup"])
+    # Карточка информационная: кнопок решения у неё нет.
+    assert "reply_markup" not in card
 
 
-async def test_patch_changes_status(client: AsyncClient, superadmin: dict, session_factory) -> None:
+async def test_patch_switches_status_between_new_and_done(
+    client: AsyncClient, superadmin: dict, session_factory
+) -> None:
     workspace, assistant, lead_id = await setup(client, superadmin, session_factory)
 
-    response = await client.patch(
+    done = await client.patch(
         leads_url(workspace, assistant, f"/{lead_id}"),
-        json={"status": "confirmed"},
+        json={"status": "done"},
+        headers=auth_headers(superadmin["token"]),
+    )
+    back = await client.patch(
+        leads_url(workspace, assistant, f"/{lead_id}"),
+        json={"status": "new"},
         headers=auth_headers(superadmin["token"]),
     )
     invalid = await client.patch(
@@ -209,12 +217,15 @@ async def test_patch_changes_status(client: AsyncClient, superadmin: dict, sessi
         headers=auth_headers(superadmin["token"]),
     )
 
-    assert response.status_code == 200, response.text
-    assert response.json()["status"] == "confirmed"
+    assert done.status_code == 200, done.text
+    assert done.json()["status"] == "done"
+    assert back.status_code == 200, back.text
+    assert back.json()["status"] == "new"
+    # Прежних решений по заявке больше нет: значения нет в схеме.
     assert invalid.status_code == 422, invalid.text
 
 
-async def test_editor_reads_but_admin_decides(
+async def test_editor_reads_but_admin_changes_status(
     client: AsyncClient, superadmin: dict, session_factory
 ) -> None:
     workspace, assistant, lead_id = await setup(client, superadmin, session_factory)
@@ -235,7 +246,7 @@ async def test_editor_reads_but_admin_decides(
     )
     patched = await client.patch(
         leads_url(workspace, assistant, f"/{lead_id}"),
-        json={"status": "declined"},
+        json={"status": "done"},
         headers=editor_headers,
     )
 
@@ -244,13 +255,13 @@ async def test_editor_reads_but_admin_decides(
     assert resend.status_code == 403, resend.text
     assert patched.status_code == 403, patched.text
 
-    decided = await client.patch(
+    processed = await client.patch(
         leads_url(workspace, assistant, f"/{lead_id}"),
-        json={"status": "declined"},
+        json={"status": "done"},
         headers=auth_headers(superadmin["token"]),
     )
-    assert decided.status_code == 200, decided.text
-    assert decided.json()["status"] == "declined"
+    assert processed.status_code == 200, processed.text
+    assert processed.json()["status"] == "done"
 
 
 async def test_foreign_workspace_is_forbidden(

@@ -50,7 +50,7 @@ lead_delivery_status_type = Enum(
 
 
 class Lead(TimestampMixin, Base):
-    """Заявка: кто и что просит, итог доставки карточки администраторам и решение."""
+    """Заявка: кто и что просит, итог доставки карточки администраторам и статус."""
 
     __tablename__ = "leads"
     __table_args__ = (Index("ix_leads_assistant_external", "assistant_id", "external_user_id"),)
@@ -100,6 +100,6 @@ class Lead(TimestampMixin, Base):
     )
     # Список `{"chat_id": int | null, "error": str}`: кто из администраторов не получил карточку.
     delivery_errors: Mapped[list[dict]] = mapped_column(JSON, nullable=False, default=list)
-    # Telegram id администратора, принявшего решение в боте.
+    # Telegram id администратора, который работал с заявкой в боте (наследие кнопок).
     decided_by: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     delivered_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)

@@ -8,10 +8,33 @@ from pydantic import Field, field_validator
 from app.shared.enums import AssistantLanguage, AssistantTone, WebhookStatus
 from app.shared.schemas import APIModel
 
+MAX_TOPIC_SCOPE = 500
+MAX_BLOCKED_TOPICS = 20
+MAX_BLOCKED_TOPIC_LENGTH = 64
+MAX_SYSTEM_PROMPT = 10000
+
+
+def clean_blocked_topics(value: list[str] | None) -> list[str] | None:
+    """Запретные темы без пустых значений и повторов; порядок сохраняется."""
+    if value is None:
+        return None
+    cleaned: list[str] = []
+    for topic in value:
+        topic = topic.strip()
+        if not topic:
+            raise ValueError("Запретная тема не может быть пустой")
+        if len(topic) > MAX_BLOCKED_TOPIC_LENGTH:
+            raise ValueError(f"Запретная тема длиннее {MAX_BLOCKED_TOPIC_LENGTH} символов")
+        if topic not in cleaned:
+            cleaned.append(topic)
+    if len(cleaned) > MAX_BLOCKED_TOPICS:
+        raise ValueError(f"Запретных тем не больше {MAX_BLOCKED_TOPICS}")
+    return cleaned
+
 
 class AssistantCreate(APIModel):
     name: str = Field(min_length=1, max_length=255)
-    system_prompt: str = Field(default="", max_length=20000)
+    system_prompt: str = Field(default="", max_length=MAX_SYSTEM_PROMPT)
     tone: AssistantTone = AssistantTone.NEUTRAL
     language: AssistantLanguage = AssistantLanguage.AUTO
     admin_ids: list[int] = Field(default_factory=list, max_length=100)
@@ -19,6 +42,22 @@ class AssistantCreate(APIModel):
     reactivation_enabled: bool = False
     reactivation_days: int = Field(default=14, ge=1, le=365)
     reactivation_text: str | None = Field(default=None, max_length=4000)
+    strict_mode: bool = True
+    topic_scope: str | None = Field(default=None, max_length=MAX_TOPIC_SCOPE)
+    blocked_topics: list[str] = Field(default_factory=list, max_length=MAX_BLOCKED_TOPICS)
+
+    @field_validator("topic_scope")
+    @classmethod
+    def _strip_topic_scope(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        value = value.strip()
+        return value or None
+
+    @field_validator("blocked_topics")
+    @classmethod
+    def _clean_blocked_topics(cls, value: list[str]) -> list[str]:
+        return clean_blocked_topics(value) or []
 
     @field_validator("name")
     @classmethod
@@ -38,7 +77,7 @@ class AssistantCreate(APIModel):
 
 class AssistantUpdate(APIModel):
     name: str | None = Field(default=None, min_length=1, max_length=255)
-    system_prompt: str | None = Field(default=None, max_length=20000)
+    system_prompt: str | None = Field(default=None, max_length=MAX_SYSTEM_PROMPT)
     tone: AssistantTone | None = None
     language: AssistantLanguage | None = None
     admin_ids: list[int] | None = Field(default=None, max_length=100)
@@ -47,6 +86,22 @@ class AssistantUpdate(APIModel):
     reactivation_enabled: bool | None = None
     reactivation_days: int | None = Field(default=None, ge=1, le=365)
     reactivation_text: str | None = Field(default=None, max_length=4000)
+    strict_mode: bool | None = None
+    topic_scope: str | None = Field(default=None, max_length=MAX_TOPIC_SCOPE)
+    blocked_topics: list[str] | None = Field(default=None, max_length=MAX_BLOCKED_TOPICS)
+
+    @field_validator("topic_scope")
+    @classmethod
+    def _strip_topic_scope(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        value = value.strip()
+        return value or None
+
+    @field_validator("blocked_topics")
+    @classmethod
+    def _clean_blocked_topics(cls, value: list[str] | None) -> list[str] | None:
+        return clean_blocked_topics(value)
 
     @field_validator("name")
     @classmethod
@@ -87,6 +142,9 @@ class AssistantRead(APIModel):
     reactivation_enabled: bool
     reactivation_days: int
     reactivation_text: str | None = None
+    strict_mode: bool = True
+    topic_scope: str | None = None
+    blocked_topics: list[str] = Field(default_factory=list)
     documents_count: int = 0
     created_at: datetime
     updated_at: datetime

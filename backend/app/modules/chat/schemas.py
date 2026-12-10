@@ -86,6 +86,16 @@ class RequestLogRead(APIModel):
     created_at: datetime
 
 
+class GuardEventRead(APIModel):
+    """Срабатывание страховки: `in` — сообщение пользователя, `out` — ответ модели."""
+
+    id: UUID
+    kind: str
+    reason: str
+    snippet: str
+    created_at: datetime
+
+
 def message_read(message) -> MessageRead:
     return MessageRead(
         id=message.id,

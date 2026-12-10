@@ -65,8 +65,12 @@ class AssistantOrchestrator:
         *,
         request_log: RequestLog | None = None,
         on_thinking: Callable[[], Awaitable[None]] | None = None,
+        forwarded: bool = False,
     ) -> AssistantReply:
-        """Проверяет баланс, строит ответ и списывает цену только за успешный результат."""
+        """Проверяет баланс, строит ответ и списывает цену только за успешный результат.
+
+        `forwarded` — сообщение переслано: для модели это недоверенные данные.
+        """
         deps = self._deps
         session = deps.session
         started = time.monotonic()
@@ -111,6 +115,7 @@ class AssistantOrchestrator:
                 history=history,
                 conversation_id=conversation.id,
                 on_thinking=on_thinking,
+                forwarded=forwarded,
             )
             await save_reply_history(session, reply)
         except AppError as exc:
@@ -163,6 +168,7 @@ class AssistantOrchestrator:
         history: list[dict[str, str]],
         conversation_id: UUID,
         on_thinking: Callable[[], Awaitable[None]] | None,
+        forwarded: bool = False,
     ) -> AssistantReply:
         deps = self._deps
         context = scenario_runtime.ScenarioContext(
@@ -206,6 +212,7 @@ class AssistantOrchestrator:
             bot_user_id=deps.bot_user_id,
             external_user_id=deps.external_user_id,
             channel=deps.channel,
+            forwarded=forwarded,
         )
         return _reply_from_chat(
             result, conversation_id, channel=channel, external_user_id=external_user_id

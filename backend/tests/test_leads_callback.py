@@ -1,19 +1,13 @@
-"""Кнопки карточки заявки: подтверждение, отклонение и отказ не-администратору."""
+"""Кнопки старой карточки заявки: карточка информационная, нажатие гасится."""
 
 from uuid import UUID
 
 import pytest
 from httpx import AsyncClient
-from sqlalchemy import select
 
 from app.core.config import get_settings
 from app.modules.assistants.models import Assistant
-from app.modules.leads.delivery import (
-    LEAD_ALREADY_DECIDED_ANSWER,
-    LEAD_CONFIRMED_CLIENT,
-    LEAD_DECLINED_CLIENT,
-    LEAD_NOT_ADMIN_ANSWER,
-)
+from app.modules.leads.delivery import CALLBACK_STALE_ANSWER
 from app.modules.leads.models import Lead
 from app.shared.enums import LeadStatus
 from tests.conftest import VALID_BOT_TOKEN, create_assistant, create_workspace
@@ -109,72 +103,32 @@ def answers(telegram) -> list[str]:
     ]
 
 
-async def test_approve_updates_lead_edits_card_and_notifies_client(
-    client: AsyncClient, superadmin: dict, session_factory, telegram
+@pytest.mark.parametrize("action", ["appr", "decl"])
+async def test_old_card_button_answers_stale_and_keeps_lead(
+    client: AsyncClient, superadmin: dict, session_factory, telegram, action: str
 ) -> None:
     workspace, assistant, secret = await setup_assistant(client, superadmin, session_factory)
     lead_id = await make_lead(session_factory, assistant=assistant, workspace=workspace)
 
-    await press(
+    response = await press(
         client,
         assistant["id"],
         secret,
-        data=f"lead:appr:{lead_id}",
+        data=f"lead:{action}:{lead_id}",
         user_id=ADMIN_ID,
     )
 
+    assert response.status_code == 200, response.text
     lead = await load_lead(session_factory, lead_id)
-    assert lead.status == LeadStatus.CONFIRMED
-    assert lead.decided_by == ADMIN_ID
-    edits = [payload for method, payload in telegram.calls if method == "editMessageText"]
-    assert len(edits) == 1
-    assert "Заявка подтверждена" in str(edits[0]["text"])
-    assert edits[0]["reply_markup"] == {"inline_keyboard": []}
-    assert LEAD_CONFIRMED_CLIENT in telegram.messages_to(CLIENT_ID)
+    assert lead.status == LeadStatus.NEW
+    assert lead.decided_by is None
+    assert answers(telegram) == [CALLBACK_STALE_ANSWER]
+    assert not [payload for method, payload in telegram.calls if method == "editMessageText"]
+    # Клиенту ничего не уходит: статус заявки меняется только в панели.
+    assert telegram.messages_to(CLIENT_ID) == []
 
 
-async def test_decline_notifies_client(
-    client: AsyncClient, superadmin: dict, session_factory, telegram
-) -> None:
-    workspace, assistant, secret = await setup_assistant(client, superadmin, session_factory)
-    lead_id = await make_lead(session_factory, assistant=assistant, workspace=workspace)
-
-    await press(
-        client,
-        assistant["id"],
-        secret,
-        data=f"lead:decl:{lead_id}",
-        user_id=ADMIN_ID,
-    )
-
-    lead = await load_lead(session_factory, lead_id)
-    assert lead.status == LeadStatus.DECLINED
-    assert lead.decided_by == ADMIN_ID
-    assert LEAD_DECLINED_CLIENT in telegram.messages_to(CLIENT_ID)
-
-
-async def test_repeated_press_keeps_decision(
-    client: AsyncClient, superadmin: dict, session_factory, telegram
-) -> None:
-    workspace, assistant, secret = await setup_assistant(client, superadmin, session_factory)
-    lead_id = await make_lead(session_factory, assistant=assistant, workspace=workspace)
-    await press(client, assistant["id"], secret, data=f"lead:appr:{lead_id}", user_id=ADMIN_ID)
-
-    await press(
-        client,
-        assistant["id"],
-        secret,
-        data=f"lead:decl:{lead_id}",
-        user_id=ADMIN_ID,
-        update_id=2,
-    )
-
-    lead = await load_lead(session_factory, lead_id)
-    assert lead.status == LeadStatus.CONFIRMED
-    assert answers(telegram)[-1] == LEAD_ALREADY_DECIDED_ANSWER
-
-
-async def test_non_admin_cannot_decide(
+async def test_old_card_button_from_client_answers_stale(
     client: AsyncClient, superadmin: dict, session_factory, telegram
 ) -> None:
     workspace, assistant, secret = await setup_assistant(client, superadmin, session_factory)
@@ -188,17 +142,14 @@ async def test_non_admin_cannot_decide(
         user_id=CLIENT_ID,
     )
 
-    lead = await load_lead(session_factory, lead_id)
-    assert lead.status == LeadStatus.NEW
-    assert lead.decided_by is None
-    assert answers(telegram) == [LEAD_NOT_ADMIN_ANSWER]
-    assert not [payload for method, payload in telegram.calls if method == "editMessageText"]
+    assert answers(telegram) == [CALLBACK_STALE_ANSWER]
+    assert (await load_lead(session_factory, lead_id)).status == LeadStatus.NEW
 
 
-async def test_card_shows_buttons_after_delivery(
+async def test_card_has_no_buttons_after_delivery(
     client: AsyncClient, superadmin: dict, session_factory, telegram, chat
 ) -> None:
-    """Карточка доставляется с кнопками решения, а не только текстом."""
+    """Карточка администратора информационная: кнопок решения у неё нет."""
     from app.shared.llm.base import ToolCall
 
     _workspace, assistant, secret = await setup_assistant(client, superadmin, session_factory)
@@ -222,8 +173,6 @@ async def test_card_shows_buttons_after_delivery(
         },
         headers={SECRET_HEADER: secret},
     )
-    async with session_factory() as session:
-        lead = await session.scalar(select(Lead).where(Lead.assistant_id == UUID(assistant["id"])))
     card = next(
         payload
         for method, payload in telegram.calls
@@ -231,15 +180,5 @@ async def test_card_shows_buttons_after_delivery(
         and payload.get("chat_id") == ADMIN_ID
         and CARD_TITLE in str(payload.get("text"))
     )
-    button = card["reply_markup"]["inline_keyboard"][0][0]
-    assert button["callback_data"] == f"lead:appr:{lead.id}"
-
-    await press(
-        client,
-        assistant["id"],
-        secret,
-        data=button["callback_data"],
-        user_id=ADMIN_ID,
-        update_id=2,
-    )
-    assert (await load_lead(session_factory, lead.id)).status == LeadStatus.CONFIRMED
+    assert "reply_markup" not in card
+    assert "Стрижка" in str(card["text"])

@@ -22,16 +22,33 @@ HUMAN_REQUEST_MARKERS = (
     "позови человека",
     "свяжите с человеком",
     "соедините с человеком",
-    "human",
-    "operator",
+    # Английское «human» ловится только в просьбе о человеке: иначе слово в
+    # произвольном английском тексте даёт ложную эскалацию администратору.
+    "talk to a human",
+    "speak to a human",
+    "talk to a person",
+    "speak to a person",
+    "talk to someone",
+    "real human",
+    "live human",
+    "human being",
+    # Английское «operator» — тоже только в просьбе, а не словом в любом тексте.
+    "talk to an operator",
+    "speak to an operator",
+    "live operator",
+    "human operator",
     "real person",
 )
+
+# Сбой инструментов модуля: администратор получает карточку, клиент — честный текст.
+TOOL_FAILURE_REASON = "tool_failure"
 
 REASON_LABELS = {
     "human_request": "пользователь просит живого человека",
     "llm_not_configured": "LLM не настроен",
     "pipeline_error": "техническая ошибка обработки",
     "scenario_handoff": "сценарий передал диалог оператору",
+    TOOL_FAILURE_REASON: "инструмент модуля отказал дважды подряд",
 }
 
 

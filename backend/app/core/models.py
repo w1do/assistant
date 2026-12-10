@@ -15,7 +15,7 @@ from app.modules.billing.models import (
     PromoCode,
     PromoRedemption,
 )
-from app.modules.chat.models import Conversation, Message, RequestLog
+from app.modules.chat.models import Conversation, GuardEvent, Message, RequestLog
 from app.modules.engagement.models import BotUser, Broadcast, BroadcastRecipient
 from app.modules.knowledge.models import Document
 from app.modules.leads.models import Lead
@@ -43,6 +43,7 @@ __all__ = [
     "Conversation",
     "Document",
     "EmailConfirmationToken",
+    "GuardEvent",
     "InstalledModule",
     "IntentLog",
     "Invite",

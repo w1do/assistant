@@ -1,6 +1,7 @@
 export type AssistantTone = 'friendly' | 'formal' | 'neutral' | 'playful'
 export type AssistantLanguage = 'ru' | 'en' | 'auto'
 export type WebhookStatus = 'none' | 'ok' | 'error'
+export type GuardEventKind = 'in' | 'out'
 
 export interface Assistant {
   id: string
@@ -14,6 +15,9 @@ export interface Assistant {
   systemPrompt: string
   tone: AssistantTone
   language: AssistantLanguage
+  strictMode: boolean
+  topicScope: string | null
+  blockedTopics: string[]
   isActive: boolean
   webhookStatus: WebhookStatus
   webhookError: string | null
@@ -26,6 +30,15 @@ export interface Assistant {
   updatedAt: string
 }
 
+/** Срабатывание гарда: проверка запроса пользователя («in») или ответа модели («out»). */
+export interface GuardEvent {
+  id: string
+  kind: GuardEventKind
+  reason: string
+  snippet: string
+  createdAt: string
+}
+
 export interface AssistantCreateInput {
   name: string
   botToken?: string
@@ -33,6 +46,9 @@ export interface AssistantCreateInput {
   systemPrompt?: string
   tone?: AssistantTone
   language?: AssistantLanguage
+  strictMode?: boolean
+  topicScope?: string | null
+  blockedTopics?: string[]
 }
 
 export interface AssistantUpdateInput {
@@ -42,6 +58,9 @@ export interface AssistantUpdateInput {
   systemPrompt?: string
   tone?: AssistantTone
   language?: AssistantLanguage
+  strictMode?: boolean
+  topicScope?: string | null
+  blockedTopics?: string[]
   reactivationEnabled?: boolean
   reactivationDays?: number
   reactivationText?: string
@@ -66,3 +85,25 @@ export const webhookStatusLabels: Record<WebhookStatus, string> = {
   ok: 'Webhook активен',
   error: 'Ошибка webhook',
 }
+
+export const guardEventKindLabels: Record<GuardEventKind, string> = {
+  in: 'вход',
+  out: 'ответ',
+}
+
+/** Коды причин срабатывания, которые панель подписывает по-человечески. */
+export const guardEventReasonLabels: Record<string, string> = {
+  creative_request: 'стихи и песни',
+  prompt_injection: 'попытка инъекции',
+}
+
+/** Набор запрещённых тем, который действует, пока свой список не задан. */
+export const defaultBlockedTopics: readonly string[] = [
+  'код',
+  'программирование',
+  'ИТ',
+  'безопасность',
+  'уязвимости',
+  'эксплойты',
+  'криптовалюты',
+]

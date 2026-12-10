@@ -25,6 +25,9 @@ class DuplicateAssistantAction:
                 reactivation_enabled=assistant.reactivation_enabled,
                 reactivation_days=assistant.reactivation_days,
                 reactivation_text=assistant.reactivation_text,
+                strict_mode=assistant.strict_mode,
+                topic_scope=assistant.topic_scope,
+                blocked_topics=list(assistant.blocked_topics or []),
                 is_active=False,
                 webhook_status=WebhookStatus.NONE,
             )

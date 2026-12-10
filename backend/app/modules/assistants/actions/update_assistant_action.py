@@ -25,7 +25,13 @@ SIMPLE_FIELDS = (
     "reactivation_enabled",
     "reactivation_days",
     "reactivation_text",
+    "strict_mode",
+    "topic_scope",
+    "blocked_topics",
 )
+
+# Поля, которые очищаются явным null: тема ассистента и текст реактивации.
+CLEARABLE_FIELDS = ("reactivation_text", "topic_scope")
 
 
 class UpdateAssistantAction:
@@ -48,7 +54,7 @@ class UpdateAssistantAction:
                 if field not in changes:
                     continue
                 value = changes[field]
-                if value is None and field != "reactivation_text":
+                if value is None and field not in CLEARABLE_FIELDS:
                     continue
                 setattr(assistant, field, value)
             if "bot_token" in changes:

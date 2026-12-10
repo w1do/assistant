@@ -99,8 +99,29 @@ describe('LeadsPanel', () => {
     expect(within(dialog).getByText('Прошу после 10:00')).toBeInTheDocument()
     expect(within(dialog).getByText('Ольга')).toBeInTheDocument()
     expect(within(dialog).queryByRole('button', { name: 'Отправить повторно' })).toBeNull()
-    expect(within(dialog).queryByRole('button', { name: 'Подтвердить' })).toBeNull()
-    expect(within(dialog).queryByRole('button', { name: 'Отклонить' })).toBeNull()
+    expect(within(dialog).queryByRole('button', { name: 'Отметить обработанной' })).toBeNull()
+  })
+
+  it('отмечает заявку обработанной через PATCH со статусом done', async () => {
+    const user = userEvent.setup()
+    const patches: unknown[] = []
+    server.use(
+      http.patch(`${API}/workspaces/w-1/assistants/a-1/leads/lead-1`, async ({ request }) => {
+        patches.push(await request.json())
+        return HttpResponse.json({ ...LEAD_DTO, status: 'done', decided_by: 7 })
+      }),
+    )
+
+    renderPanel()
+
+    await user.click(await screen.findByText('Анна Смирнова'))
+
+    const dialog = await screen.findByRole('dialog')
+    await user.click(within(dialog).getByRole('button', { name: 'Отметить обработанной' }))
+
+    await waitFor(() => expect(patches).toEqual([{ status: 'done' }]))
+    expect(await within(dialog).findByText('Обработана')).toBeInTheDocument()
+    expect(within(dialog).getByRole('button', { name: 'Вернуть в новые' })).toBeInTheDocument()
   })
 
   it('отправляет заявку повторно администраторам', async () => {

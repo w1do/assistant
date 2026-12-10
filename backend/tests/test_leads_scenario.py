@@ -181,7 +181,8 @@ async def test_scenario_creates_lead_with_card(
     [card] = cards
     assert "Новая заявка" in str(card["text"])
     assert CONTACT_TEXT in str(card["text"])
-    assert f"lead:appr:{lead.id}" in str(card["reply_markup"])
+    # Карточка информационная: решение по заявке принимают в панели, кнопок нет.
+    assert "reply_markup" not in card
     # Доставка удалась — сценарий говорит об отправке, и это правда.
     assert telegram.messages_to(CHAT_ID)[-1] == SENT_TEXT
 

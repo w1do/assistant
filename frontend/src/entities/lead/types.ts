@@ -1,6 +1,6 @@
 export type LeadChannel = 'telegram' | 'api' | 'avito' | 'max'
 export type LeadSource = 'chat' | 'scenario'
-export type LeadStatus = 'new' | 'confirmed' | 'declined'
+export type LeadStatus = 'new' | 'done'
 export type LeadDeliveryStatus = 'pending' | 'delivered' | 'partial' | 'failed' | 'no_admins'
 
 export interface LeadDeliveryError {
@@ -47,8 +47,7 @@ export const leadSourceLabels: Record<LeadSource, string> = {
 
 export const leadStatusLabels: Record<LeadStatus, string> = {
   new: 'Новая',
-  confirmed: 'Подтверждена',
-  declined: 'Отклонена',
+  done: 'Обработана',
 }
 
 export const leadDeliveryStatusLabels: Record<LeadDeliveryStatus, string> = {

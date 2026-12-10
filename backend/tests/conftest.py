@@ -4,7 +4,7 @@ import hashlib
 import json
 import re
 import time
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Sequence
 from typing import Any
 
 import httpx
@@ -24,7 +24,7 @@ from app.modules.telegram.client import TelegramClient
 from app.modules.telegram.deps import get_telegram_client_factory
 from app.modules.workspaces.models import Invite, Membership, Workspace  # noqa: F401
 from app.shared.cache import get_cache
-from app.shared.llm.base import ChatResult, ToolCall
+from app.shared.llm.base import ChatResult, ImagePart, ToolCall
 from app.shared.llm.deps import get_chat_client_factory, get_embedder_factory
 from app.shared.vector.base import ChunkPoint
 from app.shared.vector.deps import get_vector_store
@@ -62,11 +62,21 @@ class FakeEmbedder:
 class FakeChat:
     def __init__(self, answer: str = "Ответ ассистента.") -> None:
         self.answer = answer
+        # Ответы по очереди: нужны там, где модель вызывается дважды (регенерация).
+        self.answers: list[str] = []
         self.messages: list[list[dict[str, str]]] = []
         self.models: list[str] = []
         self.tools: list[list[dict]] = []
         # Вызовы инструментов, которые фейк вернёт в ответ на следующее сообщение.
         self.tool_calls: list[ToolCall] = []
+        # Вызовы по шагам: многошаговому циклу нужен свой набор на каждый ответ модели.
+        self.tool_call_queue: list[list[ToolCall]] = []
+        # Разбор картинок: что вернуть и что фейк получил (модули проверяют чек).
+        self.vision_reply = "{}"
+        self.vision_calls: list[dict[str, Any]] = []
+        # Ответы и сбои по конкретной модели: нужны перебору запасных vision-моделей.
+        self.vision_replies: dict[str, str] = {}
+        self.vision_errors: dict[str, Exception] = {}
         self.error: Exception | None = None
 
     async def chat(self, messages: list[dict[str, str]], *, model: str) -> str:
@@ -74,7 +84,7 @@ class FakeChat:
         self.models.append(model)
         if self.error is not None:
             raise self.error
-        return self.answer
+        return self._next_answer()
 
     async def chat_with_tools(
         self, messages: list[dict[str, str]], *, model: str, tools: list[dict]
@@ -84,7 +94,35 @@ class FakeChat:
         self.tools.append(tools)
         if self.error is not None:
             raise self.error
-        return ChatResult(content=self.answer, tool_calls=list(self.tool_calls))
+        calls = self.tool_call_queue.pop(0) if self.tool_call_queue else self.tool_calls
+        return ChatResult(content=self._next_answer(), tool_calls=list(calls))
+
+    def _next_answer(self) -> str:
+        return self.answers.pop(0) if self.answers else self.answer
+
+    async def chat_vision(
+        self,
+        *,
+        system: str,
+        text: str,
+        images: Sequence[ImagePart],
+        model: str,
+        max_tokens: int = 800,
+    ) -> str:
+        self.vision_calls.append(
+            {
+                "system": system,
+                "text": text,
+                "images": list(images),
+                "model": model,
+                "max_tokens": max_tokens,
+            }
+        )
+        self.models.append(model)
+        error = self.vision_errors.get(model, self.error)
+        if error is not None:
+            raise error
+        return self.vision_replies.get(model, self.vision_reply)
 
 
 class FakeVectorStore:
@@ -224,6 +262,10 @@ class TelegramMock:
         self.html_rejecting_chat_ids: set[int] = set()
         self.rate_limited_once: set[int] = set()
         self.failed_sends: list[tuple[int, str]] = []
+        # Файлы: содержимое ответа на скачивание и запрошенные пути `/file/bot...`.
+        self.file_content = b"\x89PNG\r\n\x1a\n"
+        self.file_paths: dict[str, str] = {}
+        self.downloads: list[str] = []
         self._client: httpx.AsyncClient | None = None
 
     async def start(self) -> None:
@@ -253,6 +295,13 @@ class TelegramMock:
         return int(hashlib.sha256(token.encode("utf-8")).hexdigest()[:8], 16)
 
     async def _handle(self, request: httpx.Request) -> httpx.Response:
+        file_match = re.match(r"^/file/bot([^/]+)/(.+)$", request.url.path)
+        if file_match is not None:
+            token, file_path = file_match.groups()
+            if not re.match(r"^\d+:[A-Za-z0-9_-]+$", token):
+                return httpx.Response(401, json={"ok": False, "description": "Unauthorized"})
+            self.downloads.append(file_path)
+            return httpx.Response(200, content=self.file_content)
         match = re.match(r"^/bot([^/]+)/(\w+)$", request.url.path)
         if match is None:
             return httpx.Response(404, json={"ok": False, "description": "Not Found"})
@@ -260,6 +309,21 @@ class TelegramMock:
         payload = json.loads(request.content or b"{}")
         if not re.match(r"^\d+:[A-Za-z0-9_-]+$", token):
             return httpx.Response(401, json={"ok": False, "description": "Unauthorized"})
+        if method == "getFile":
+            self.calls.append((method, payload))
+            file_id = str(payload.get("file_id") or "")
+            file_path = self.file_paths.get(file_id, f"documents/{file_id}.jpg")
+            return httpx.Response(
+                200,
+                json={
+                    "ok": True,
+                    "result": {
+                        "file_id": file_id,
+                        "file_path": file_path,
+                        "file_size": len(self.file_content),
+                    },
+                },
+            )
         if method == "getMe":
             self.calls.append((method, payload))
             bot_id = self.bot_id_for(token)

@@ -1,11 +1,8 @@
 import type { LeadDeliveryStatus, LeadStatus } from '@/entities/lead'
 
 export function leadStatusBadgeClass(status: LeadStatus): string {
-  if (status === 'confirmed') {
+  if (status === 'done') {
     return 'border-success/35 bg-success/12 text-success'
-  }
-  if (status === 'declined') {
-    return 'border-destructive/35 bg-destructive/12 text-destructive'
   }
   return 'border-white/12 bg-white/[0.04] text-muted-foreground'
 }

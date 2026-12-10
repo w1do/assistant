@@ -4,11 +4,12 @@
 что у эскалации чата и записей модуля. Ошибка Telegram не поднимается: заявка уже
 сохранена, сбой доставки логируется и остаётся в `delivery_errors`, а администратор
 может повторить отправку из панели.
+
+Карточка информационная: кнопок у неё нет, статус заявки меняется в панели.
 """
 
 import logging
 from dataclasses import dataclass, field
-from typing import Any
 
 from app.core.config import get_settings
 from app.core.crypto import get_cipher
@@ -17,25 +18,15 @@ from app.modules.assistants.models import Assistant
 from app.modules.leads.models import Lead
 from app.modules.telegram.client import TelegramClient
 from app.modules.telegram.deps import BotClientFactory, TelegramClientFactory
-from app.shared.enums import Channel, LeadDeliveryStatus, LeadSource, LeadStatus
+from app.shared.enums import Channel, LeadDeliveryStatus, LeadSource
 from app.shared.time import utcnow
 
 logger = logging.getLogger(__name__)
 
+# Префикс кнопок старой карточки: такие нажатия гасим ответом, а не обрабатываем.
 CALLBACK_PREFIX = "lead"
-CALLBACK_APPROVE = "appr"
-CALLBACK_DECLINE = "decl"
-CONFIRM_LABEL = "✅ Подтвердить"
-DECLINE_LABEL = "❌ Отклонить"
+CALLBACK_STALE_ANSWER = "Кнопка больше не действует."
 CARD_TITLE = "🆕 Новая заявка"
-CONFIRMED_TITLE = "✅ Заявка подтверждена"
-DECLINED_TITLE = "❌ Заявка отклонена"
-LEAD_CONFIRMED_CLIENT = "Заявка подтверждена — администратор свяжется с вами."
-LEAD_DECLINED_CLIENT = "Заявка отклонена. Если понадобится помощь — напишите, оформим новую заявку."
-LEAD_NOT_ADMIN_ANSWER = "Решение по заявке принимает администратор."
-LEAD_ALREADY_DECIDED_ANSWER = "Заявка уже обработана."
-LEAD_NOT_FOUND_ANSWER = "Заявка не найдена."
-LEAD_DECIDED_ANSWER = "Готово."
 NO_ADMINS_ERROR = "у ассистента не заданы администраторы"
 NO_TOKEN_ERROR = "у ассистента нет токена бота"
 MAX_ERROR_LENGTH = 300
@@ -79,24 +70,6 @@ def client_for(
     return (factory or default_factory())(token)
 
 
-def card_keyboard(lead: Lead) -> dict[str, Any]:
-    """Кнопки решения: callback_data `lead:appr:<uuid>` / `lead:decl:<uuid>` (46 знаков)."""
-    return {
-        "inline_keyboard": [
-            [
-                {
-                    "text": CONFIRM_LABEL,
-                    "callback_data": f"{CALLBACK_PREFIX}:{CALLBACK_APPROVE}:{lead.id}",
-                },
-                {
-                    "text": DECLINE_LABEL,
-                    "callback_data": f"{CALLBACK_PREFIX}:{CALLBACK_DECLINE}:{lead.id}",
-                },
-            ]
-        ]
-    }
-
-
 def card_text(lead: Lead, *, assistant: Assistant | None = None) -> str:
     """Текст карточки: клиент, контакт, услуга, удобное время и остальные поля."""
     lines = [CARD_TITLE]
@@ -119,28 +92,6 @@ def card_text(lead: Lead, *, assistant: Assistant | None = None) -> str:
     if extra:
         lines.append(f"Дополнительно: {'; '.join(extra)[:1000]}")
     return "\n".join(lines)
-
-
-def decision_text(lead: Lead, *, approved: bool, decided_by: int | None = None) -> str:
-    """Итог решения: карточка остаётся в чате администратора без кнопок."""
-    lines = [CONFIRMED_TITLE if approved else DECLINED_TITLE]
-    if lead.client_name:
-        lines.append(f"Клиент: {lead.client_name}")
-    if lead.contact:
-        lines.append(f"Контакт: {lead.contact}")
-    if decided_by is not None:
-        lines.append(f"Решение принял администратор {decided_by}")
-    return "\n".join(lines)
-
-
-def client_chat_id(lead: Lead) -> int | None:
-    """Чат клиента в Telegram: у остальных каналов уведомление шлёт сам канал."""
-    if lead.channel != Channel.TELEGRAM:
-        return None
-    try:
-        return int(lead.external_user_id)
-    except (TypeError, ValueError):
-        return None
 
 
 def _apply(
@@ -194,10 +145,9 @@ async def deliver_lead(
         return outcome
 
     text = card_text(lead, assistant=assistant)
-    markup = card_keyboard(lead) if lead.status == LeadStatus.NEW else None
     for admin_id in admin_ids:
         try:
-            await client.send_message(admin_id, text, reply_markup=markup)
+            await client.send_message(admin_id, text)
         except TelegramError as exc:
             logger.warning(
                 "Заявка %s: администратор %s не получил карточку (ассистент %s): %s",

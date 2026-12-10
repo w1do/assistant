@@ -84,11 +84,10 @@ class LeadSource(StrEnum):
 
 
 class LeadStatus(StrEnum):
-    """Решение администратора по заявке; `new` — ещё никто не решал."""
+    """Статус заявки в панели; `new` — ждёт обработки, `done` — обработана."""
 
     NEW = "new"
-    CONFIRMED = "confirmed"
-    DECLINED = "declined"
+    DONE = "done"
 
 
 class LeadDeliveryStatus(StrEnum):

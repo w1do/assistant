@@ -23,7 +23,7 @@ import { leadDeliveryBadgeClass, leadStatusBadgeClass } from '../lib/badges'
 import { DEFAULT_LEADS_PAGE_SIZE } from '../lib/filters'
 import { LeadDetailsDialog } from './lead-details-dialog'
 
-const STATUSES: LeadStatus[] = ['new', 'confirmed', 'declined']
+const STATUSES: LeadStatus[] = ['new', 'done']
 const DELIVERY_STATUSES: LeadDeliveryStatus[] = [
   'pending',
   'delivered',
@@ -59,7 +59,7 @@ export function LeadsPanel({ workspaceId, assistantId, canManage }: LeadsPanelPr
   const leads = leadsQuery.data ?? []
   const hasNextPage = leads.length === DEFAULT_LEADS_PAGE_SIZE
   const filtersActive = status !== null || deliveryStatus !== null
-  const deciding = statusMutation.isPending ? (statusMutation.variables?.status ?? null) : null
+  const updating = statusMutation.isPending ? (statusMutation.variables?.status ?? null) : null
 
   const changeStatus = (value: string) => {
     setStatus(value === ALL ? null : (value as LeadStatus))
@@ -89,7 +89,7 @@ export function LeadsPanel({ workspaceId, assistantId, canManage }: LeadsPanelPr
     }
   }
 
-  const handleDecide = async (nextStatus: LeadStatus) => {
+  const handleChangeStatus = async (nextStatus: LeadStatus) => {
     if (!selectedLead) {
       return
     }
@@ -97,7 +97,7 @@ export function LeadsPanel({ workspaceId, assistantId, canManage }: LeadsPanelPr
     try {
       const lead = await statusMutation.mutateAsync({ leadId: selectedLead.id, status: nextStatus })
       setSelectedLead(lead)
-      toast.success(nextStatus === 'confirmed' ? 'Заявка подтверждена' : 'Заявка отклонена')
+      toast.success(nextStatus === 'done' ? 'Заявка обработана' : 'Заявка снова в новых')
     } catch (error) {
       toast.error('Не удалось изменить статус заявки', {
         description: getErrorMessage(error),
@@ -363,9 +363,9 @@ export function LeadsPanel({ workspaceId, assistantId, canManage }: LeadsPanelPr
         lead={selectedLead}
         canManage={canManage}
         resending={resendMutation.isPending}
-        deciding={deciding}
+        updating={updating}
         onResend={() => void handleResend()}
-        onDecide={(nextStatus) => void handleDecide(nextStatus)}
+        onChangeStatus={(nextStatus) => void handleChangeStatus(nextStatus)}
         onClose={() => setSelectedLead(null)}
       />
     </div>

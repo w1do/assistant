@@ -1,9 +1,10 @@
 """Настройки приложения из переменных окружения."""
 
 from functools import lru_cache
+from typing import Annotated
 
-from pydantic import EmailStr, SecretStr, model_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic import EmailStr, SecretStr, field_validator, model_validator
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 
 class Settings(BaseSettings):
@@ -36,6 +37,13 @@ class Settings(BaseSettings):
     opencode_go_base_url: str = ""
     opencode_go_api_key: SecretStr | None = None
     llm_chat_model: str = "deepseek-v4.1-flash"
+    # Модель для разбора картинок (чек, скриншот): должна принимать image_url
+    llm_vision_model: str = "moonshotai/kimi-k3.1-pro"
+    # Запасные vision-модели: перебор по порядку, если основная упала или не разобрала ответ
+    llm_vision_fallback_models: Annotated[list[str], NoDecode] = [
+        "moonshotai/kimi-k3",
+        "openai/gpt-6-luna",
+    ]
     llm_embedding_model: str = "text-embedding-3-small"
     llm_tagging_model: str = "deepseek-v4.1-flash"
     embedding_dim: int = 1536
@@ -50,6 +58,10 @@ class Settings(BaseSettings):
     rag_top_k: int = 6
     history_limit: int = 10
     escalation_cooldown_seconds: int = 600
+    # Страховка ассистента: проверка темы дешёвым классификатором (дополнительный вызов LLM)
+    guard_offtopic_classifier: bool = False
+    # Таймаут классификатора темы: при зависании провайдера сообщение пропускается дальше
+    guard_offtopic_timeout_seconds: float = 3.0
 
     # Публичный API: TTL асинхронных задач по task_id
     api_task_ttl_minutes: int = 60
@@ -127,6 +139,14 @@ class Settings(BaseSettings):
     @property
     def access_token_ttl_seconds(self) -> int:
         return self.access_token_ttl_minutes * 60
+
+    @field_validator("llm_vision_fallback_models", mode="before")
+    @classmethod
+    def _split_models(cls, value: object) -> object:
+        """Список моделей в переменной — через запятую; пустые значения отбрасываются."""
+        if isinstance(value, str):
+            return [part.strip() for part in value.split(",") if part.strip()]
+        return value
 
     @model_validator(mode="after")
     def _check_production_secrets(self) -> "Settings":

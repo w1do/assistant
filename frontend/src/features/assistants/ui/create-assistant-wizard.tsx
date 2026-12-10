@@ -44,6 +44,7 @@ import { useCreateAssistant, useUpdateAssistant } from '../hooks'
 import {
   assistantPromptPresets,
   assistantWizardSchema,
+  SYSTEM_PROMPT_MAX_LENGTH,
   type AssistantWizardValues,
 } from '../schemas'
 import { AdminIdsInput, AdminIdsStatus } from './admin-ids-input'
@@ -379,7 +380,7 @@ export function CreateAssistantWizard({
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <Label htmlFor="wizard-prompt">Системный промпт</Label>
                     <span className="text-xs text-muted-foreground">
-                      {systemPrompt.length} / 4000
+                      {systemPrompt.length} / {SYSTEM_PROMPT_MAX_LENGTH}
                     </span>
                   </div>
                   <Textarea

@@ -133,11 +133,8 @@ async def test_tool_call_creates_lead_and_delivers_card(
     [card] = lead_cards(telegram, ADMIN_ID)
     assert LEAD_ARGUMENTS["contact"] in str(card["text"])
     assert LEAD_ARGUMENTS["service"] in str(card["text"])
-    buttons = card["reply_markup"]["inline_keyboard"][0]
-    assert [button["text"] for button in buttons] == ["✅ Подтвердить", "❌ Отклонить"]
-    assert buttons[0]["callback_data"].startswith("lead:appr:")
-    assert buttons[1]["callback_data"].startswith("lead:decl:")
-    assert all(len(button["callback_data"]) <= 64 for button in buttons)
+    # Карточка информационная: решение по заявке принимают в панели, кнопок нет.
+    assert "reply_markup" not in card
 
     [lead] = await stored_leads(session_factory, assistant)
     assert lead.status == LeadStatus.NEW
@@ -150,7 +147,6 @@ async def test_tool_call_creates_lead_and_delivers_card(
     assert lead.delivered_count == 1
     assert lead.delivery_errors == []
     assert lead.delivered_at is not None
-    assert buttons[0]["callback_data"] == f"lead:appr:{lead.id}"
 
 
 async def test_tool_call_without_contact_asks_client(
@@ -191,7 +187,7 @@ async def test_partial_delivery_counts_as_handed_over(
     assert [error["chat_id"] for error in lead.delivery_errors] == [SECOND_ADMIN_ID]
     assert "chat not found" in lead.delivery_errors[0]["error"]
     [card] = lead_cards(telegram, ADMIN_ID)
-    assert "lead:appr:" in str(card["reply_markup"])
+    assert "reply_markup" not in card
     assert telegram.messages_to(CHAT_ID) == [LEAD_DELIVERED_REPLY]
 
 
@@ -290,7 +286,7 @@ async def test_guard_replaces_claim_without_tool_call(
     assert await stored_leads(session_factory, assistant) == []
 
 
-async def test_guard_keeps_process_description(
+async def test_guard_cuts_appointment_promise(
     client: AsyncClient,
     superadmin: dict,
     session_factory,
@@ -298,12 +294,12 @@ async def test_guard_keeps_process_description(
     chat,
 ) -> None:
     _, assistant, secret = await setup_assistant(client, superadmin, session_factory)
-    answer = "После записи администратор подтвердит время."
-    chat.answer = answer
+    chat.answer = "Кстати, по вашей заявке всё в силе. Ждём подтверждения Дарьи."
 
-    await post_update(client, assistant["id"], secret, make_update(1, text="Как записаться?"))
+    await post_update(client, assistant["id"], secret, make_update(1, text="Сколько стоит?"))
 
-    assert telegram.messages_to(CHAT_ID) == [answer]
+    assert telegram.messages_to(CHAT_ID) == [LEAD_ASK_DETAILS_REPLY]
+    assert lead_cards(telegram, ADMIN_ID) == []
 
 
 async def test_panel_test_chat_saves_lead_without_admin_card(

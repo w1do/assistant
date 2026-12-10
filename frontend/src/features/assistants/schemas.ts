@@ -2,6 +2,13 @@ import { z } from 'zod'
 
 const BOT_TOKEN_PATTERN = /^\d{6,}:[A-Za-z0-9_-]{20,}$/
 
+/** Лимиты промпта и защиты диалога: те же значения, что в API ассистента. */
+export const SYSTEM_PROMPT_MAX_LENGTH = 10000
+export const TOPIC_SCOPE_MAX_LENGTH = 500
+export const BLOCKED_TOPICS_MAX_COUNT = 20
+export const BLOCKED_TOPIC_MAX_LENGTH = 64
+export const GUARD_EVENT_SNIPPET_LIMIT = 120
+
 export function isLikelyBotToken(value: string): boolean {
   return BOT_TOKEN_PATTERN.test(value.trim())
 }
@@ -25,7 +32,25 @@ const adminIdsSchema = z
 const systemPromptSchema = z
   .string()
   .trim()
-  .max(4000, 'Промпт слишком длинный (максимум 4000 символов)')
+  .max(
+    SYSTEM_PROMPT_MAX_LENGTH,
+    `Промпт слишком длинный (максимум ${SYSTEM_PROMPT_MAX_LENGTH} символов)`,
+  )
+
+const topicScopeSchema = z
+  .string()
+  .trim()
+  .max(TOPIC_SCOPE_MAX_LENGTH, `Тема слишком длинная (максимум ${TOPIC_SCOPE_MAX_LENGTH} символов)`)
+
+const blockedTopicsSchema = z
+  .array(
+    z
+      .string()
+      .trim()
+      .min(1, 'Укажите тему')
+      .max(BLOCKED_TOPIC_MAX_LENGTH, `Тема длиннее ${BLOCKED_TOPIC_MAX_LENGTH} символов`),
+  )
+  .max(BLOCKED_TOPICS_MAX_COUNT, `Можно указать не больше ${BLOCKED_TOPICS_MAX_COUNT} тем`)
 
 export const assistantToneSchema = z.enum(['friendly', 'formal', 'neutral', 'playful'])
 export const assistantLanguageSchema = z.enum(['ru', 'en', 'auto'])
@@ -62,6 +87,9 @@ export const assistantSettingsSchema = z.object({
   systemPrompt: systemPromptSchema,
   tone: assistantToneSchema,
   language: assistantLanguageSchema,
+  strictMode: z.boolean(),
+  topicScope: topicScopeSchema,
+  blockedTopics: blockedTopicsSchema,
 })
 
 export type AssistantSettingsValues = z.infer<typeof assistantSettingsSchema>
