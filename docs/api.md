@@ -306,8 +306,8 @@ Super-admin платформы получает эффективную роль 
 ## 13. Заявки
 
 Префикс: `/api/v1/workspaces`. Заявку создаёт бот (свободный диалог или сценарий), панель
-её читает, повторяет доставку карточки администраторам и фиксирует решение. Поток заявки —
-в [architecture.md](architecture.md) (раздел 6), пользовательская часть — в
+её читает, повторяет доставку карточки администраторам и отмечает обработанной. Поток
+заявки — в [architecture.md](architecture.md) (раздел 6), пользовательская часть — в
 [user-guide.md](user-guide.md).
 
 | Метод | Путь | Назначение | Роль | Тело / параметры | Ответ |
@@ -315,25 +315,26 @@ Super-admin платформы получает эффективную роль 
 | GET | `/{workspace_id}/assistants/{assistant_id}/leads` | Список заявок ассистента, новые первыми | участник | `status`, `delivery_status`, пагинация | массив `LeadRead` |
 | GET | `/{workspace_id}/assistants/{assistant_id}/leads/{lead_id}` | Одна заявка | участник | — | `LeadRead` |
 | POST | `/{workspace_id}/assistants/{assistant_id}/leads/{lead_id}/resend` | Повторно отправить карточку всем `admin_ids` и обновить `delivery_*` | админ | — | `LeadRead` |
-| PATCH | `/{workspace_id}/assistants/{assistant_id}/leads/{lead_id}` | Решение из панели | админ | `status`: `new`, `confirmed`, `declined` | `LeadRead` |
+| PATCH | `/{workspace_id}/assistants/{assistant_id}/leads/{lead_id}` | Статус из панели | админ | `status`: `new` или `done` | `LeadRead` |
 
 `LeadRead`: `id`, `workspace_id`, `assistant_id`, `bot_user_id`, `conversation_id`,
 `channel` (`telegram`, `api`, `avito`, `max`), `external_user_id`, `source` (`chat`,
 `scenario`), `client_name`, `contact`, `service`, `preferred_time`, `comment`, `details`,
 `status`, `delivery_status`, `delivered_count`, `delivery_errors` (список `{chat_id, error}`),
-`decided_by`, `created_at`, `updated_at`, `delivered_at`.
+`decided_by` (устаревшее поле, всегда `null`), `created_at`, `updated_at`,
+`delivered_at`.
 
-Статусы: `status` — `new`, `confirmed`, `declined`; `delivery_status` — `pending` (заявка
-сохранена, карточка ещё не уходила: тест-чат панели), `delivered`, `partial` (часть
-администраторов не получила), `failed`, `no_admins`.
+Статусы: `status` — `new` (ждёт обработки) и `done` (обработана); `delivery_status` —
+`pending` (заявка сохранена, карточка ещё не уходила: тест-чат панели), `delivered`, `partial`
+(часть администраторов не получила), `failed`, `no_admins`.
 
 Особенности:
 
-- заявка сохраняется до отправки карточки, поэтому `resend` работает и после решения, и
-  когда Telegram был недоступен: он заново пишет `delivered_count`, `delivery_errors` и
-  `delivered_at`;
-- `PATCH` меняет только решение в базе: карточку в Telegram панель не правит, клиенту
-  панель ничего не отправляет (уведомляет кнопка в боте);
+- заявка сохраняется до отправки карточки, поэтому `resend` работает и после отметки
+  «обработана», и когда Telegram был недоступен: он заново пишет `delivered_count`,
+  `delivery_errors` и `delivered_at`;
+- `PATCH` меняет только статус в базе: карточку в Telegram панель не правит и клиенту ничего
+  не отправляет, а неизвестный статус даёт `422 validation_failed`;
 - одинаковое обращение того же `external_user_id` за 10 минут — та же заявка, второй записи
   не появляется;
 - заявка другого ассистента в этом `assistant_id` не находится: `404 not_found`.

@@ -92,13 +92,22 @@ cd frontend && npx playwright install chromium   # браузер для e2e-т�
 
 ## Развёртывание в Dokploy
 
-Используется `docker-compose.prod.yml` (Docker Compose deploy в Dokploy).
+Используется `docker-compose.prod.yml` (Docker Compose deploy в Dokploy). Полный
+чек-лист с откатом — в [docs/deployment.md](docs/deployment.md#5-чек-лист-первого-деплоя).
 
-1. Создать в Dokploy сервис Docker Compose, указать `docker-compose.prod.yml` и задать переменные окружения (секреты — только в Environment Dokploy, `.env` в репозиторий не коммитится).
-2. Сеть `dokploy-network` внешняя: её создаёт Dokploy, Traefik направляет трафик на сервисы `backend` и `frontend`. Наружу портов нет.
-3. Домен и HTTPS настраиваются в Dokploy на сервисе `frontend`. nginx в образе frontend отдаёт SPA и проксирует `/api` и `/media` на backend.
-4. Сервис `migrate` применяет `alembic upgrade head` до старта backend и worker.
-5. Super-admin в prod-стеке не создаётся автоматически: после первого деплоя выполните seed вручную (команда `python -m app.cli seed-superadmin` в контейнере backend, переменные `SUPERADMIN_EMAIL` и `SUPERADMIN_PASSWORD` должны быть заданы).
+1. В Dokploy создать сервис типа **Compose**, в поле Compose Path указать `docker-compose.prod.yml`.
+2. Задать в Environment сервиса обязательные переменные (`SECRET_KEY`, `ENCRYPTION_KEY`, `POSTGRES_PASSWORD`, `QDRANT_API_KEY`, `FRONTEND_ORIGIN`, `TELEGRAM_WEBHOOK_BASE_URL`); `.env` в репозиторий не коммитится, секреты хранятся только в UI Dokploy.
+3. Сеть `dokploy-network` внешняя: её создаёт Dokploy. У сервисов нет `ports`, только `expose` (`backend` — 8000, `frontend` — 80), поэтому наружу трафик идёт исключительно через Traefik.
+4. Домен и HTTPS добавить в Dokploy на сервисе `frontend` (порт 80). nginx в образе frontend отдаёт SPA и проксирует `/api` и `/media` на backend.
+5. Сервис `migrate` применяет `alembic upgrade head` до старта backend и worker (`service_completed_successfully`).
+6. Проверить webhook Telegram: `TELEGRAM_WEBHOOK_BASE_URL` — публичный https-адрес домена; после активации ассистента в карточке должен быть `webhook_status = ok`.
+7. Super-admin автоматически не создаётся. Один раз выполнить сид под профилем `seed` (нужны `SUPERADMIN_EMAIL` и `SUPERADMIN_PASSWORD`):
+
+   ```bash
+   docker compose -f docker-compose.prod.yml --profile seed run --rm seed-superadmin
+   ```
+
+8. Настроить бэкапы томов `postgres_data`, `qdrant_data`, `media_data` (см. раздел «Эксплуатация»).
 
 Проверка конфигурации перед деплоем:
 

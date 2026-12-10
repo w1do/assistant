@@ -45,9 +45,13 @@ cp .env.example .env
 | Переменная | Что теряется без неё |
 |---|---|
 | `OPENCODE_GO_BASE_URL`, `OPENCODE_GO_API_KEY` | ответы ассистентов и индексация документов: без ключа Workspace и без глобального ключа пользователь получает нейтральный ответ, администраторы — эскалацию, а документы не индексируются (статус `error`) |
+| `LLM_VISION_MODEL` | распознавание чеков в модуле «Записи»: основная модель vision через шлюз opencode-go, по умолчанию `moonshotai/kimi-k3.1-pro`. Если не ответила ни она, ни запасные, чек не проверяется, клиенту предлагается прислать его позже (попытка не тратится) |
+| `LLM_VISION_FALLBACK_MODELS` | запасные vision-модели через запятую, по умолчанию `moonshotai/kimi-k3,openai/gpt-6-luna`: перебор по порядку, если модель упала (ошибка провайдера, таймаут), ответила пусто или без JSON; пустые значения и повторы отбрасываются |
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_FROM_EMAIL`, `SMTP_USE_TLS` | письма-приглашения и подтверждение email (токен приглашения всё равно возвращается в API) |
 | `SUPERADMIN_EMAIL`, `SUPERADMIN_PASSWORD` | ручной сид супер-администратора |
 | `RATE_LIMIT_ENABLED`, `RATE_LIMIT_REQUESTS`, `RATE_LIMIT_WINDOW_SECONDS` | ограничение частоты запросов (по умолчанию 10 запросов за 60 секунд) |
+| `PUBLIC_API_RATE_LIMIT_PER_MINUTE` | лимит запросов одного ключа публичного API в минуту (по умолчанию 60) |
+| `SCENARIO_LIMIT`, `SCENARIO_NODES_LIMIT`, `SCENARIO_GENERATION_LIMIT`, `SCENARIO_GENERATION_RETRIES`, `SCENARIO_INTENT_TIMEOUT_SECONDS`, `SCENARIO_INTENT_CACHE_TTL_SECONDS`, `SCENARIO_INTENT_MIN_CONFIDENCE` | лимиты конструктора сценариев и настройки классификатора интентов; значения по умолчанию — из `backend/app/core/config.py` |
 | `BROADCAST_STALE_MINUTES` | порог, после которого зависшая рассылка ставится заново (по умолчанию 15). Проброшена в сервисы backend и worker в `docker-compose.yml`; в `docker-compose.prod.yml` — через общий env-блок `x-backend-env` (backend, worker, migrate). Задаётся через `.env` |
 
 Секреты генерируются так: `SECRET_KEY` — `openssl rand -hex 32`; `ENCRYPTION_KEY` —
@@ -107,6 +111,12 @@ frontend — это nginx из `frontend/Dockerfile`, который прокс�
 | `backend` | FastAPI | `uvicorn app.main:app --host 0.0.0.0 --port 8000 --proxy-headers`, том `media_data` |
 | `worker` | arq | `arq app.workers.main.WorkerSettings`, том `media_data` |
 | `frontend` | nginx + SPA | healthcheck `wget --spider`, подключён к `dokploy-network` |
+| `seed-superadmin` | one-shot сид супер-админа | `python -m app.cli seed-superadmin`, профиль `seed`, `restart: "no"`, при обычном деплое не стартует |
+
+У `backend` объявлен `expose: 8000`, у `frontend` — `expose: 80`: порты видны только
+внутри сетей Docker и Traefik, `ports` и `container_name` в prod-стеке не используются.
+Все сервисы пишут логи в `json-file` с ограничением `max-size: 10m` и `max-file: 3`
+(якорь `x-logging`), чтобы логи не заполнили диск хоста.
 
 Тома `media_data` монтируются и в `backend`, и в `worker`: аватары и файлы документов
 пишет backend при загрузке, читает worker при индексации.
@@ -115,9 +125,9 @@ frontend — это nginx из `frontend/Dockerfile`, который прокс�
 
 `backend` и `worker` ждут завершения `migrate`
 (`depends_on: migrate: condition: service_completed_successfully`), поэтому порядок
-гарантирован: сначала схема, потом приложение. Healthcheck самого `migrate` —
-`alembic current`. Если миграция падает, backend и worker не стартуют: смотрите логи
-сервиса `migrate` в Dokploy.
+гарантирован: сначала схема, потом приложение. Healthcheck у `migrate` нет: сервис
+одноразовый и с `restart: "no"`, его результат виден по коду выхода и логам. Если миграция
+падает, backend и worker не стартуют: смотрите логи сервиса `migrate` в Dokploy.
 
 ### Healthcheck'и
 
@@ -126,7 +136,6 @@ frontend — это nginx из `frontend/Dockerfile`, который прокс�
 | `postgres` | `pg_isready -U … -d …` |
 | `redis` | `redis-cli ping` |
 | `qdrant` | открытие TCP-порта 6333 |
-| `migrate` | `alembic current` |
 | `backend` | запрос `http://127.0.0.1:8000/api/v1/health` (40 секунд на старт) |
 | `worker` | `arq --check app.workers.main.WorkerSettings` — подтверждает, что воркер живой и отвечает через Redis |
 | `frontend` | `wget -q --spider http://127.0.0.1/` |
@@ -134,41 +143,64 @@ frontend — это nginx из `frontend/Dockerfile`, который прокс�
 Воркер не слушает HTTP, поэтому проверяется через `arq --check`: проверка требует живого
 Redis и зарегистрированного воркера.
 
+В образе `qdrant/qdrant:v1.19.2` есть `bash`, но нет `curl` и `wget`, поэтому healthcheck
+открывает TCP-соединение через `/dev/tcp`.
+
 ### Супер-администратор
 
-В продакшене супер-админ автоматически не создаётся. После первого деплоя выполните
-команду в контейнере `backend` при заданных `SUPERADMIN_EMAIL` и `SUPERADMIN_PASSWORD`:
+В продакшене супер-админ автоматически не создаётся: сервис `seed-superadmin` объявлен под
+профилем `seed` и при обычном деплое не стартует. Создайте его one-shot сервисом, задав в
+Dokploy Environment `SUPERADMIN_EMAIL` и `SUPERADMIN_PASSWORD` (минимум 8 символов):
 
 ```bash
-python -m app.cli seed-superadmin
+docker compose -f docker-compose.prod.yml --profile seed run --rm seed-superadmin
 ```
 
-Команда идемпотентна: если пользователь существует, ему выставляются флаги
-`is_superadmin`, `is_email_confirmed` и `is_active`. Пароль короче 8 символов
-отклоняется. Строка подключения берётся из `DATABASE_URL` контейнера.
+В Dokploy это то же самое, если включить профиль `seed` для стека: сервис выполнит команду
+после успешного `migrate` и завершится с `restart: "no"`. Команда идемпотентна: если
+пользователь существует, ему выставляются флаги `is_superadmin`, `is_email_confirmed` и
+`is_active`. Пароль короче 8 символов отклоняется, код выхода — 1. Строка подключения
+берётся из `DATABASE_URL` контейнера.
 
 ## 5. Чек-лист первого деплоя
 
-1. Заполнить в Dokploy Environment все обязательные переменные из раздела 2;
-   `APP_ENV` уже задан в compose.
-2. Проверить конфигурацию до запуска:
+1. **Compose-сервис.** В Dokploy создать сервис типа **Compose**, в поле Compose Path
+   указать `docker-compose.prod.yml` (build context — корень репозитория).
+2. **Окружение.** В Environment сервиса задать обязательные переменные из раздела 2:
+   `SECRET_KEY`, `ENCRYPTION_KEY`, `POSTGRES_PASSWORD`, `QDRANT_API_KEY`,
+   `FRONTEND_ORIGIN`, `TELEGRAM_WEBHOOK_BASE_URL`. `APP_ENV=production` уже задан в compose,
+   `.env` в репозиторий не коммитится.
+3. **Проверка конфигурации** до запуска:
 
    ```bash
    docker compose -f docker-compose.prod.yml --env-file .env config -q
    ```
 
    Команда не выводит ничего при успехе и падает, если какая-то `${VAR:?…}` не задана.
-3. Убедиться, что сеть `dokploy-network` существует (её создаёт Dokploy).
-4. Развернуть стек и дождаться успешного завершения сервиса `migrate`.
-5. Проверить `GET https://<домен>/api/v1/health` — ожидается `{"status": "ok", "db": "ok"}`.
-6. Настроить домен и TLS на сервисе `frontend`, открыть панель.
-7. Создать супер-администратора командой `python -m app.cli seed-superadmin`.
-8. Войти в панель, создать Workspace и ассистента, проверить токен бота.
-9. Проверить, что webhook зарегистрирован: в карточке ассистента `webhook_status = ok`.
-10. Загрузить документ в базу знаний и убедиться, что статус дошёл до `ready`.
-11. Написать боту в Telegram и получить ответ; проверить тест-чат в панели.
-12. Настроить резервное копирование томов `postgres_data`, `qdrant_data`, `media_data`
-    (см. [operations.md](operations.md)).
+4. **Сеть.** Убедиться, что внешняя сеть `dokploy-network` существует (её создаёт Dokploy);
+   она уже объявлена в compose как `external: true`.
+5. **Деплой.** Развернуть стек и дождаться успешного завершения сервиса `migrate`;
+   `backend` и `worker` стартуют только после него.
+6. **Домен и HTTPS.** В Dokploy на сервисе `frontend` добавить домен; сервис слушает
+   порт **80** (`expose`, `ports` в стеке нет). Traefik сам выпускает сертификат.
+   `FRONTEND_ORIGIN` и `TELEGRAM_WEBHOOK_BASE_URL` должны указывать на этот домен.
+7. **Health.** Проверить `GET https://<домен>/api/v1/health` — ожидается
+   `{"status": "ok", "db": "ok"}`.
+8. **Супер-администратор.** Один раз выполнить сид (переменные `SUPERADMIN_EMAIL` и
+   `SUPERADMIN_PASSWORD` должны быть заданы):
+
+   ```bash
+   docker compose -f docker-compose.prod.yml --profile seed run --rm seed-superadmin
+   ```
+
+9. **Webhook Telegram.** Войти в панель, создать Workspace и ассистента, проверить токен
+   бота; в карточке ассистента `webhook_status = ok`. Если `error` — сравните хост
+   `TELEGRAM_WEBHOOK_BASE_URL` с `TELEGRAM_API_BASE_URL`: они должны различаться.
+10. **Функциональность.** Загрузить документ в базу знаний до статуса `ready`, написать
+    боту в Telegram и получить ответ, проверить тест-чат в панели.
+11. **Бэкапы.** Настроить резервное копирование томов `postgres_data` (база),
+    `qdrant_data` (векторный индекс) и `media_data` (файлы и аватары). `redis_data` терять
+    не страшно: там очереди и кэш. Порядок — в [operations.md](operations.md).
 
 ## 6. Откат
 

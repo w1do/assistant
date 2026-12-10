@@ -64,11 +64,27 @@ x-backend-env: &backend-env
   SMTP_USE_TLS: ${SMTP_USE_TLS:-true}
   SUPERADMIN_EMAIL: ${SUPERADMIN_EMAIL:-}
   SUPERADMIN_PASSWORD: ${SUPERADMIN_PASSWORD:-}
+  SCENARIO_LIMIT: ${SCENARIO_LIMIT:-10}
+  SCENARIO_NODES_LIMIT: ${SCENARIO_NODES_LIMIT:-100}
+  SCENARIO_GENERATION_LIMIT: ${SCENARIO_GENERATION_LIMIT:-20}
+  SCENARIO_GENERATION_RETRIES: ${SCENARIO_GENERATION_RETRIES:-2}
+  SCENARIO_INTENT_TIMEOUT_SECONDS: ${SCENARIO_INTENT_TIMEOUT_SECONDS:-2.5}
+  SCENARIO_INTENT_CACHE_TTL_SECONDS: ${SCENARIO_INTENT_CACHE_TTL_SECONDS:-300}
+  SCENARIO_INTENT_MIN_CONFIDENCE: ${SCENARIO_INTENT_MIN_CONFIDENCE:-0.5}
+  PUBLIC_API_RATE_LIMIT_PER_MINUTE: ${PUBLIC_API_RATE_LIMIT_PER_MINUTE:-60}
+
+# Логи всех сервисов ограничены по размеру, чтобы тома хоста не разрастались.
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
 
 services:
   postgres:
     image: postgres:16-alpine
     restart: unless-stopped
+    logging: *logging
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-assistent}
       POSTGRES_USER: ${POSTGRES_USER:-assistent}
@@ -90,6 +106,7 @@ services:
   redis:
     image: redis:7-alpine
     restart: unless-stopped
+    logging: *logging
     command: ["redis-server", "--appendonly", "yes"]
     volumes:
       - redis_data:/data
@@ -104,12 +121,13 @@ services:
   qdrant:
     image: qdrant/qdrant:v1.19.2
     restart: unless-stopped
+    logging: *logging
     environment:
       QDRANT__SERVICE__API_KEY: ${QDRANT_API_KEY:?QDRANT_API_KEY обязателен}
     volumes:
       - qdrant_data:/qdrant/storage
     healthcheck:
-      # В образе qdrant нет curl/wget — проверяем TCP-порт через bash.
+      # curl и wget в образе нет, bash есть (проверено в v1.19.2) — проверяем TCP-порт.
       test: ["CMD-SHELL", "bash -c 'exec 3<>/dev/tcp/127.0.0.1/6333'"]
       interval: 15s
       timeout: 5s
@@ -121,16 +139,12 @@ services:
     build:
       context: ./backend
     restart: "no"
+    logging: *logging
     command: ["alembic", "upgrade", "head"]
     environment: *backend-env
     depends_on:
       postgres:
         condition: service_healthy
-    healthcheck:
-      test: ["CMD", "alembic", "current"]
-      interval: 30s
-      timeout: 10s
-      retries: 3
     networks:
       - internal
 
@@ -138,7 +152,10 @@ services:
     build:
       context: ./backend
     restart: unless-stopped
+    logging: *logging
     command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --proxy-headers
+    expose:
+      - "8000"
     environment: *backend-env
     depends_on:
       postgres:
@@ -174,6 +191,7 @@ services:
     build:
       context: ./backend
     restart: unless-stopped
+    logging: *logging
     command: arq app.workers.main.WorkerSettings
     environment: *backend-env
     depends_on:
@@ -202,6 +220,9 @@ services:
     build:
       context: ./frontend
     restart: unless-stopped
+    logging: *logging
+    expose:
+      - "80"
     depends_on:
       backend:
         condition: service_healthy
@@ -217,6 +238,24 @@ services:
       - "traefik.enable=true"
       - "traefik.docker.network=dokploy-network"
       # Правила роутера и TLS-сертификат добавляет Dokploy при настройке домена.
+
+  # Одноразовый сид супер-администратора: только под профилем seed,
+  # при обычном деплое не стартует: docker compose --profile seed run --rm seed-superadmin
+  seed-superadmin:
+    build:
+      context: ./backend
+    profiles: ["seed"]
+    restart: "no"
+    logging: *logging
+    command: ["python", "-m", "app.cli", "seed-superadmin"]
+    environment: *backend-env
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    networks:
+      - internal
 
 networks:
   internal:
