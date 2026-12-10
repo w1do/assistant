@@ -105,6 +105,11 @@ frontend — это nginx из `frontend/Dockerfile`, который прокс�
 - nginx в образе frontend отдаёт SPA и проксирует `/api/` и `/media/` на
   `backend:8000` (`frontend/nginx.conf`), поэтому вебхук Telegram приходит на тот же
   домен: `TELEGRAM_WEBHOOK_BASE_URL` обычно равен `https://<домен>`.
+- `qdrant` объявлен в сети `internal` с алиасом `qdrant-internal`, и backend обращается к
+  нему по `QDRANT_URL=http://qdrant-internal:6333`. Короткое имя `qdrant` не используется:
+  `backend` подключён ещё и к `dokploy-network`, где это имя может принадлежать
+  контейнеру другого стека на том же сервере — тогда запросы уходят в чужой Qdrant и
+  отвечают `401` (`Invalid API key` / `Must provide an API key`).
 
 ### Сервисы
 
@@ -112,7 +117,7 @@ frontend — это nginx из `frontend/Dockerfile`, который прокс�
 |---|---|---|
 | `postgres` | PostgreSQL 16 | том `postgres_data`, healthcheck `pg_isready` |
 | `redis` | Redis 7 | `--appendonly yes`, том `redis_data`, healthcheck `redis-cli ping` |
-| `qdrant` | Qdrant `v1.19.2` | без авторизации (`environment` не задан), том `qdrant_data`, healthcheck — проверка TCP-порта (в образе нет curl) |
+| `qdrant` | Qdrant `v1.19.2` | без авторизации (`environment` не задан), том `qdrant_data`, healthcheck — проверка TCP-порта (в образе нет curl), в сети `internal` алиас `qdrant-internal` (backend ходит по `QDRANT_URL=http://qdrant-internal:6333`) |
 | `migrate` | one-shot миграции | `alembic upgrade head`, `restart: "no"`, ждёт healthy postgres |
 | `backend` | FastAPI | `uvicorn app.main:app --host 0.0.0.0 --port 8000 --proxy-headers`, том `media_data` |
 | `worker` | arq | `arq app.workers.main.WorkerSettings`, том `media_data` |

@@ -17,7 +17,9 @@ x-backend-env: &backend-env
   ENCRYPTION_KEY: ${ENCRYPTION_KEY:?ENCRYPTION_KEY обязателен}
   DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-assistent}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD обязателен}@postgres:5432/${POSTGRES_DB:-assistent}
   REDIS_URL: redis://redis:6379/0
-  QDRANT_URL: http://qdrant:6333
+  # Имя `qdrant-internal` уникально в сети internal: backend подключён ещё и к
+  # dokploy-network, где имя `qdrant` может принадлежать контейнеру другого стека.
+  QDRANT_URL: http://qdrant-internal:6333
   # Ключ Qdrant опционален: пустое значение — Qdrant без авторизации внутри сети internal.
   QDRANT_API_KEY: ${QDRANT_API_KEY:-}
   FRONTEND_ORIGIN: ${FRONTEND_ORIGIN:?FRONTEND_ORIGIN обязателен}
@@ -136,7 +138,9 @@ services:
       timeout: 5s
       retries: 10
     networks:
-      - internal
+      internal:
+        aliases:
+          - qdrant-internal
 
   migrate:
     build:
