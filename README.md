@@ -65,10 +65,11 @@ cd frontend && npx playwright install chromium   # браузер для e2e-т�
 | `DATABASE_URL` | да | Строка подключения к PostgreSQL |
 | `REDIS_URL` | да | Redis для очередей, кэша и rate limit |
 | `QDRANT_URL` | да | Адрес Qdrant |
-| `QDRANT_API_KEY` | да в prod | Ключ API Qdrant |
+| `QDRANT_API_KEY` | нет | Ключ API Qdrant. В prod Qdrant работает без авторизации: переменная опциональна (`${QDRANT_API_KEY:-}`), нужна только если авторизацию включали явно (см. [docs/deployment.md](docs/deployment.md#обязательные-в-продакшене)) |
 | `FRONTEND_ORIGIN` | да в prod | Origin фронтенда для CORS |
 | `TELEGRAM_WEBHOOK_BASE_URL` | да в prod | Публичный https-адрес нашего API для webhook Telegram. Не адрес прокси Bot API: при совпадении хоста с `TELEGRAM_API_BASE_URL` активация вернёт `webhook_status = error` |
 | `TELEGRAM_API_BASE_URL` | нет | Адрес Telegram Bot API. По умолчанию — прокси Bot API для РФ (`https://agents-flow-telegram.wotdenike.workers.dev`); для прямого доступа задайте `https://api.telegram.org`, для локальных заглушек — свой адрес |
+| `OPENCODE_GO_BASE_URL` | нет | Адрес шлюза LLM. Дефолта в коде нет: без него резолвер возвращает `llm_not_configured` даже при заданном ключе Workspace, поэтому он нужен всегда, когда работают ответы и индексация. У проекта — `https://polza.ai/api/v1` |
 | `OPENCODE_GO_API_KEY` | нет | Глобальный ключ LLM (можно задать ключ Workspace) |
 | `SUPERADMIN_EMAIL` | нет | Email Super-admin для `make seed` |
 | `SUPERADMIN_PASSWORD` | нет | Пароль Super-admin для `make seed` |
@@ -96,9 +97,9 @@ cd frontend && npx playwright install chromium   # браузер для e2e-т�
 чек-лист с откатом — в [docs/deployment.md](docs/deployment.md#5-чек-лист-первого-деплоя).
 
 1. В Dokploy создать сервис типа **Compose**, в поле Compose Path указать `docker-compose.prod.yml`.
-2. Задать в Environment сервиса обязательные переменные (`SECRET_KEY`, `ENCRYPTION_KEY`, `POSTGRES_PASSWORD`, `QDRANT_API_KEY`, `FRONTEND_ORIGIN`, `TELEGRAM_WEBHOOK_BASE_URL`); `.env` в репозиторий не коммитится, секреты хранятся только в UI Dokploy.
+2. Задать в Environment сервиса обязательные переменные (`SECRET_KEY`, `ENCRYPTION_KEY`, `POSTGRES_PASSWORD`, `FRONTEND_ORIGIN`, `TELEGRAM_WEBHOOK_BASE_URL`); для ответов ассистентов нужны ещё `OPENCODE_GO_API_KEY` и `OPENCODE_GO_BASE_URL` (`https://polza.ai/api/v1`). `QDRANT_API_KEY` в prod не требуется: Qdrant работает без авторизации. `.env` в репозиторий не коммитится, секреты хранятся только в UI Dokploy.
 3. Сеть `dokploy-network` внешняя: её создаёт Dokploy. У сервисов нет `ports`, только `expose` (`backend` — 8000, `frontend` — 80), поэтому наружу трафик идёт исключительно через Traefik.
-4. Домен и HTTPS добавить в Dokploy на сервисе `frontend` (порт 80). nginx в образе frontend отдаёт SPA и проксирует `/api` и `/media` на backend.
+4. Домен и HTTPS добавить в Dokploy на сервисе `frontend` (порт 80). nginx в образе frontend отдаёт SPA и проксирует `/api` и `/media` на `backend-internal:8000` — уникальный алиас сети `internal`, потому что в `dokploy-network` короткие имена `backend`, `postgres`, `redis`, `qdrant` общие для всех стеков (см. [docs/deployment.md](docs/deployment.md#сеть-и-трафик)).
 5. Сервис `migrate` применяет `alembic upgrade head` до старта backend и worker (`service_completed_successfully`).
 6. Проверить webhook Telegram: `TELEGRAM_WEBHOOK_BASE_URL` — публичный https-адрес домена; после активации ассистента в карточке должен быть `webhook_status = ok`.
 7. Super-admin автоматически не создаётся. Один раз выполнить сид под профилем `seed` (нужны `SUPERADMIN_EMAIL` и `SUPERADMIN_PASSWORD`):

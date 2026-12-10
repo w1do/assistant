@@ -465,8 +465,10 @@ frontend/src/
 
 `Providers` (`frontend/src/app/providers.tsx`) собирает `QueryClientProvider`,
 `AuthProvider`, `BrowserRouter`, `TooltipProvider`, `MotionConfig reducedMotion="user"`
-и `Toaster`. nginx в образе frontend проксирует `/api/` и `/media/` на `backend:8000` и
-отдаёт `index.html` для любого маршрута SPA (`frontend/nginx.conf`).
+и `Toaster`. nginx в образе frontend проксирует `/api/` и `/media/` на
+`backend-internal:8000` — уникальный алиас сети `internal` (см.
+[deployment.md](deployment.md#сеть-и-трафик)) — и отдаёт `index.html` для любого
+маршрута SPA (`frontend/nginx.conf`).
 
 ## 9. Ограничения MVP
 

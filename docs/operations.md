@@ -27,7 +27,8 @@
 2. Логи `postgres`: ошибки аутентификации означают рассинхрон `POSTGRES_PASSWORD` и
    `DATABASE_URL`.
 3. Проверить, что сервис `migrate` завершился успешно: без схемы запросы падают.
-4. Проверить, что `DATABASE_URL` указывает на `postgres:5432` внутри compose, а не на
+4. Проверить, что `DATABASE_URL` указывает на `postgres-internal:5432` — уникальный алиас
+   сети `internal` (см. [deployment.md](deployment.md#сеть-и-трафик)), — а не на
    `localhost`.
 
 ## 2. Логи
@@ -169,7 +170,7 @@ docker compose exec worker arq --check app.workers.main.WorkerSettings
 | `webhook_status = ok`, но пользователи бота не появляются | Telegram отвечает `200` на `setWebhook` при любом адресе, поэтому проверяйте фактическую регистрацию через `getWebhookInfo`. Вызов: `curl <TELEGRAM_API_BASE_URL>/bot<token>/getWebhookInfo`. Поля `url` (адрес, на который Telegram шлёт апдейты, должен совпадать с `<TELEGRAM_WEBHOOK_BASE_URL>/api/v1/telegram/webhook/<assistant_id>`), `pending_update_count` (сколько апдейтов ждёт доставки) и `last_error_message` (последняя ошибка доставки, например `404` или `Connection refused`). Адрес вебхука не должен совпадать с адресом прокси Bot API: в этом случае активация уже вернёт `webhook_status = error` |
 | Вебхук отвечает `403` | не совпадает `assistant.webhook_secret`: токен бота перевыпущен или ассистент пересоздан — перерегистрировать webhook (выключить и включить ассистента) |
 | Вебхук отвечает `404` | в URL другой `assistant_id`, чем в базе; после удаления ассистента Telegram продолжает доставлять обновления |
-| Ответы «Извините, временно не могу ответить…» | не задан ключ LLM: проверить ключ Workspace и `OPENCODE_GO_API_KEY`, а также `OPENCODE_GO_BASE_URL`; в логах — эскалация с причиной `llm_not_configured` |
+| Ответы «Извините, временно не могу ответить…» | не задан ключ LLM: проверить ключ Workspace и `OPENCODE_GO_API_KEY`, а также `OPENCODE_GO_BASE_URL` (адрес шлюза, у проекта `https://polza.ai/api/v1`; без него `llm_not_configured` и при заданном ключе); в логах — эскалация с причиной `llm_not_configured` |
 | Ответы «Не нашёл подходящего ответа…» | в базе знаний нет релевантных фрагментов или ответ пустой: порог `SCORE_THRESHOLD` (0.55), `RAG_TOP_K` (6), статус документов. Отдельной оговорки о неуверенности больше нет: при fallback модель отвечает по ближайшим фрагментам без упоминания базы знаний |
 | Документ в статусе `error` | `error_message` документа: PDF под паролем, скан без текстового слоя, битая сигнатура, недоступный LLM для эмбеддингов |
 | Документ долго в `processing` | воркер не выполняет задачи: Redis, очередь, `max_tries`; смотреть логи `worker` |

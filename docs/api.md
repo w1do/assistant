@@ -10,7 +10,8 @@
 - Префикс версии — `/api/v1` (`API_V1_PREFIX` в `backend/app/main.py` и `prefix` каждого
   роутера). В dev-стеке API доступно на `http://localhost:8000/api/v1`, в продакшене —
   на том же домене, что и панель (`https://<домен>/api/v1`), nginx фронтенда проксирует
-  `/api/` на `backend:8000`.
+  `/api/` на `backend-internal:8000` — уникальный алиас сети `internal`
+  (см. [deployment.md](deployment.md#сеть-и-трафик)).
 - Формат данных — JSON (`application/json`), кроме загрузки файлов
   (`multipart/form-data`).
 - Файлы и аватары раздаются статикой по `/media` (`StaticFiles` в `backend/app/main.py`).

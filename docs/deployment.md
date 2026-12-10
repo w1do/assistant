@@ -50,7 +50,7 @@ cp .env.example .env
 
 | Переменная | Что теряется без неё |
 |---|---|
-| `OPENCODE_GO_BASE_URL`, `OPENCODE_GO_API_KEY` | ответы ассистентов и индексация документов: без ключа Workspace и без глобального ключа пользователь получает нейтральный ответ, администраторы — эскалацию, а документы не индексируются (статус `error`) |
+| `OPENCODE_GO_BASE_URL`, `OPENCODE_GO_API_KEY` | ответы ассистентов и индексация документов: без ключа Workspace и без глобального ключа пользователь получает нейтральный ответ, администраторы — эскалацию, а документы не индексируются (статус `error`). Адрес шлюза обязателен и дефолта в коде нет (`backend/app/shared/llm/resolver.py`): без него `llm_not_configured` даже при заданном ключе Workspace. У проекта шлюз — `https://polza.ai/api/v1` |
 | `LLM_VISION_MODEL` | распознавание чеков в модуле «Записи»: основная модель vision через шлюз opencode-go, по умолчанию `moonshotai/kimi-k3.1-pro`. Если не ответила ни она, ни запасные, чек не проверяется, клиенту предлагается прислать его позже (попытка не тратится) |
 | `LLM_VISION_FALLBACK_MODELS` | запасные vision-модели через запятую, по умолчанию `moonshotai/kimi-k3,openai/gpt-6-luna`: перебор по порядку, если модель упала (ошибка провайдера, таймаут), ответила пусто или без JSON; пустые значения и повторы отбрасываются |
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_FROM_EMAIL`, `SMTP_USE_TLS` | письма-приглашения и подтверждение email (токен приглашения всё равно возвращается в API) |
@@ -85,9 +85,12 @@ make migrate   # cd backend && uv run alembic upgrade head
 make seed      # cd backend && uv run python -m app.cli seed-superadmin
 ```
 
-Панель — `http://localhost:5173`, API — `http://localhost:8000/api/v1`. В dev-стеке
-frontend — это nginx из `frontend/Dockerfile`, который проксирует `/api/` и `/media/` на
-`backend:8000`.
+Панель из контейнера — `http://localhost:5173`, API напрямую — `http://localhost:8000/api/v1`.
+nginx в образе frontend один и тот же для dev и prod: он проксирует `/api/` и `/media/` на
+`backend-internal:8000` (`frontend/nginx.conf`). Алиас `backend-internal` объявлен только в
+`docker-compose.prod.yml`, поэтому в dev-стеке имя в сети compose не резолвится; для работы
+с API локально используйте Vite (`npm run dev` в `frontend/`) — его `proxy` в
+`frontend/vite.config.ts` ведёт на `http://localhost:8000`.
 
 ## 4. Продакшен (Dokploy)
 
