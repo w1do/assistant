@@ -15,6 +15,7 @@ from tests.booking_support import (  # noqa: F401 - фикстуры импор�
     auth,
     panel_url,
     parse,
+    prepayment_body,
     public_slots,
     public_url,
     put_settings,
@@ -54,7 +55,12 @@ async def test_settings_defaults_and_validation(modules_client, modules_db) -> N
         "work_end": "18:00",
         "breaks": [],
         "horizon_days": 14,
-        "pending_reminder_minutes": 30,
+        "prepayment_enabled": False,
+        "prepayment_amount": 0,
+        "payment_details": "",
+        "payment_recipient": "",
+        "payment_hold_minutes": 30,
+        "receipt_max_attempts": 3,
         "client_reminder_enabled": True,
         "client_reminder_hours": 24,
         "auto_release_enabled": True,
@@ -81,6 +87,46 @@ async def test_settings_defaults_and_validation(modules_client, modules_db) -> N
         headers=auth(owner["token"]),
     )
     assert bad_duration.status_code == 422, bad_duration.text
+
+
+async def test_prepayment_settings_validation(modules_client, modules_db) -> None:
+    owner = await owner_session(modules_client)
+    workspace_id, assistant_id, _ = await seed_booking(modules_db)
+
+    saved = await put_settings(
+        modules_client, owner["token"], workspace_id, assistant_id, **prepayment_body()
+    )
+    assert saved["prepayment_enabled"] is True
+    assert saved["prepayment_amount"] == 7500
+    assert saved["payment_recipient"] == "Иванов Иван Иванович"
+
+    no_amount = await modules_client.put(
+        panel_url(workspace_id, assistant_id, "/settings"),
+        json=settings_body(**prepayment_body(prepayment_amount=0)),
+        headers=auth(owner["token"]),
+    )
+    no_recipient = await modules_client.put(
+        panel_url(workspace_id, assistant_id, "/settings"),
+        json=settings_body(**prepayment_body(payment_recipient="")),
+        headers=auth(owner["token"]),
+    )
+    # Без реквизитов клиент не сможет оплатить: заглушку вместо них бот не присылает.
+    no_details = await modules_client.put(
+        panel_url(workspace_id, assistant_id, "/settings"),
+        json=settings_body(**prepayment_body(payment_details="")),
+        headers=auth(owner["token"]),
+    )
+    bad_hold = await modules_client.put(
+        panel_url(workspace_id, assistant_id, "/settings"),
+        json=settings_body(**prepayment_body(payment_hold_minutes=5)),
+        headers=auth(owner["token"]),
+    )
+
+    assert no_amount.status_code == 422, no_amount.text
+    assert no_recipient.status_code == 422, no_recipient.text
+    assert no_details.status_code == 422, no_details.text
+    assert "реквизиты" in no_details.text
+    assert bad_hold.status_code == 422, bad_hold.text
 
 
 async def test_close_and_release_slot(modules_client, modules_db, telegram_booking) -> None:
@@ -200,13 +246,13 @@ async def test_editor_reads_calendar_but_cannot_change(modules_client, modules_d
         json={"starts_at": at(target, "15:00").isoformat()},
         headers=auth(editor["token"]),
     )
-    confirm = await modules_client.post(
-        panel_url(workspace_id, assistant_id, f"/appointments/{appointment.json()['id']}/confirm"),
+    cancel = await modules_client.post(
+        panel_url(workspace_id, assistant_id, f"/appointments/{appointment.json()['id']}/cancel"),
         headers=auth(editor["token"]),
     )
     assert update.status_code == 403, update.text
     assert manual.status_code == 403, manual.text
-    assert confirm.status_code == 403, confirm.text
+    assert cancel.status_code == 403, cancel.text
 
 
 async def test_module_disabled_hides_routes_and_keeps_data(
@@ -255,7 +301,7 @@ async def test_module_disabled_hides_routes_and_keeps_data(
     assert enabled.status_code == 200, enabled.text
 
     visible = await modules_client.get(
-        panel_url(workspace_id, assistant_id, "/appointments?status=pending"),
+        panel_url(workspace_id, assistant_id, "/appointments?status=booked"),
         headers=auth(owner["token"]),
     )
     assert visible.status_code == 200, visible.text
@@ -321,3 +367,12 @@ async def test_range_limit_and_reversed_period(modules_client, modules_db) -> No
         headers=auth(owner["token"]),
     )
     assert reversed_period.status_code == 422, reversed_period.text
+
+
+async def test_no_manual_confirmation_routes(modules_app) -> None:
+    """Решения администратора по записи нет: единственное действие — приём чека."""
+    paths = set(modules_app.openapi()["paths"])
+    booking = {path for path in paths if "/modules/booking/" in path}
+
+    assert not [path for path in booking if path.endswith(("/confirm", "/decline"))]
+    assert any(path.endswith("/appointments/{appointment_id}/receipt/accept") for path in booking)

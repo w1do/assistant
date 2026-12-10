@@ -6,7 +6,7 @@ import { Switch } from '@/shared/ui/switch'
 import { Textarea } from '@/shared/ui/textarea'
 
 const DEFAULT_TITLE = 'Записаться'
-const DEFAULT_SUCCESS_TEXT = 'Заявка отправлена, ждите подтверждения'
+const DEFAULT_SUCCESS_TEXT = 'Почти готово! Оплатите предоплату по реквизитам и пришлите чек сюда.'
 
 function readText(value: unknown, fallback: string): string {
   return typeof value === 'string' ? value : fallback
@@ -23,8 +23,8 @@ export function BookingNodeEditor({ data, onChange, canEdit }: ModuleScenarioNod
       <div>
         <h2 className="text-sm font-semibold text-foreground">Нода записи</h2>
         <p className="mt-1 text-[11px] leading-relaxed text-muted-foreground">
-          Бот предложит свободные слоты ассистента и создаст заявку на подтверждение. Имя и телефон
-          он спрашивает всегда, пожелание — по переключателю ниже.
+          Бот предложит свободные слоты ассистента и создаст запись с предоплатой по реквизитам. Имя
+          и телефон он спрашивает всегда, пожелание — по переключателю ниже.
         </p>
       </div>
 
@@ -51,7 +51,7 @@ export function BookingNodeEditor({ data, onChange, canEdit }: ModuleScenarioNod
           onChange={(event) => onChange({ success_text: event.target.value })}
         />
         <FieldHint className="mt-0">
-          Что бот ответит, когда заявка создана и ждёт подтверждения администратором.
+          Что бот ответит, когда запись создана: как оплатить предоплату и куда прислать чек.
         </FieldHint>
       </div>
 

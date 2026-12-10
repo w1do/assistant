@@ -1,7 +1,8 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 
 import {
-  changeAppointmentStatus,
+  acceptReceiptReview,
+  cancelAppointment,
   closeSlot,
   createSlot,
   fetchAppointment,
@@ -10,7 +11,6 @@ import {
   fetchSlots,
   releaseSlot,
   saveBookingSettings,
-  type AppointmentAction,
   type AppointmentsFilter,
 } from './api'
 import type { AppointmentStatus, BookingSettings } from './model/types'
@@ -148,22 +148,47 @@ export function useBookingAppointment(
   })
 }
 
-export interface AppointmentActionVariables {
+export interface CancelAppointmentVariables {
   appointmentId: string
-  action: AppointmentAction
   reason?: string
 }
 
-export function useAppointmentAction(workspaceId: string, assistantId: string) {
+export function useCancelAppointment(workspaceId: string, assistantId: string) {
   const queryClient = useQueryClient()
 
   return useMutation({
-    mutationFn: ({ appointmentId, action, reason }: AppointmentActionVariables) =>
-      changeAppointmentStatus(workspaceId, assistantId, appointmentId, action, reason),
+    mutationFn: ({ appointmentId, reason }: CancelAppointmentVariables) =>
+      cancelAppointment(workspaceId, assistantId, appointmentId, reason),
     onSuccess: (appointment) => {
       void queryClient.invalidateQueries({
         queryKey: bookingKeys.appointment(workspaceId, assistantId, appointment.id),
       })
+      void queryClient.invalidateQueries({
+        queryKey: bookingKeys.appointmentsRoot(workspaceId, assistantId),
+      })
+      void queryClient.invalidateQueries({
+        queryKey: bookingKeys.slotsRoot(workspaceId, assistantId),
+      })
+    },
+  })
+}
+
+export interface AcceptReceiptVariables {
+  appointmentId: string
+  reason: string
+}
+
+export function useAcceptReceiptReview(workspaceId: string, assistantId: string) {
+  const queryClient = useQueryClient()
+
+  return useMutation({
+    mutationFn: ({ appointmentId, reason }: AcceptReceiptVariables) =>
+      acceptReceiptReview(workspaceId, assistantId, appointmentId, reason),
+    onSuccess: (appointment) => {
+      queryClient.setQueryData(
+        bookingKeys.appointment(workspaceId, assistantId, appointment.id),
+        appointment,
+      )
       void queryClient.invalidateQueries({
         queryKey: bookingKeys.appointmentsRoot(workspaceId, assistantId),
       })

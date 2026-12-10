@@ -41,7 +41,7 @@ import { AppointmentCard } from './appointment-card'
 import { BookingWeekGrid } from './booking-week-grid'
 import { slotStatusStyles } from './status-styles'
 
-const LEGEND_STATUSES: readonly SlotStatus[] = ['free', 'pending', 'busy', 'closed']
+const LEGEND_STATUSES: readonly SlotStatus[] = ['free', 'held', 'busy', 'closed']
 const DEFAULT_SLOT_DURATION_MINUTES = 60
 const DEFAULT_SLOT_TIME = '10:00'
 
@@ -50,7 +50,7 @@ interface SlotDraft {
   time: string
 }
 
-/** Вкладка «Записи»: календарь слотов недели, ожидающие заявки и действия администратора. */
+/** Вкладка «Записи»: календарь слотов недели, записи в ожидании оплаты и действия администратора. */
 export function BookingTab({ workspaceId, assistantId, canEdit }: ModuleAssistantTabProps) {
   const [weekStart, setWeekStart] = useState(() => startOfWeek(todayDateKey(browserTimezone())))
   const [slotDraft, setSlotDraft] = useState<SlotDraft | null>(null)
@@ -60,7 +60,9 @@ export function BookingTab({ workspaceId, assistantId, canEdit }: ModuleAssistan
   const weekEnd = addDays(weekStart, 6)
   const slotsQuery = useBookingSlots(workspaceId, assistantId, weekStart, weekEnd)
   const settingsQuery = useBookingSettings(workspaceId, assistantId)
-  const pendingQuery = useBookingAppointments(workspaceId, assistantId, { status: 'pending' })
+  const awaitingQuery = useBookingAppointments(workspaceId, assistantId, {
+    status: 'awaiting_payment',
+  })
   const closeMutation = useCloseSlot(workspaceId, assistantId)
   const releaseMutation = useReleaseSlot(workspaceId, assistantId)
 
@@ -70,7 +72,7 @@ export function BookingTab({ workspaceId, assistantId, canEdit }: ModuleAssistan
     [slotsQuery.data, timezone, weekStart],
   )
 
-  const pendingAppointments = pendingQuery.data ?? []
+  const awaitingAppointments = awaitingQuery.data ?? []
   const defaultDuration = settingsQuery.data?.slotDurationMinutes ?? DEFAULT_SLOT_DURATION_MINUTES
   const defaultTime = settingsQuery.data?.workStart ?? DEFAULT_SLOT_TIME
   const slotMutationPending = closeMutation.isPending || releaseMutation.isPending
@@ -177,30 +179,30 @@ export function BookingTab({ workspaceId, assistantId, canEdit }: ModuleAssistan
         <div className="flex flex-wrap items-center justify-between gap-2">
           <p className="flex items-center gap-2 text-sm font-medium text-foreground">
             <CalendarClock className="size-4 text-warning" aria-hidden />
-            Ожидают подтверждения
+            Ждут оплату
             <Badge
               variant="outline"
               className="rounded-full border-warning/35 bg-warning/12 px-2 text-[11px] text-warning"
             >
-              {pendingAppointments.length}
+              {awaitingAppointments.length}
             </Badge>
           </p>
-          {pendingQuery.isError ? (
+          {awaitingQuery.isError ? (
             <span className="text-[11px] text-destructive">
-              {getErrorMessage(pendingQuery.error, 'Не удалось загрузить заявки')}
+              {getErrorMessage(awaitingQuery.error, 'Не удалось загрузить записи')}
             </span>
           ) : null}
         </div>
 
-        {pendingQuery.isPending ? (
+        {awaitingQuery.isPending ? (
           <Skeleton className="mt-2 h-10 rounded-xl" />
-        ) : pendingAppointments.length === 0 ? (
+        ) : awaitingAppointments.length === 0 ? (
           <p className="mt-1 text-xs text-muted-foreground">
-            Новых заявок нет: все записи уже обработаны.
+            Записей без оплаты нет: все клиенты оплатили или время оплаты истекло.
           </p>
         ) : (
           <ul className="mt-2 space-y-1.5">
-            {pendingAppointments.map((appointment) => (
+            {awaitingAppointments.map((appointment) => (
               <li key={appointment.id}>
                 <button
                   type="button"
@@ -217,10 +219,10 @@ export function BookingTab({ workspaceId, assistantId, canEdit }: ModuleAssistan
           </ul>
         )}
 
-        {canEdit && pendingAppointments.length > 0 ? (
+        {canEdit && awaitingAppointments.length > 0 ? (
           <FieldHint className="mt-2">
-            Откройте заявку, чтобы подтвердить или отклонить её. До решения слот остаётся
-            зарезервированным за клиентом.
+            Откройте запись, чтобы посмотреть чек и отменить её. Пока клиент не оплатил, слот
+            остаётся за ним.
           </FieldHint>
         ) : null}
       </div>

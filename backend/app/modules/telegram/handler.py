@@ -33,8 +33,8 @@ from app.modules.chat.prompts import (
 )
 from app.modules.engagement import repository as engagement_repository
 from app.modules.engagement.models import BotUser
-from app.modules.leads import service as leads_service
 from app.modules.leads.delivery import CALLBACK_PREFIX as LEAD_CALLBACK_PREFIX
+from app.modules.leads.delivery import CALLBACK_STALE_ANSWER as LEAD_CALLBACK_STALE_ANSWER
 from app.modules.orchestrator.dto import build_reply_dto
 from app.modules.orchestrator.orchestrator import (
     AssistantOrchestrator,
@@ -161,7 +161,11 @@ async def handle_update(deps: HandlerDeps, assistant_id: UUID, update: dict) -> 
             )
         )
         try:
-            reply = await orchestrator.answer(text, on_thinking=lambda: _typing(client, chat_id))
+            reply = await orchestrator.answer(
+                text,
+                on_thinking=lambda: _typing(client, chat_id),
+                forwarded=is_forwarded(message),
+            )
         except InsufficientFundsError:
             # Баланса нет: LLM не вызываем, пользователю — короткий отказ, владельцу — счёт.
             await reply_text(session, client, chat_id, bot_user, NEUTRAL_NO_BALANCE)
@@ -230,6 +234,20 @@ async def _apply_membership(session: AsyncSession, assistant: Assistant, payload
     await session.commit()
 
 
+def is_forwarded(message: dict) -> bool:
+    """Сообщение переслано: Telegram 7.0 отдаёт `forward_origin`, старые поля — тоже."""
+    return any(
+        message.get(key)
+        for key in (
+            "forward_origin",
+            "forward_from",
+            "forward_from_chat",
+            "forward_sender_name",
+            "forward_date",
+        )
+    )
+
+
 async def _handle_scenario_callback(
     deps: HandlerDeps,
     session: AsyncSession,
@@ -261,15 +279,13 @@ async def _handle_scenario_callback(
     await session.commit()
 
     if data.startswith(f"{LEAD_CALLBACK_PREFIX}:"):
-        # Кнопка карточки заявки: решение принимает только администратор ассистента.
-        await leads_service.handle_callback(
-            session=session,
-            assistant=assistant,
-            client=client,
-            callback=callback,
-            data=data,
-        )
-        await _maybe_enqueue_tagging(deps, bot_user, settings)
+        # Заявка информационная и кнопок не несёт: старое нажатие просто гасим.
+        callback_id = callback.get("id")
+        if isinstance(callback_id, str):
+            try:
+                await client.answer_callback_query(callback_id, LEAD_CALLBACK_STALE_ANSWER)
+            except TelegramError:
+                logger.debug("Не удалось погасить устаревшую кнопку заявки %s", callback_id)
         return
 
     if data.startswith(f"{MODULE_CALLBACK_PREFIX}:"):

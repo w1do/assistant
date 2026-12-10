@@ -22,7 +22,7 @@ const HANDLE_STYLE = {
 const HANDLE_COLOR = '#38bdf8'
 
 const DEFAULT_TITLE = 'Записаться'
-const DEFAULT_SUCCESS_TEXT = 'Заявка отправлена, ждите подтверждения'
+const DEFAULT_SUCCESS_TEXT = 'Почти готово! Оплатите предоплату по реквизитам и пришлите чек сюда.'
 
 function readText(value: unknown, fallback: string): string {
   return typeof value === 'string' && value.trim() ? value.trim() : fallback

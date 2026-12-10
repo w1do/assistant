@@ -3,22 +3,27 @@
 Монтируется в `/api/v1/public/modules/booking/...` и авторизуется ключом
 ассистента (`ApiIdentityDep`): ключ #33 выдаётся конкретному ассистенту, поэтому
 заявки и слоты всегда принадлежат ему. Чужая заявка неотличима от несуществующей.
+Чек об оплате приходит тем же путём, что в боте: файл проверяет тот же разбор.
 """
 
+import hashlib
 from datetime import date
 from uuid import UUID
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, File, Query, UploadFile
 
 from app.core.errors import ValidationFailedError
 from app.core.rbac import SessionDep
 from app.modules.public_api.keys import ApiIdentityDep
 from app.shared.enums import Channel
 
-from . import service
+from . import receipt, service
 from .models import EventActor
 from .schemas import (
     MAX_RANGE_DAYS,
+    MAX_RECEIPT_BYTES,
+    RECEIPT_IMAGE_TYPES,
+    RECEIPT_PDF_TYPE,
     AppointmentCancel,
     AppointmentCreate,
     AppointmentReschedule,
@@ -26,6 +31,7 @@ from .schemas import (
     PublicAppointmentList,
     PublicSlot,
     PublicSlotRange,
+    ReceiptResult,
 )
 
 router = APIRouter(tags=["modules"])
@@ -68,7 +74,7 @@ async def read_slots(
 async def create_appointment(
     payload: AppointmentCreate, identity: ApiIdentityDep, session: SessionDep
 ) -> PublicAppointment:
-    """Заявка в статусе pending: слот занимается атомарно, карточка уходит админам."""
+    """Заявка: с предоплатой ждёт оплаты и отдаёт реквизиты, без неё сразу записана."""
     appointment = await service.create_appointment(
         session,
         identity.assistant,
@@ -79,7 +85,8 @@ async def create_appointment(
         client_contact=payload.client_contact,
         comment=payload.comment,
     )
-    return (await service.public_appointment_views(session, [appointment]))[0]
+    settings = await service.load_settings(session, identity.assistant.id)
+    return (await service.public_appointment_views(session, [appointment], settings=settings))[0]
 
 
 @router.get("/appointments", response_model=PublicAppointmentList)
@@ -119,7 +126,8 @@ async def cancel_appointment(
         channel=payload.channel,
         external_user_id=payload.external_user_id,
     )
-    return (await service.public_appointment_views(session, [appointment]))[0]
+    settings = await service.load_settings(session, identity.assistant.id)
+    return (await service.public_appointment_views(session, [appointment], settings=settings))[0]
 
 
 @router.post("/appointments/{appointment_id}/reschedule", response_model=PublicAppointment)
@@ -129,8 +137,8 @@ async def reschedule_appointment(
     identity: ApiIdentityDep,
     session: SessionDep,
 ) -> PublicAppointment:
-    """Перенос от клиента: новый слот резервируется pending до решения админа."""
-    appointment = await service.request_reschedule(
+    """Перенос клиентом: сразу на выбранный свободный слот, без чьего-либо решения."""
+    appointment = await service.reschedule_appointment(
         session,
         identity.assistant,
         appointment_id,
@@ -138,4 +146,37 @@ async def reschedule_appointment(
         channel=payload.channel,
         external_user_id=payload.external_user_id,
     )
-    return (await service.public_appointment_views(session, [appointment]))[0]
+    settings = await service.load_settings(session, identity.assistant.id)
+    return (await service.public_appointment_views(session, [appointment], settings=settings))[0]
+
+
+@router.post("/appointments/{appointment_id}/receipt", response_model=ReceiptResult)
+async def upload_receipt(
+    appointment_id: UUID,
+    identity: ApiIdentityDep,
+    session: SessionDep,
+    file: UploadFile = File(description="Чек об оплате: картинка или PDF, до 10 МБ"),
+) -> ReceiptResult:
+    """Чек об оплате: тот же разбор, что в боте, — вердикт и причина в ответе."""
+    data = await file.read(MAX_RECEIPT_BYTES + 1)
+    if len(data) > MAX_RECEIPT_BYTES:
+        raise ValidationFailedError("Файл больше 10 МБ — пришлите чек поменьше")
+    mime_type = (file.content_type or "").split(";")[0].strip().lower()
+    if mime_type != RECEIPT_PDF_TYPE and mime_type not in RECEIPT_IMAGE_TYPES:
+        raise ValidationFailedError("Пришлите чек картинкой (JPEG, PNG, WebP) или PDF")
+    appointment = await service.get_appointment(session, identity.assistant.id, appointment_id)
+    outcome = await service.submit_receipt(
+        session,
+        identity.assistant,
+        appointment.id,
+        chat=receipt.chat_model_for(identity.workspace),
+        data=data,
+        mime_type=mime_type,
+        # У загруженного файла нет Telegram-идентификатора: антидубль по содержимому.
+        file_unique_id=hashlib.sha256(data).hexdigest(),
+    )
+    settings = await service.load_settings(session, identity.assistant.id)
+    views = await service.public_appointment_views(
+        session, [outcome.appointment], settings=settings
+    )
+    return ReceiptResult(verdict=outcome.verdict, reason=outcome.reason, appointment=views[0])

@@ -24,7 +24,12 @@ const SETTINGS = {
   work_end: '18:00',
   breaks: [{ start: '13:00', end: '14:00' }],
   horizon_days: 14,
-  pending_reminder_minutes: 30,
+  prepayment_enabled: false,
+  prepayment_amount: 0,
+  payment_details: '',
+  payment_recipient: '',
+  payment_hold_minutes: 30,
+  receipt_max_attempts: 3,
   client_reminder_enabled: true,
   client_reminder_hours: 2,
   auto_release_enabled: true,
@@ -98,7 +103,12 @@ describe('настройки графика записи', () => {
       work_end: '18:00',
       breaks: [{ start: '13:00', end: '14:00' }],
       horizon_days: 14,
-      pending_reminder_minutes: 30,
+      prepayment_enabled: false,
+      prepayment_amount: 0,
+      payment_details: '',
+      payment_recipient: '',
+      payment_hold_minutes: 30,
+      receipt_max_attempts: 3,
       client_reminder_enabled: true,
       client_reminder_hours: 2,
       auto_release_enabled: true,
@@ -113,5 +123,100 @@ describe('настройки графика записи', () => {
     expect(screen.getByRole('button', { name: 'Сохранить график' })).toBeDisabled()
     expect(screen.getByRole('button', { name: 'Добавить перерыв' })).toBeDisabled()
     expect(screen.getByText(/Роль «Редактор»/)).toBeInTheDocument()
+  })
+
+  it('не сохраняет включённую предоплату без получателя', async () => {
+    const saved: unknown[] = []
+
+    server.use(
+      http.get(`${MODULE}/settings`, () => HttpResponse.json(SETTINGS)),
+      http.put(`${MODULE}/settings`, async ({ request }) => {
+        saved.push(await request.json())
+        return HttpResponse.json(SETTINGS)
+      }),
+    )
+
+    const user = userEvent.setup()
+    renderSettings()
+
+    await user.click(
+      await screen.findByRole('checkbox', { name: 'Брать предоплату по реквизитам' }),
+    )
+    fireEvent.change(screen.getByLabelText('Сумма предоплаты, ₽'), { target: { value: '1500' } })
+
+    await user.click(screen.getByRole('button', { name: 'Сохранить график' }))
+
+    expect(await screen.findByText('Укажите получателя платежа')).toBeInTheDocument()
+    expect(saved).toHaveLength(0)
+  })
+
+  it('не сохраняет предоплату с нулевой суммой', async () => {
+    const saved: unknown[] = []
+
+    server.use(
+      http.get(`${MODULE}/settings`, () => HttpResponse.json(SETTINGS)),
+      http.put(`${MODULE}/settings`, async ({ request }) => {
+        saved.push(await request.json())
+        return HttpResponse.json(SETTINGS)
+      }),
+    )
+
+    const user = userEvent.setup()
+    renderSettings()
+
+    await user.click(
+      await screen.findByRole('checkbox', { name: 'Брать предоплату по реквизитам' }),
+    )
+    fireEvent.change(screen.getByLabelText('Получатель платежа'), {
+      target: { value: 'Иванова Анна Петровна' },
+    })
+
+    await user.click(screen.getByRole('button', { name: 'Сохранить график' }))
+
+    expect(
+      await screen.findByText('Предоплата включена: укажите сумму больше нуля'),
+    ).toBeInTheDocument()
+    expect(saved).toHaveLength(0)
+  })
+
+  it('сохраняет предоплату PUT-запросом в snake_case', async () => {
+    const saved: Record<string, unknown>[] = []
+
+    server.use(
+      http.get(`${MODULE}/settings`, () => HttpResponse.json(SETTINGS)),
+      http.put(`${MODULE}/settings`, async ({ request }) => {
+        saved.push((await request.json()) as Record<string, unknown>)
+        return HttpResponse.json(SETTINGS)
+      }),
+    )
+
+    const user = userEvent.setup()
+    renderSettings()
+
+    await user.click(
+      await screen.findByRole('checkbox', { name: 'Брать предоплату по реквизитам' }),
+    )
+    fireEvent.change(screen.getByLabelText('Сумма предоплаты, ₽'), { target: { value: '1500' } })
+    fireEvent.change(screen.getByLabelText('Получатель платежа'), {
+      target: { value: 'Иванова Анна Петровна' },
+    })
+    fireEvent.change(screen.getByLabelText('Реквизиты для оплаты'), {
+      target: { value: 'Сбербанк, телефон +7 999 000-00-00' },
+    })
+    fireEvent.change(screen.getByLabelText('Срок оплаты, минут'), { target: { value: '45' } })
+    fireEvent.change(screen.getByLabelText('Попыток с чеком'), { target: { value: '5' } })
+
+    await user.click(screen.getByRole('button', { name: 'Сохранить график' }))
+
+    await waitFor(() => expect(saved).toHaveLength(1))
+    expect(saved[0]).toMatchObject({
+      prepayment_enabled: true,
+      prepayment_amount: 1500,
+      payment_details: 'Сбербанк, телефон +7 999 000-00-00',
+      payment_recipient: 'Иванова Анна Петровна',
+      payment_hold_minutes: 45,
+      receipt_max_attempts: 5,
+    })
+    expect(saved[0]).not.toHaveProperty('pending_reminder_minutes')
   })
 })

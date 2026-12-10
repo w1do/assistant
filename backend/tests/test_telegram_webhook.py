@@ -1,6 +1,7 @@
 """Вебхук Telegram: секрет, идемпотентность, диалоги, эскалация, теги и диагностика."""
 
 import logging
+from pathlib import Path
 from uuid import UUID
 
 import pytest
@@ -10,7 +11,10 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import get_settings
 from app.core.errors import LLMProviderError
+from app.core.modules.manifest import ModuleManifest
+from app.core.modules.registry import ModuleRegistry, module_store
 from app.modules.assistants.models import Assistant
+from app.modules.chat.booking_guard import HONEST_RETRY_REPLY
 from app.modules.chat.models import Conversation, Message
 from app.modules.chat.prompts import (
     HUMAN_TRANSFER_REPEAT_REPLY,
@@ -19,11 +23,17 @@ from app.modules.chat.prompts import (
 )
 from app.modules.engagement.models import BotUser
 from app.shared.enums import MessageRole
+from app.shared.llm.base import ToolCall
 from tests.conftest import (
     VALID_BOT_TOKEN,
     auth_headers,
     create_assistant,
     create_workspace,
+)
+from tests.modules_support import (  # noqa: F401 - фикстуры импортируются в тест
+    assistant_module_row,
+    install_module_row,
+    modules_env_fixture,
 )
 
 SECRET_HEADER = "X-Telegram-Bot-Api-Secret-Token"
@@ -31,6 +41,10 @@ CHAT_ID = 555
 ADMIN_A = 111
 ADMIN_B = 222
 API_PROXY_URL = "https://agents-flow-telegram.wotdenike.workers.dev"
+
+# Модуль «упавшего инструмента»: сбой обработчика, как при недоступном сервисе.
+FLAKY_MODULE_KEY = "flaky"
+FLAKY_TOOL_NAME = "flaky_booking_hold"
 
 
 @pytest.fixture(autouse=True)
@@ -103,6 +117,32 @@ def send_message_payloads(telegram, chat_id: int) -> list[dict]:
         for method, payload in telegram.calls
         if method == "sendMessage" and payload.get("chat_id") == chat_id
     ]
+
+
+async def flaky_hold(context, arguments: dict) -> dict:
+    """Инструмент модуля падает на каждом вызове: обработчик не доходит до данных."""
+    del context, arguments
+    raise RuntimeError("сервис записи недоступен")
+
+
+def register_flaky_module() -> None:
+    """Модуль с падающим инструментом: пакет на диске для этого теста не нужен."""
+    manifest = ModuleManifest(
+        key=FLAKY_MODULE_KEY, name="Сбойный модуль", version="1.0.0", backend="module.py"
+    )
+    registry = ModuleRegistry(manifest, Path("."))
+    registry.register_llm_tool(
+        {
+            "type": "function",
+            "function": {
+                "name": FLAKY_TOOL_NAME,
+                "description": "Удерживает слот записи.",
+                "parameters": {"type": "object", "properties": {}},
+            },
+        },
+        flaky_hold,
+    )
+    module_store.add(registry.to_module())
 
 
 async def test_webhook_requires_valid_secret(
@@ -384,6 +424,61 @@ async def test_escalation_cooldown_is_logged_and_answer_stays_honest(
     assert telegram.messages_to(CHAT_ID)[1] == HUMAN_TRANSFER_REPEAT_REPLY
     assert len(telegram.messages_to(ADMIN_A)) == 1
     assert any("кулдаун" in record.message for record in caplog.records)
+
+
+async def test_tool_failures_escalate_with_honest_card(
+    client: AsyncClient,
+    superadmin: dict,
+    session_factory,
+    telegram,
+    chat,
+    modules_env: Path,
+) -> None:
+    """Два сбоя инструмента подряд: карточка администратору, клиенту — честный текст."""
+    register_flaky_module()
+    workspace, assistant, secret = await setup_assistant(
+        client, superadmin, session_factory, admin_ids=[ADMIN_A]
+    )
+    await install_module_row(session_factory, workspace["id"], key=FLAKY_MODULE_KEY)
+    await assistant_module_row(session_factory, assistant["id"], key=FLAKY_MODULE_KEY, enabled=True)
+    chat.answers = [
+        "",
+        "",
+        "Окно подержим за вами, передам заявку Дарье — она подтвердит окно.",
+    ]
+    chat.tool_call_queue = [
+        [ToolCall(name=FLAKY_TOOL_NAME, arguments={}, id="call_1")],
+        [ToolCall(name=FLAKY_TOOL_NAME, arguments={}, id="call_2")],
+    ]
+
+    await post_update(
+        client, assistant["id"], secret, make_update(1, text="Хочу ботокс в пятницу в 10:00")
+    )
+
+    # Клиент не получает ни обещания окна, ни перекладывания записи на человека.
+    answer = telegram.messages_to(CHAT_ID)[-1]
+    assert answer == HONEST_RETRY_REPLY
+    for fragment in ("дарье", "подержим", "подтвердит", "передал"):
+        assert fragment not in answer.lower()
+    # Карточка администратору честная: факт сбоя и вопрос клиента, без обещаний.
+    [card] = send_message_payloads(telegram, ADMIN_A)
+    assert "Требуется внимание" in card["text"]
+    assert "инструмент модуля отказал дважды подряд" in card["text"]
+    assert "Хочу ботокс в пятницу в 10:00" in card["text"]
+
+    # Повтор в пределах кулдауна: второй карточки нет, но и «вопрос передан» клиенту
+    # не подставляется — фраза про сбой остаётся честной.
+    chat.answers = ["", "", "Окно подержим за вами."]
+    chat.tool_call_queue = [
+        [ToolCall(name=FLAKY_TOOL_NAME, arguments={}, id="call_3")],
+        [ToolCall(name=FLAKY_TOOL_NAME, arguments={}, id="call_4")],
+    ]
+    await post_update(
+        client, assistant["id"], secret, make_update(2, text="Хочу ботокс в пятницу в 10:00")
+    )
+
+    assert telegram.messages_to(CHAT_ID)[-1] == HONEST_RETRY_REPLY
+    assert len(send_message_payloads(telegram, ADMIN_A)) == 1
 
 
 async def test_pipeline_error_without_admin_delivery_changes_answer(

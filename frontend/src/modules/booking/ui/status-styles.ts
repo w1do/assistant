@@ -12,7 +12,7 @@ export const slotStatusStyles: Record<SlotStatus, StatusStyle> = {
     cell: 'border-success/30 bg-success/[0.08] text-foreground',
     dot: 'border-success/50 bg-success/70',
   },
-  pending: {
+  held: {
     cell: 'border-warning/40 bg-warning/[0.10] text-foreground',
     dot: 'border-warning/60 bg-warning/80',
   },
@@ -27,10 +27,9 @@ export const slotStatusStyles: Record<SlotStatus, StatusStyle> = {
 }
 
 export const appointmentStatusStyles: Record<AppointmentStatus, string> = {
-  pending: 'border-warning/35 bg-warning/12 text-warning',
-  confirmed: 'border-success/35 bg-success/12 text-success',
-  declined: 'border-destructive/35 bg-destructive/12 text-destructive',
+  awaiting_payment: 'border-warning/35 bg-warning/12 text-warning',
+  booked: 'border-success/35 bg-success/12 text-success',
   cancelled: 'border-white/12 bg-white/[0.04] text-muted-foreground',
   completed: 'border-white/10 bg-white/[0.03] text-muted-foreground',
-  reschedule_pending: 'border-primary/35 bg-primary/12 text-primary',
+  expired: 'border-destructive/35 bg-destructive/12 text-destructive',
 }

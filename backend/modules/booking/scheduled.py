@@ -1,8 +1,9 @@
-"""Фоновые задачи модуля «Записи»: напоминания, автоосвобождение и сетка.
+"""Фоновые задачи модуля «Записи»: напоминания, истечение оплаты и сетка.
 
-Все задачи идемпотентны: напоминание помечается отметкой в заявке, автоосвобождение
-идёт условным `UPDATE ... WHERE status = 'busy'`, сетка дозаполняется по ключу
-(assistant_id, starts_at). Ошибки Telegram гасит `notify`, задача не падает.
+Все задачи идемпотентны: напоминание помечается отметкой в заявке, истечение
+оплаты и автоосвобождение идут условным `UPDATE` со статусом в `WHERE`, сетка
+дозаполняется по ключу (assistant_id, starts_at). Ошибки Telegram гасит `notify`,
+задача не падает.
 """
 
 import logging
@@ -29,16 +30,28 @@ CLIENT_REMINDER_TEXT = (
     "⏰ Напоминаем о записи: {moment} ({timezone}). "
     "Если планы изменились, отмените запись или запросите перенос."
 )
+PAYMENT_EXPIRED_TEXT = "Время на оплату вышло, слот освобождён. Записаться снова — /записаться."
 
 
 async def send_reminders(ctx: dict) -> None:
-    """Каждые 5 минут: напоминание админам о зависшей заявке и клиентам о слоте."""
+    """Каждые 5 минут: напоминание клиенту о боевой записи."""
     deps = ctx["deps"]
     async with deps.session_factory() as session:
         # Модуль выключили у ассистента — новые напоминания по его заявкам не нужны.
         enabled = set(await service.enabled_assistant_ids(session))
-        await _remind_admins(session, deps.telegram_factory, enabled)
         await _remind_clients(session, deps.telegram_factory, enabled)
+
+
+async def expire_unpaid(ctx: dict) -> None:
+    """Каждую минуту: неоплаченная запись истекает, слот освобождается."""
+    deps = ctx["deps"]
+    async with deps.session_factory() as session:
+        enabled = set(await service.enabled_assistant_ids(session))
+        if not enabled:
+            return
+        expired = await _expire_unpaid(session, deps.telegram_factory, enabled)
+    if expired:
+        logger.info("Записи: освобождено неоплаченных слотов — %d", expired)
 
 
 async def release_finished_slots(ctx: dict) -> None:
@@ -67,53 +80,49 @@ async def refill_grid(ctx: dict) -> None:
             await service.regenerate_grid(session, assistant_id, settings)
 
 
-async def _remind_admins(session, factory, enabled: set) -> None:
-    """Карточка админам по заявке, которая ждёт решения дольше порога."""
+async def _expire_unpaid(session, factory, enabled: set) -> int:
+    """Заявки, у которых срок оплаты прошёл: expired, слот free, клиенту текст.
+
+    Ручной разбор сомнительного чека (`receipt_review`) ограничен тем же сроком:
+    запись остаётся `awaiting_payment`, поэтому истечение снимает её и освобождает
+    слот, как и любую неоплаченную. Держать слот бесконечно нельзя.
+    """
     now = utcnow()
-    appointments = list(
+    rows = list(
         await session.scalars(
             select(BookingAppointment).where(
-                BookingAppointment.status == AppointmentStatus.PENDING,
-                BookingAppointment.admin_reminded_at.is_(None),
+                BookingAppointment.status == AppointmentStatus.AWAITING_PAYMENT,
+                BookingAppointment.payment_deadline.is_not(None),
+                BookingAppointment.payment_deadline < now,
             )
         )
     )
-    for appointment in appointments:
+    expired = 0
+    for appointment in rows:
         if appointment.assistant_id not in enabled:
-            continue
-        settings = await service.load_settings(session, appointment.assistant_id)
-        due = appointment.created_at + timedelta(minutes=settings.pending_reminder_minutes)
-        if due > now:
             continue
         assistant = await session.get(Assistant, appointment.assistant_id)
         if assistant is None:
             continue
-        claimed = await session.execute(
-            update(BookingAppointment)
-            .where(
-                BookingAppointment.id == appointment.id,
-                BookingAppointment.admin_reminded_at.is_(None),
-            )
-            .values(admin_reminded_at=now)
-        )
-        if claimed.rowcount != 1:
+        # Условный переход: второй проход по той же заявке ничего не меняет.
+        if not await service.expire_appointment(session, appointment, now=now):
             continue
-        appointment.admin_reminded_at = now
-        await service.log_event(session, appointment, EventKind.REMINDER_ADMIN, EventActor.SYSTEM)
-        await session.commit()
-        await notify.notify_admins(
-            session, assistant, appointment, kind="reminder", factory=factory
+        expired += 1
+        await notify.notify_client(
+            session, assistant, appointment, PAYMENT_EXPIRED_TEXT, factory=factory
         )
+        await notify.notify_admins(session, assistant, appointment, kind="expired", factory=factory)
+    return expired
 
 
 async def _remind_clients(session, factory, enabled: set) -> None:
-    """Напоминание клиенту перед подтверждённым слотом: один раз."""
+    """Напоминание клиенту перед записью: один раз."""
     now = utcnow()
     rows = await session.execute(
         select(BookingAppointment, BookingSlot)
         .join(BookingSlot, BookingSlot.id == BookingAppointment.slot_id)
         .where(
-            BookingAppointment.status == AppointmentStatus.CONFIRMED,
+            BookingAppointment.status == AppointmentStatus.BOOKED,
             BookingAppointment.client_reminded_at.is_(None),
             BookingSlot.starts_at > now,
         )
@@ -158,7 +167,8 @@ async def _release_finished(session, assistant_ids: set) -> int:
     """Опустевшие слоты: busy с прошедшим временем окончания → free.
 
     Закрытые вручную слоты (`closed`) не трогаем никогда, а слоты, которые держат
-    заявки `pending` или `reschedule_pending`, ждут решения админа: авто-истечения нет.
+    заявки `awaiting_payment` или `booked`, ждут своей очереди: истечение оплаты
+    считает отдельная задача.
     """
     if not assistant_ids:
         return 0
@@ -176,7 +186,7 @@ async def _release_finished(session, assistant_ids: set) -> int:
     for slot in slots:
         holding = await service.occupying_appointments(session, slot.assistant_id, [slot.id])
         appointment = holding.get(slot.id)
-        if appointment is not None and appointment.status is not AppointmentStatus.CONFIRMED:
+        if appointment is not None and appointment.status is not AppointmentStatus.BOOKED:
             continue
         claimed = await session.execute(
             update(BookingSlot)
@@ -191,7 +201,7 @@ async def _release_finished(session, assistant_ids: set) -> int:
                 update(BookingAppointment)
                 .where(
                     BookingAppointment.id == appointment.id,
-                    BookingAppointment.status == AppointmentStatus.CONFIRMED,
+                    BookingAppointment.status == AppointmentStatus.BOOKED,
                 )
                 .values(status=AppointmentStatus.COMPLETED)
             )

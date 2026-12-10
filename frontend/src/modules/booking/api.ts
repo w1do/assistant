@@ -165,23 +165,35 @@ export async function fetchAppointment(
   return mapAppointmentDetail(data)
 }
 
-/** Действие администратора над заявкой: причина уходит только у отказа и отмены. */
-export type AppointmentAction = 'confirm' | 'decline' | 'cancel'
-
-export async function changeAppointmentStatus(
+/** Отмена записи администратором: причина необязательна. */
+export async function cancelAppointment(
   workspaceId: string,
   assistantId: string,
   appointmentId: string,
-  action: AppointmentAction,
   reason?: string,
 ): Promise<Appointment> {
   const data = await request<AppointmentDto>(
-    modulePath(workspaceId, assistantId, `/appointments/${appointmentId}/${action}`),
+    modulePath(workspaceId, assistantId, `/appointments/${appointmentId}/cancel`),
     {
       method: 'POST',
-      body: action === 'confirm' ? {} : { reason: reason?.trim() ? reason.trim() : undefined },
+      body: { reason: reason?.trim() ? reason.trim() : undefined },
     },
   )
 
   return mapAppointment(data)
+}
+
+/** Ручное принятие чека: причина обязательна, запись становится боевой. */
+export async function acceptReceiptReview(
+  workspaceId: string,
+  assistantId: string,
+  appointmentId: string,
+  reason: string,
+): Promise<AppointmentDetail> {
+  const data = await request<AppointmentDetailDto>(
+    modulePath(workspaceId, assistantId, `/appointments/${appointmentId}/receipt/accept`),
+    { method: 'POST', body: { reason: reason.trim() } },
+  )
+
+  return mapAppointmentDetail(data)
 }

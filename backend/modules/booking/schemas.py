@@ -5,10 +5,11 @@ JSON в snake_case, даты — ISO-8601 с offset UTC, статусы — ст
 """
 
 from datetime import datetime, time
+from typing import Literal
 from uuid import UUID
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import Field, field_validator, model_validator
+from pydantic import Field, ValidationInfo, field_validator, model_validator
 
 from app.shared.enums import Channel
 from app.shared.schemas import APIModel
@@ -18,7 +19,8 @@ from .models import (
     DEFAULT_CLIENT_REMINDER_ENABLED,
     DEFAULT_CLIENT_REMINDER_HOURS,
     DEFAULT_HORIZON_DAYS,
-    DEFAULT_PENDING_REMINDER_MINUTES,
+    DEFAULT_PAYMENT_HOLD_MINUTES,
+    DEFAULT_RECEIPT_MAX_ATTEMPTS,
     DEFAULT_SLOT_DURATION_MINUTES,
     DEFAULT_TIMEZONE,
     DEFAULT_WORK_DAYS,
@@ -36,6 +38,16 @@ MAX_RANGE_DAYS = 62
 MIN_SLOT_DURATION_MINUTES = 5
 MAX_SLOT_DURATION_MINUTES = 480
 MAX_HORIZON_DAYS = 365
+MAX_PAYMENT_DETAILS = 1000
+MAX_PAYMENT_RECIPIENT = 200
+MIN_PAYMENT_HOLD_MINUTES = 10
+MAX_PAYMENT_HOLD_MINUTES = 180
+MIN_RECEIPT_ATTEMPTS = 1
+MAX_RECEIPT_ATTEMPTS = 10
+# Предел файла чека: больше 10 МБ Telegram и панель не принимают.
+MAX_RECEIPT_BYTES = 10 * 1024 * 1024
+RECEIPT_IMAGE_TYPES = ("image/jpeg", "image/png", "image/webp")
+RECEIPT_PDF_TYPE = "application/pdf"
 
 
 def parse_clock(value: str) -> time:
@@ -92,10 +104,29 @@ class Settings(APIModel):
     work_end: str = DEFAULT_WORK_END
     breaks: list[Break] = Field(default_factory=list)
     horizon_days: int = Field(default=DEFAULT_HORIZON_DAYS, ge=1, le=MAX_HORIZON_DAYS)
-    pending_reminder_minutes: int = Field(default=DEFAULT_PENDING_REMINDER_MINUTES, ge=1, le=43200)
+    # Предоплата: клиент платит по реквизитам и присылает чек в бот или в API.
+    prepayment_enabled: bool = False
+    prepayment_amount: int = Field(default=0, ge=0)
+    payment_details: str = Field(default="", max_length=MAX_PAYMENT_DETAILS)
+    payment_recipient: str = Field(default="", max_length=MAX_PAYMENT_RECIPIENT)
+    payment_hold_minutes: int = Field(
+        default=DEFAULT_PAYMENT_HOLD_MINUTES,
+        ge=MIN_PAYMENT_HOLD_MINUTES,
+        le=MAX_PAYMENT_HOLD_MINUTES,
+    )
+    receipt_max_attempts: int = Field(
+        default=DEFAULT_RECEIPT_MAX_ATTEMPTS,
+        ge=MIN_RECEIPT_ATTEMPTS,
+        le=MAX_RECEIPT_ATTEMPTS,
+    )
     client_reminder_enabled: bool = DEFAULT_CLIENT_REMINDER_ENABLED
     client_reminder_hours: int = Field(default=DEFAULT_CLIENT_REMINDER_HOURS, ge=1, le=8760)
     auto_release_enabled: bool = DEFAULT_AUTO_RELEASE_ENABLED
+
+    @field_validator("payment_details", "payment_recipient")
+    @classmethod
+    def _strip_payment(cls, value: str) -> str:
+        return value.strip()
 
     @field_validator("timezone")
     @classmethod
@@ -126,6 +157,22 @@ class Settings(APIModel):
             raise ValueError("Начало рабочего дня должно быть раньше окончания")
         return self
 
+    @model_validator(mode="after")
+    def _check_prepayment(self, info: ValidationInfo) -> "Settings":
+        if not self.prepayment_enabled:
+            return self
+        if self.prepayment_amount <= 0:
+            raise ValueError("Сумма предоплаты должна быть больше нуля, если она включена")
+        if not self.payment_recipient:
+            raise ValueError("Укажите получателя платежа — он сверяется с чеком")
+        # Настройки, сохранённые раньше, могли остаться без реквизитов: читать их надо
+        # (иначе падал бы GET /settings), а сохранять через API без реквизитов нельзя.
+        if not self.payment_details and not (info.context or {}).get("saved"):
+            raise ValueError(
+                "Укажите реквизиты для перевода: без них клиент не сможет оплатить предоплату"
+            )
+        return self
+
 
 class SlotCreate(APIModel):
     """Ручной слот вне сетки: окончание по умолчанию — плюс шаг слота."""
@@ -137,12 +184,6 @@ class SlotCreate(APIModel):
     @classmethod
     def _check_aware(cls, value: datetime | None) -> datetime | None:
         return ensure_aware(value) if value is not None else None
-
-
-class DecisionPayload(APIModel):
-    """Решение администратора: необязательная причина отказа или отмены."""
-
-    reason: str | None = Field(default=None, max_length=1000)
 
 
 class AppointmentBrief(APIModel):
@@ -194,12 +235,29 @@ class PublicSlotRange(APIModel):
     items: list[PublicSlot]
 
 
+class ReceiptCheck(APIModel):
+    """Итог разбора чека: вердикт, причина и распознанные поля."""
+
+    verdict: Literal["accepted", "rejected"]
+    reason: str | None = None
+    amount: float | None = None
+    recipient: str | None = None
+    paid_at: str | None = None
+    checked_at: datetime
+
+
 class AppointmentView(AppointmentBrief):
-    """Заявка панели и публичного API: слот, перенос и комментарий клиента."""
+    """Заявка панели и публичного API: слот, предоплата и комментарий клиента."""
 
     slot: SlotRef
-    pending_slot: SlotRef | None = None
     comment: str | None = None
+    amount: int | None = None
+    payment_deadline: datetime | None = None
+    paid_at: datetime | None = None
+    receipt_attempts: int = 0
+    # Чек не проверен автоматически и ждёт ручного разбора: исключение, не статус.
+    receipt_review: bool = False
+    receipt_check: ReceiptCheck | None = None
     created_at: datetime
     updated_at: datetime
 
@@ -219,10 +277,21 @@ class AppointmentDetail(AppointmentView):
     events: list[AppointmentEventView] = Field(default_factory=list)
 
 
+class PaymentInfo(APIModel):
+    """Реквизиты предоплаты для клиента: сумма в рублях и срок оплаты."""
+
+    amount: int
+    details: str
+    recipient: str
+    deadline: datetime
+
+
 class PublicAppointment(AppointmentView):
     """Заявка публичного API: журнал событий заменяет клиенту push-уведомление."""
 
     events: list[AppointmentEventView] = Field(default_factory=list)
+    # Куда и сколько платить: только у заявки, которая ждёт оплату.
+    payment: PaymentInfo | None = None
 
 
 class AppointmentList(APIModel):
@@ -253,7 +322,7 @@ class AppointmentCreate(APIModel):
 
 
 class AppointmentReschedule(APIModel):
-    """Запрос переноса: клиент подтверждает себя той же парой канал + внешний ID."""
+    """Запрос переноса: клиент называет себя той же парой канал + внешний ID."""
 
     channel: Channel
     external_user_id: str = Field(min_length=1, max_length=255)
@@ -263,3 +332,25 @@ class AppointmentReschedule(APIModel):
 class AppointmentCancel(APIModel):
     channel: Channel
     external_user_id: str = Field(min_length=1, max_length=255)
+
+
+class ReceiptReviewAccept(APIModel):
+    """Ручное принятие чека: причина обязательна, её видно в журнале записи."""
+
+    reason: str = Field(min_length=1, max_length=500)
+
+    @field_validator("reason")
+    @classmethod
+    def _strip(cls, value: str) -> str:
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("Причина не может быть пустой")
+        return stripped
+
+
+class ReceiptResult(APIModel):
+    """Ответ на присланный чек: вердикт, причина и заявка после проверки."""
+
+    verdict: Literal["accepted", "rejected"]
+    reason: str | None = None
+    appointment: PublicAppointment

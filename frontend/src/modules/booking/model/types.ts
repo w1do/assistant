@@ -2,28 +2,33 @@
 export const BOOKING_MODULE_KEY = 'booking'
 
 /** Статус слота в календаре ассистента. */
-export type SlotStatus = 'free' | 'pending' | 'busy' | 'closed'
+export type SlotStatus = 'free' | 'held' | 'busy' | 'closed'
 
 /** Откуда взялся слот: сетка по расписанию или добавлен вручную. */
 export type SlotSource = 'grid' | 'manual'
 
 export type AppointmentStatus =
-  'pending' | 'confirmed' | 'declined' | 'cancelled' | 'completed' | 'reschedule_pending'
+  'awaiting_payment' | 'booked' | 'completed' | 'cancelled' | 'expired'
 
 export type AppointmentEventKind =
   | 'created'
-  | 'confirmed'
-  | 'declined'
+  | 'receipt_received'
+  | 'receipt_rejected'
+  | 'receipt_needs_review'
+  | 'receipt_accepted_manually'
+  | 'paid'
+  | 'rescheduled'
   | 'cancelled'
-  | 'reschedule_requested'
-  | 'reschedule_confirmed'
-  | 'reschedule_declined'
+  | 'expired'
   | 'released'
-  | 'completed'
-  | 'reminder_admin'
   | 'reminder_client'
+  | 'completed'
 
 export type AppointmentEventActor = 'admin' | 'client' | 'system'
+
+/** Значения по умолчанию для предоплаты: те же, что у сервера. */
+export const DEFAULT_PAYMENT_HOLD_MINUTES = 30
+export const DEFAULT_RECEIPT_ATTEMPTS = 3
 
 /** Заявка в ячейке слота: клиент и контакт видны прямо в календаре. */
 export interface SlotAppointment {
@@ -49,6 +54,18 @@ export interface AppointmentTimeSlot {
   endsAt: string
 }
 
+/** Результат проверки чека ИИ в боте. */
+export interface ReceiptCheck {
+  verdict: 'accepted' | 'rejected'
+  reason: string | null
+  /** Сумма из чека в рублях. */
+  amount: number | null
+  /** Получатель из чека. */
+  recipient: string | null
+  paidAt: string | null
+  checkedAt: string
+}
+
 export interface Appointment {
   id: string
   status: AppointmentStatus
@@ -56,8 +73,16 @@ export interface Appointment {
   clientContact: string
   clientChannel: string
   slot: AppointmentTimeSlot
-  /** Новый слот запрошенного переноса; у остальных статусов — null. */
-  pendingSlot: AppointmentTimeSlot | null
+  /** Сумма предоплаты в рублях; null — запись без предоплаты. */
+  amount: number | null
+  /** До какого момента ждём оплату и чек. */
+  paymentDeadline: string | null
+  paidAt: string | null
+  /** Сколько раз клиент присылал чек. */
+  receiptAttempts: number
+  /** Чек не проверен автоматически и ждёт ручного разбора — исключение, не статус. */
+  receiptReview: boolean
+  receiptCheck: ReceiptCheck | null
   comment: string
   createdAt: string
   updatedAt: string
@@ -96,7 +121,16 @@ export interface BookingSettings {
   workEnd: string
   breaks: TimeRange[]
   horizonDays: number
-  pendingReminderMinutes: number
+  /** Предоплата по реквизитам: чек проверяет ИИ в боте. */
+  prepaymentEnabled: boolean
+  /** Сумма предоплаты в рублях. */
+  prepaymentAmount: number
+  paymentDetails: string
+  paymentRecipient: string
+  /** Сколько минут держим слот за клиентом, пока он платит. */
+  paymentHoldMinutes: number
+  /** Сколько попыток с чеком даём клиенту. */
+  receiptMaxAttempts: number
   clientReminderEnabled: boolean
   clientReminderHours: number
   /** Автоосвобождение слота по времени окончания; закрытые вручную слоты не трогает. */
@@ -105,32 +139,32 @@ export interface BookingSettings {
 
 export const slotStatusLabels: Record<SlotStatus, string> = {
   free: 'Свободен',
-  pending: 'На подтверждении',
+  held: 'Ждёт оплату',
   busy: 'Занят',
   closed: 'Закрыт',
 }
 
 export const appointmentStatusLabels: Record<AppointmentStatus, string> = {
-  pending: 'Ожидает подтверждения',
-  confirmed: 'Подтверждена',
-  declined: 'Отклонена',
+  awaiting_payment: 'Ждёт оплату',
+  booked: 'Записан',
+  completed: 'Услуга оказана',
   cancelled: 'Отменена',
-  completed: 'Завершена',
-  reschedule_pending: 'Запрошен перенос',
+  expired: 'Время оплаты истекло',
 }
 
 export const appointmentEventLabels: Record<AppointmentEventKind, string> = {
   created: 'Создана',
-  confirmed: 'Подтверждена',
-  declined: 'Отклонена',
+  receipt_received: 'Получен чек',
+  receipt_rejected: 'Чек не принят',
+  receipt_needs_review: 'Чек на проверке',
+  receipt_accepted_manually: 'Чек принят вручную',
+  paid: 'Оплата получена',
+  rescheduled: 'Перенесена',
   cancelled: 'Отменена',
-  reschedule_requested: 'Запрошен перенос',
-  reschedule_confirmed: 'Перенос подтверждён',
-  reschedule_declined: 'Перенос отклонён',
+  expired: 'Время оплаты истекло',
   released: 'Слот освобождён',
-  completed: 'Запись завершена',
-  reminder_admin: 'Напоминание администратору',
   reminder_client: 'Напоминание клиенту',
+  completed: 'Услуга оказана',
 }
 
 export const appointmentActorLabels: Record<AppointmentEventActor, string> = {
@@ -166,7 +200,12 @@ export const weekdayFullLabels: readonly string[] = [
   'Воскресенье',
 ]
 
-/** Заявка ждёт решения администратора. */
-export function isAppointmentPending(status: AppointmentStatus): boolean {
-  return status === 'pending' || status === 'reschedule_pending'
+/** Запись можно отменить, пока она не завершилась сама. */
+export function canCancelAppointment(status: AppointmentStatus): boolean {
+  return status === 'awaiting_payment' || status === 'booked'
+}
+
+/** Чек ждёт ручного разбора: принять его может только владелец или админ. */
+export function canAcceptReceipt(appointment: Appointment): boolean {
+  return appointment.receiptReview && appointment.status === 'awaiting_payment'
 }

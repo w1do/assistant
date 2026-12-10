@@ -8,20 +8,23 @@
 
 import logging
 import re
+from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from uuid import UUID
 
-from sqlalchemy import or_, select, update
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import get_settings
 from app.core.errors import ConflictError, NotFoundError, ValidationFailedError
 from app.core.modules.models import AssistantModule, InstalledModule
 from app.modules.assistants.models import Assistant
 from app.modules.telegram.deps import TelegramClientFactory
 from app.shared.enums import Channel, ModuleStatus
+from app.shared.llm.base import ChatModel
 from app.shared.time import ensure_utc, utcnow
 
-from . import grid, notify
+from . import grid, notify, receipt
 from .models import (
     ACTIVE_STATUSES,
     AppointmentStatus,
@@ -40,7 +43,9 @@ from .schemas import (
     AppointmentBrief,
     AppointmentEventView,
     AppointmentView,
+    PaymentInfo,
     PublicAppointment,
+    ReceiptCheck,
     Settings,
     SlotRef,
     SlotView,
@@ -52,6 +57,21 @@ MODULE_KEY = "booking"
 # Телефон: 10–15 цифр, международный «+» и разделители не мешают.
 PHONE_PATTERN = re.compile(r"^\+?\d{10,15}$")
 PHONE_SEPARATORS = re.compile(r"[\s\-()]")
+RECEIPT_FAILED_TEXT = "Не получилось проверить чек, пришлите его ещё раз через минуту"
+RECEIPT_LIMIT_TEXT = (
+    "Чек не прошёл проверку {attempts} раз, запись снята. Если вы уже оплатили — напишите нам."
+)
+RECEIPT_REVIEW_TEXT = (
+    "Чек отправлен на проверку, запись пока не подтверждена. "
+    "Слот держим за вами до {deadline} ({timezone})."
+)
+RECEIPT_REVIEW_SHORT_TEXT = "Чек отправлен на проверку, запись пока не подтверждена."
+# Причина в разборе чека: автопроверка не вынесла решения, а не «чек плохой».
+RECEIPT_REVIEW_REASON = "Чек не проверен автоматически — нужна ручная проверка."
+PAYMENT_NOT_CONFIGURED_TEXT = "Оплата временно недоступна: реквизиты для перевода ещё не заполнены."
+PAID_TEXT = "Оплата получена, вы записаны на {moment} ({timezone}). Ждём вас!"
+# Сколько сбоев проверки подряд терпим, прежде чем отдать чек человеку.
+RECEIPT_REVIEW_FAILURES = 2
 
 
 def slot_unavailable(reason: str = "Слот уже занят, выберите другое время") -> ConflictError:
@@ -81,18 +101,28 @@ def settings_from_row(row: BookingSettings | None) -> Settings:
     """Строка настроек → схема; без строки действуют значения по умолчанию."""
     if row is None:
         return Settings()
-    return Settings(
-        timezone=row.timezone,
-        slot_duration_minutes=row.slot_duration_minutes,
-        work_days=list(row.work_days or []),
-        work_start=row.work_start,
-        work_end=row.work_end,
-        breaks=list(row.breaks or []),
-        horizon_days=row.horizon_days,
-        pending_reminder_minutes=row.pending_reminder_minutes,
-        client_reminder_enabled=row.client_reminder_enabled,
-        client_reminder_hours=row.client_reminder_hours,
-        auto_release_enabled=row.auto_release_enabled,
+    # `saved`: строка уже в базе, и читать её надо даже с пустыми реквизитами —
+    # сохранять такие настройки через API схема не даст.
+    return Settings.model_validate(
+        {
+            "timezone": row.timezone,
+            "slot_duration_minutes": row.slot_duration_minutes,
+            "work_days": list(row.work_days or []),
+            "work_start": row.work_start,
+            "work_end": row.work_end,
+            "breaks": list(row.breaks or []),
+            "horizon_days": row.horizon_days,
+            "prepayment_enabled": row.prepayment_enabled,
+            "prepayment_amount": row.prepayment_amount,
+            "payment_details": row.payment_details,
+            "payment_recipient": row.payment_recipient,
+            "payment_hold_minutes": row.payment_hold_minutes,
+            "receipt_max_attempts": row.receipt_max_attempts,
+            "client_reminder_enabled": row.client_reminder_enabled,
+            "client_reminder_hours": row.client_reminder_hours,
+            "auto_release_enabled": row.auto_release_enabled,
+        },
+        context={"saved": True},
     )
 
 
@@ -117,7 +147,12 @@ async def save_settings(session: AsyncSession, assistant_id: UUID, payload: Sett
         "work_end": payload.work_end,
         "breaks": [item.model_dump() for item in payload.breaks],
         "horizon_days": payload.horizon_days,
-        "pending_reminder_minutes": payload.pending_reminder_minutes,
+        "prepayment_enabled": payload.prepayment_enabled,
+        "prepayment_amount": payload.prepayment_amount,
+        "payment_details": payload.payment_details,
+        "payment_recipient": payload.payment_recipient,
+        "payment_hold_minutes": payload.payment_hold_minutes,
+        "receipt_max_attempts": payload.receipt_max_attempts,
         "client_reminder_enabled": payload.client_reminder_enabled,
         "client_reminder_hours": payload.client_reminder_hours,
         "auto_release_enabled": payload.auto_release_enabled,
@@ -143,12 +178,7 @@ async def _occupied_slot_ids(session: AsyncSession, assistant_id: UUID) -> set[U
             BookingAppointment.status.in_(ACTIVE_STATUSES),
         )
     )
-    occupied: set[UUID] = set()
-    for appointment in rows:
-        occupied.add(appointment.slot_id)
-        if appointment.pending_slot_id is not None:
-            occupied.add(appointment.pending_slot_id)
-    return occupied
+    return {appointment.slot_id for appointment in rows}
 
 
 async def regenerate_grid(
@@ -253,29 +283,17 @@ async def get_slot(session: AsyncSession, assistant_id: UUID, slot_id: UUID) -> 
 async def occupying_appointments(
     session: AsyncSession, assistant_id: UUID, slot_ids: list[UUID]
 ) -> dict[UUID, BookingAppointment]:
-    """Слот → заявка, которая его держит (у переноса держатся оба слота)."""
+    """Слот → заявка, которая его держит."""
     if not slot_ids:
         return {}
     rows = await session.scalars(
         select(BookingAppointment).where(
             BookingAppointment.assistant_id == assistant_id,
             BookingAppointment.status.in_(ACTIVE_STATUSES),
-            or_(
-                BookingAppointment.slot_id.in_(slot_ids),
-                BookingAppointment.pending_slot_id.in_(slot_ids),
-            ),
+            BookingAppointment.slot_id.in_(slot_ids),
         )
     )
-    by_slot: dict[UUID, BookingAppointment] = {}
-    for appointment in rows:
-        if appointment.slot_id in slot_ids:
-            by_slot[appointment.slot_id] = appointment
-        if (
-            appointment.status is AppointmentStatus.RESCHEDULE_PENDING
-            and appointment.pending_slot_id in slot_ids
-        ):
-            by_slot[appointment.pending_slot_id] = appointment
-    return by_slot
+    return {appointment.slot_id: appointment for appointment in rows}
 
 
 def brief(appointment: BookingAppointment) -> AppointmentBrief:
@@ -647,26 +665,44 @@ async def create_appointment(
     factory: TelegramClientFactory | None = None,
     notify_admins: bool = True,
 ) -> BookingAppointment:
-    """Создаёт заявку в статусе pending и занимает слот атомарно.
+    """Создаёт заявку и занимает слот атомарно.
+
+    С предоплатой заявка ждёт оплату, а слот держится за клиентом до
+    `payment_deadline`; без предоплаты запись сразу боевая (`booked`).
 
     `notify_admins=False` нужен боту: он сам отправляет карточку и знает её итог,
-    чтобы не писать клиенту «Заявка отправлена», когда админам ничего не ушло.
+    чтобы не обещать клиенту доставку, когда админам ничего не ушло.
     """
     moment = ensure_utc(now or utcnow())
+    settings = await load_settings(session, assistant.id)
     slot = await get_slot(session, assistant.id, slot_id)
     if slot.starts_at <= moment:
         raise slot_unavailable("Слот уже прошёл, выберите другое время")
-    if not await _claim_slot(session, slot.id, SlotStatus.FREE, SlotStatus.PENDING):
+    prepayment = settings.prepayment_enabled
+    if prepayment and not settings.payment_details.strip():
+        # Заглушку вместо реквизитов клиент не получает: без них оплатить нечего.
+        raise ValidationFailedError(PAYMENT_NOT_CONFIGURED_TEXT, code="payment_not_configured")
+    target = SlotStatus.HELD if prepayment else SlotStatus.BUSY
+    if not await _claim_slot(session, slot.id, SlotStatus.FREE, target):
         raise slot_unavailable()
+    deadline = None
+    if prepayment:
+        # Оплатить можно не позже начала слота, даже если срок удержания длиннее.
+        deadline = min(
+            moment + timedelta(minutes=settings.payment_hold_minutes),
+            ensure_utc(slot.starts_at),
+        )
     appointment = BookingAppointment(
         assistant_id=assistant.id,
         slot_id=slot.id,
-        status=AppointmentStatus.PENDING,
+        status=AppointmentStatus.AWAITING_PAYMENT if prepayment else AppointmentStatus.BOOKED,
         client_channel=channel,
         client_external_id=external_user_id,
         client_name=client_name,
         client_contact=client_contact,
         comment=comment,
+        amount=settings.prepayment_amount if prepayment else None,
+        payment_deadline=deadline,
     )
     session.add(appointment)
     await session.flush()
@@ -675,126 +711,37 @@ async def create_appointment(
         appointment,
         EventKind.CREATED,
         EventActor.CLIENT,
-        payload={"slot_id": str(slot.id), "channel": str(channel)},
+        payload={
+            "slot_id": str(slot.id),
+            "channel": str(channel),
+            "amount": appointment.amount,
+        },
     )
     await session.commit()
-    if notify_admins:
+    if notify_admins and appointment.status is AppointmentStatus.BOOKED:
         await notify.notify_admins(session, assistant, appointment, kind="created", factory=factory)
     return appointment
 
 
-async def confirm_appointment(
+async def awaiting_payment_appointment(
     session: AsyncSession,
-    assistant: Assistant,
-    appointment_id: UUID,
+    assistant_id: UUID,
     *,
-    actor: EventActor = EventActor.ADMIN,
-    actor_user_id: UUID | None = None,
-    factory: TelegramClientFactory | None = None,
-) -> BookingAppointment:
-    """Подтверждение заявки; у переноса старый слот освобождается, новый занимается."""
-    appointment = await get_appointment(session, assistant.id, appointment_id)
-    if appointment.status is AppointmentStatus.PENDING:
-        if not await _claim_slot(session, appointment.slot_id, SlotStatus.PENDING, SlotStatus.BUSY):
-            raise invalid_status()
-        appointment.status = AppointmentStatus.CONFIRMED
-        await log_event(
-            session, appointment, EventKind.CONFIRMED, actor, actor_user_id=actor_user_id
+    channel: Channel,
+    external_user_id: str,
+) -> BookingAppointment | None:
+    """Заявка клиента, которая ждёт оплату: второй записи у него быть не должно."""
+    return await session.scalar(
+        select(BookingAppointment)
+        .where(
+            BookingAppointment.assistant_id == assistant_id,
+            BookingAppointment.client_channel == channel,
+            BookingAppointment.client_external_id == external_user_id,
+            BookingAppointment.status == AppointmentStatus.AWAITING_PAYMENT,
         )
-        text = "✅ Запись подтверждена. Ждём вас!"
-    elif appointment.status is AppointmentStatus.RESCHEDULE_PENDING:
-        new_slot_id = appointment.pending_slot_id
-        if new_slot_id is None:
-            raise invalid_status()
-        if not await _claim_slot(session, new_slot_id, SlotStatus.PENDING, SlotStatus.BUSY):
-            raise invalid_status("Новый слот переноса уже не занят этой заявкой")
-        old_slot_id = appointment.slot_id
-        await _free_slot(session, old_slot_id)
-        appointment.slot_id = new_slot_id
-        appointment.pending_slot_id = None
-        appointment.status = AppointmentStatus.CONFIRMED
-        await log_event(
-            session,
-            appointment,
-            EventKind.RESCHEDULE_CONFIRMED,
-            actor,
-            actor_user_id=actor_user_id,
-            payload={"from_slot_id": str(old_slot_id), "to_slot_id": str(new_slot_id)},
-        )
-        text = "✅ Перенос подтверждён: запись перенесена на новое время."
-    else:
-        raise invalid_status()
-    appointment.admin_reminded_at = None
-    await session.commit()
-    # Вход в «Мои записи»: клиент сразу видит свои записи после решения админа.
-    await notify.notify_client(
-        session,
-        assistant,
-        appointment,
-        text,
-        factory=factory,
-        reply_markup=notify.inline_markup(notify.records_button(), size=1),
+        .order_by(BookingAppointment.created_at)
+        .limit(1)
     )
-    return appointment
-
-
-async def decline_appointment(
-    session: AsyncSession,
-    assistant: Assistant,
-    appointment_id: UUID,
-    *,
-    reason: str | None = None,
-    actor: EventActor = EventActor.ADMIN,
-    actor_user_id: UUID | None = None,
-    factory: TelegramClientFactory | None = None,
-) -> BookingAppointment:
-    """Отклонение заявки; у переноса запись остаётся на старом слоте."""
-    declined_pending = False
-    appointment = await get_appointment(session, assistant.id, appointment_id)
-    if appointment.status is AppointmentStatus.PENDING:
-        await _free_slot(session, appointment.slot_id)
-        appointment.status = AppointmentStatus.DECLINED
-        await log_event(
-            session,
-            appointment,
-            EventKind.DECLINED,
-            actor,
-            actor_user_id=actor_user_id,
-            payload={"reason": reason} if reason else None,
-        )
-        text = "К сожалению, заявка отклонена. Выберите другое время — мы будем рады видеть вас."
-        declined_pending = True
-    elif appointment.status is AppointmentStatus.RESCHEDULE_PENDING:
-        new_slot_id = appointment.pending_slot_id
-        await _free_slot(session, new_slot_id)
-        appointment.pending_slot_id = None
-        appointment.status = AppointmentStatus.CONFIRMED
-        payload = {"slot_id": str(new_slot_id)}
-        if reason:
-            payload["reason"] = reason
-        await log_event(
-            session,
-            appointment,
-            EventKind.RESCHEDULE_DECLINED,
-            actor,
-            actor_user_id=actor_user_id,
-            payload=payload,
-        )
-        text = "Перенос не согласован: запись остаётся на прежнем времени."
-        declined_pending = False
-    else:
-        raise invalid_status()
-    await session.commit()
-    # После отказа предлагаем клиенту выбрать другое время кнопками дат.
-    markup = (
-        await other_times_markup(session, assistant.id)
-        if declined_pending
-        else notify.inline_markup(notify.records_button(), size=1)
-    )
-    await notify.notify_client(
-        session, assistant, appointment, text, factory=factory, reply_markup=markup
-    )
-    return appointment
 
 
 async def _cancel(
@@ -810,13 +757,9 @@ async def _cancel(
     assistant: Assistant | None = None,
     text: str | None = None,
 ) -> BookingAppointment:
-    """Отмена заявки: освобождаются оба слота, событие и уведомления по каналу."""
-    old_slot_id = appointment.slot_id
-    pending_slot_id = appointment.pending_slot_id
-    await _free_slot(session, old_slot_id)
-    await _free_slot(session, pending_slot_id)
+    """Отмена заявки: слот освобождается, событие и уведомления по каналу."""
+    await _free_slot(session, appointment.slot_id)
     appointment.status = AppointmentStatus.CANCELLED
-    appointment.pending_slot_id = None
     await log_event(
         session,
         appointment,
@@ -872,7 +815,7 @@ async def cancel_appointment(
     )
 
 
-async def request_reschedule(
+async def reschedule_appointment(
     session: AsyncSession,
     assistant: Assistant,
     appointment_id: UUID,
@@ -882,8 +825,14 @@ async def request_reschedule(
     external_user_id: str,
     factory: TelegramClientFactory | None = None,
     notify_admins: bool = True,
+    now: datetime | None = None,
 ) -> BookingAppointment:
-    """Перенос от клиента: новый слот держится pending, старый — до решения админа."""
+    """Перенос клиентом: сразу на свободный слот, старый освобождается.
+
+    Ждущая оплаты заявка держит новый слот как `held` (срок оплаты не меняется),
+    записанная — как `busy`. Согласовывать перенос не с кем: он уже случился.
+    """
+    moment = ensure_utc(now or utcnow())
     appointment = await get_appointment(
         session,
         assistant.id,
@@ -891,21 +840,29 @@ async def request_reschedule(
         channel=channel,
         external_user_id=external_user_id,
     )
-    if appointment.status not in (AppointmentStatus.PENDING, AppointmentStatus.CONFIRMED):
-        raise invalid_status("Перенести можно только активную заявку")
+    if appointment.status not in ACTIVE_STATUSES:
+        raise invalid_status("Перенести можно только активную запись")
     slot = await get_slot(session, assistant.id, slot_id)
     if slot.id == appointment.slot_id:
         raise slot_unavailable("Это то же время, выберите другое")
-    if not await _claim_slot(session, slot.id, SlotStatus.FREE, SlotStatus.PENDING):
+    if slot.starts_at <= moment:
+        raise slot_unavailable("Слот уже прошёл, выберите другое время")
+    target = (
+        SlotStatus.HELD
+        if appointment.status is AppointmentStatus.AWAITING_PAYMENT
+        else SlotStatus.BUSY
+    )
+    if not await _claim_slot(session, slot.id, SlotStatus.FREE, target):
         raise slot_unavailable()
-    appointment.pending_slot_id = slot.id
-    appointment.status = AppointmentStatus.RESCHEDULE_PENDING
+    old_slot_id = appointment.slot_id
+    await _free_slot(session, old_slot_id)
+    appointment.slot_id = slot.id
     await log_event(
         session,
         appointment,
-        EventKind.RESCHEDULE_REQUESTED,
+        EventKind.RESCHEDULED,
         EventActor.CLIENT,
-        payload={"from_slot_id": str(appointment.slot_id), "to_slot_id": str(slot.id)},
+        payload={"from_slot_id": str(old_slot_id), "to_slot_id": str(slot.id)},
     )
     await session.commit()
     if notify_admins:
@@ -918,7 +875,6 @@ async def request_reschedule(
 def appointment_view(
     appointment: BookingAppointment,
     slot: BookingSlot,
-    pending_slot: BookingSlot | None = None,
 ) -> AppointmentView:
     return AppointmentView(
         id=appointment.id,
@@ -927,16 +883,17 @@ def appointment_view(
         client_contact=appointment.client_contact,
         client_channel=appointment.client_channel,
         slot=SlotRef(id=slot.id, starts_at=slot.starts_at, ends_at=slot.ends_at),
-        pending_slot=(
-            SlotRef(
-                id=pending_slot.id,
-                starts_at=pending_slot.starts_at,
-                ends_at=pending_slot.ends_at,
-            )
-            if pending_slot is not None
+        comment=appointment.comment,
+        amount=appointment.amount,
+        payment_deadline=appointment.payment_deadline,
+        paid_at=appointment.paid_at,
+        receipt_attempts=appointment.receipt_attempts,
+        receipt_review=appointment.receipt_review,
+        receipt_check=(
+            ReceiptCheck.model_validate(appointment.receipt_check)
+            if appointment.receipt_check
             else None
         ),
-        comment=appointment.comment,
         created_at=appointment.created_at,
         updated_at=appointment.updated_at,
     )
@@ -947,11 +904,6 @@ async def appointment_views(
 ) -> list[AppointmentView]:
     """Заявки со слотами: слоты читаются одним запросом на список."""
     slot_ids = {appointment.slot_id for appointment in appointments}
-    slot_ids.update(
-        appointment.pending_slot_id
-        for appointment in appointments
-        if appointment.pending_slot_id is not None
-    )
     slots: dict[UUID, BookingSlot] = {}
     if slot_ids:
         rows = await session.scalars(
@@ -965,8 +917,7 @@ async def appointment_views(
         slot = slots.get(appointment.slot_id)
         if slot is None:  # слот удалён вместе с историей — заявка не показывается
             continue
-        pending = slots.get(appointment.pending_slot_id) if appointment.pending_slot_id else None
-        views.append(appointment_view(appointment, slot, pending))
+        views.append(appointment_view(appointment, slot))
     return views
 
 
@@ -1031,14 +982,36 @@ async def event_views_map(
 
 
 async def public_appointment_views(
-    session: AsyncSession, appointments: list[BookingAppointment]
+    session: AsyncSession,
+    appointments: list[BookingAppointment],
+    *,
+    settings: Settings,
 ) -> list[PublicAppointment]:
-    """Заявки для публичного API вместе с журналом событий."""
+    """Заявки для публичного API вместе с журналом событий и реквизитами оплаты."""
     views = await appointment_views(session, appointments)
     events = await event_views_map(session, [view.id for view in views])
     return [
-        PublicAppointment(**view.model_dump(), events=events.get(view.id, [])) for view in views
+        PublicAppointment(
+            **view.model_dump(),
+            events=events.get(view.id, []),
+            payment=payment_info(view, settings),
+        )
+        for view in views
     ]
+
+
+def payment_info(view: AppointmentView, settings: Settings) -> PaymentInfo | None:
+    """Реквизиты предоплаты для клиента: только пока заявка ждёт оплату."""
+    if view.status is not AppointmentStatus.AWAITING_PAYMENT:
+        return None
+    if view.amount is None or view.payment_deadline is None:
+        return None
+    return PaymentInfo(
+        amount=view.amount,
+        details=settings.payment_details,
+        recipient=settings.payment_recipient,
+        deadline=view.payment_deadline,
+    )
 
 
 async def appointment_events(
@@ -1060,3 +1033,445 @@ async def appointment_events(
         )
         for row in rows
     ]
+
+
+@dataclass(frozen=True)
+class ReceiptOutcome:
+    """Итог приёма чека: вердикт, причина и что стало с заявкой."""
+
+    verdict: str
+    reason: str | None
+    appointment: BookingAppointment
+    # Сбой проверки: попытка не тратится, клиент присылает чек ещё раз.
+    failure: bool = False
+    # Попытки кончились: запись снята.
+    cancelled: bool = False
+    # Автопроверка исчерпана: чек ждёт ручного разбора, запись не подтверждена.
+    review: bool = False
+
+
+def check_payload(
+    verdict: str,
+    reason: str | None,
+    data: receipt.ReceiptData | None,
+    moment: datetime,
+) -> dict:
+    """Разбор чека для `receipt_check`: вердикт, сумма, получатель и даты."""
+    return {
+        "verdict": verdict,
+        "reason": reason,
+        "amount": data.amount if data is not None else None,
+        "recipient": (data.recipient_name or data.recipient_account_tail)
+        if data is not None
+        else None,
+        "paid_at": data.paid_at.isoformat() if data is not None and data.paid_at else None,
+        "checked_at": moment.isoformat(),
+    }
+
+
+async def _receipt_used_elsewhere(
+    session: AsyncSession, appointment_id: UUID, file_unique_id: str
+) -> bool:
+    """Тот же файл чека уже приложен к другой заявке — второй раз он не пройдёт."""
+    if not file_unique_id:
+        return False
+    found = await session.scalar(
+        select(BookingAppointment.id)
+        .where(
+            BookingAppointment.receipt_file_unique_id == file_unique_id,
+            BookingAppointment.id != appointment_id,
+        )
+        .limit(1)
+    )
+    return found is not None
+
+
+async def submit_receipt(
+    session: AsyncSession,
+    assistant: Assistant,
+    appointment_id: UUID,
+    *,
+    chat: ChatModel,
+    data: bytes,
+    mime_type: str,
+    file_unique_id: str,
+    receipt_file: receipt.ReceiptFile | None = None,
+    now: datetime | None = None,
+    factory: TelegramClientFactory | None = None,
+) -> ReceiptOutcome:
+    """Проверяет чек и двигает заявку: оплата получена или причина отказа.
+
+    Сбой модели или сети попытку не тратит: клиент присылает чек ещё раз.
+    """
+    moment = ensure_utc(now or utcnow())
+    appointment = await get_appointment(session, assistant.id, appointment_id)
+    if appointment.status is not AppointmentStatus.AWAITING_PAYMENT:
+        raise invalid_status("Заявка не ждёт оплату")
+    settings = await load_settings(session, assistant.id)
+    if await _receipt_used_elsewhere(session, appointment.id, file_unique_id):
+        return await _reject_receipt(
+            session,
+            assistant,
+            appointment,
+            settings,
+            reason=receipt.REASON_DUPLICATE,
+            data=None,
+            file_unique_id=file_unique_id,
+            moment=moment,
+            receipt_file=receipt_file,
+            factory=factory,
+        )
+    tz = grid.zone(settings)
+    config = get_settings()
+    try:
+        parsed = await receipt.analyze(
+            chat,
+            model=config.llm_chat_model,
+            vision_model=config.llm_vision_model,
+            fallback_models=config.llm_vision_fallback_models,
+            tz=tz,
+            data=data,
+            mime_type=mime_type,
+        )
+    except receipt.ReceiptUnreadableError as exc:
+        return await _reject_receipt(
+            session,
+            assistant,
+            appointment,
+            settings,
+            reason=exc.message,
+            data=None,
+            file_unique_id=file_unique_id,
+            moment=moment,
+            receipt_file=receipt_file,
+            factory=factory,
+            # Файл не читается после повторов клиента: терять запись из-за блика глупо.
+            review_on_last_attempt=True,
+        )
+    except Exception:
+        logger.warning("Записи: чек заявки %s не проверен", appointment.id, exc_info=True)
+        return await _receipt_failed(
+            session,
+            assistant,
+            appointment,
+            settings,
+            file_unique_id=file_unique_id,
+            moment=moment,
+            receipt_file=receipt_file,
+            factory=factory,
+        )
+    verdict = receipt.check(
+        parsed,
+        amount=appointment.amount or 0,
+        recipient=settings.payment_recipient,
+        details=settings.payment_details,
+        created_at=appointment.created_at,
+        now=moment,
+        tz=tz,
+    )
+    if verdict.accepted:
+        return await _accept_receipt(
+            session,
+            assistant,
+            appointment,
+            settings,
+            data=parsed,
+            file_unique_id=file_unique_id,
+            moment=moment,
+            receipt_file=receipt_file,
+            factory=factory,
+        )
+    return await _reject_receipt(
+        session,
+        assistant,
+        appointment,
+        settings,
+        reason=verdict.reason or receipt.REASON_NOT_RECEIPT,
+        data=parsed,
+        file_unique_id=file_unique_id,
+        moment=moment,
+        receipt_file=receipt_file,
+        factory=factory,
+    )
+
+
+async def _accept_receipt(
+    session: AsyncSession,
+    assistant: Assistant,
+    appointment: BookingAppointment,
+    settings: Settings,
+    *,
+    data: receipt.ReceiptData,
+    file_unique_id: str,
+    moment: datetime,
+    receipt_file: receipt.ReceiptFile | None,
+    factory: TelegramClientFactory | None,
+) -> ReceiptOutcome:
+    """Чек прошёл: запись становится боевой, клиент и админы получают итог."""
+    if not await _claim_slot(session, appointment.slot_id, SlotStatus.HELD, SlotStatus.BUSY):
+        raise invalid_status("Слот уже не ждёт оплаты")
+    appointment.status = AppointmentStatus.BOOKED
+    appointment.paid_at = moment
+    appointment.receipt_file_unique_id = file_unique_id or None
+    appointment.receipt_check = check_payload("accepted", None, data, moment)
+    appointment.receipt_review = False
+    appointment.receipt_failures = 0
+    await log_event(
+        session,
+        appointment,
+        EventKind.RECEIPT_RECEIVED,
+        EventActor.CLIENT,
+        payload={"file_unique_id": file_unique_id, "amount": data.amount},
+    )
+    await log_event(
+        session,
+        appointment,
+        EventKind.PAID,
+        EventActor.CLIENT,
+        payload={"amount": data.amount, "paid_at": moment.isoformat()},
+    )
+    await session.commit()
+    tz = grid.zone(settings)
+    slot = await session.get(BookingSlot, appointment.slot_id)
+    await notify.notify_client(
+        session,
+        assistant,
+        appointment,
+        PAID_TEXT.format(moment=notify.format_moment(slot.starts_at, tz), timezone=tz.key),
+        factory=factory,
+        reply_markup=notify.inline_markup(notify.records_button(), size=1),
+    )
+    await notify.notify_admins(
+        session, assistant, appointment, kind="paid", factory=factory, receipt=receipt_file
+    )
+    return ReceiptOutcome("accepted", None, appointment)
+
+
+async def _reject_receipt(
+    session: AsyncSession,
+    assistant: Assistant,
+    appointment: BookingAppointment,
+    settings: Settings,
+    *,
+    reason: str,
+    data: receipt.ReceiptData | None,
+    file_unique_id: str,
+    moment: datetime,
+    receipt_file: receipt.ReceiptFile | None,
+    factory: TelegramClientFactory | None,
+    review_on_last_attempt: bool = False,
+) -> ReceiptOutcome:
+    """Чек не прошёл: попытка тратится, на последней запись снимается."""
+    appointment.receipt_attempts += 1
+    if review_on_last_attempt and appointment.receipt_attempts >= settings.receipt_max_attempts:
+        # Нечитаемый файл на последней попытке: снимать запись не за что, нужен человек.
+        return await _needs_review(
+            session,
+            assistant,
+            appointment,
+            settings,
+            reason=reason,
+            data=data,
+            file_unique_id=file_unique_id,
+            moment=moment,
+            receipt_file=receipt_file,
+            factory=factory,
+        )
+    appointment.receipt_file_unique_id = file_unique_id or None
+    appointment.receipt_check = check_payload("rejected", reason, data, moment)
+    appointment.receipt_failures = 0
+    await log_event(
+        session,
+        appointment,
+        EventKind.RECEIPT_REJECTED,
+        EventActor.CLIENT,
+        payload={"reason": reason, "attempt": appointment.receipt_attempts},
+    )
+    cancelled = appointment.receipt_attempts >= settings.receipt_max_attempts
+    if cancelled:
+        await _free_slot(session, appointment.slot_id)
+        appointment.status = AppointmentStatus.CANCELLED
+        await log_event(
+            session,
+            appointment,
+            EventKind.CANCELLED,
+            EventActor.SYSTEM,
+            payload={"reason": reason, "attempts": appointment.receipt_attempts},
+        )
+    await session.commit()
+    text = RECEIPT_LIMIT_TEXT.format(attempts=appointment.receipt_attempts) if cancelled else reason
+    await notify.notify_client(session, assistant, appointment, text, factory=factory)
+    await notify.notify_admins(
+        session,
+        assistant,
+        appointment,
+        kind="receipt_rejected",
+        factory=factory,
+        reason=reason,
+        receipt=receipt_file,
+    )
+    return ReceiptOutcome("rejected", reason, appointment, cancelled=cancelled)
+
+
+async def _receipt_failed(
+    session: AsyncSession,
+    assistant: Assistant,
+    appointment: BookingAppointment,
+    settings: Settings,
+    *,
+    file_unique_id: str,
+    moment: datetime,
+    receipt_file: receipt.ReceiptFile | None,
+    factory: TelegramClientFactory | None,
+) -> ReceiptOutcome:
+    """Сбой проверки: попытка не тратится; второй сбой подряд уходит человеку."""
+    appointment.receipt_failures += 1
+    if appointment.receipt_failures >= RECEIPT_REVIEW_FAILURES:
+        return await _needs_review(
+            session,
+            assistant,
+            appointment,
+            settings,
+            reason=RECEIPT_FAILED_TEXT,
+            data=None,
+            file_unique_id=file_unique_id,
+            moment=moment,
+            receipt_file=receipt_file,
+            factory=factory,
+        )
+    appointment.receipt_file_unique_id = file_unique_id or appointment.receipt_file_unique_id
+    await session.commit()
+    await notify.notify_client(
+        session, assistant, appointment, RECEIPT_FAILED_TEXT, factory=factory
+    )
+    return ReceiptOutcome("rejected", RECEIPT_FAILED_TEXT, appointment, failure=True)
+
+
+async def _needs_review(
+    session: AsyncSession,
+    assistant: Assistant,
+    appointment: BookingAppointment,
+    settings: Settings,
+    *,
+    reason: str,
+    data: receipt.ReceiptData | None,
+    file_unique_id: str,
+    moment: datetime,
+    receipt_file: receipt.ReceiptFile | None,
+    factory: TelegramClientFactory | None,
+) -> ReceiptOutcome:
+    """Автопроверка исчерпана: запись ждёт ручного разбора, слот и срок те же.
+
+    Подтверждения здесь нет: текст клиенту говорит правду — запись пока не
+    подтверждена. Ручной разбор ограничен сроком оплаты: слот держать бесконечно
+    нельзя, а исключение не должно становиться штатным путём.
+    """
+    appointment.receipt_review = True
+    appointment.receipt_file_unique_id = file_unique_id or appointment.receipt_file_unique_id
+    appointment.receipt_check = check_payload("rejected", RECEIPT_REVIEW_REASON, data, moment)
+    await log_event(
+        session,
+        appointment,
+        EventKind.RECEIPT_NEEDS_REVIEW,
+        EventActor.SYSTEM,
+        payload={
+            "reason": reason,
+            "file_unique_id": file_unique_id,
+            "attempts": appointment.receipt_attempts,
+            "failures": appointment.receipt_failures,
+        },
+    )
+    await session.commit()
+    tz = grid.zone(settings)
+    text = (
+        RECEIPT_REVIEW_TEXT.format(
+            deadline=notify.format_moment(appointment.payment_deadline, tz), timezone=tz.key
+        )
+        if appointment.payment_deadline is not None
+        else RECEIPT_REVIEW_SHORT_TEXT
+    )
+    await notify.notify_client(session, assistant, appointment, text, factory=factory)
+    await notify.notify_admins(
+        session,
+        assistant,
+        appointment,
+        kind="receipt_needs_review",
+        factory=factory,
+        reason=reason,
+        receipt=receipt_file,
+    )
+    return ReceiptOutcome("rejected", text, appointment, review=True)
+
+
+async def accept_receipt_review(
+    session: AsyncSession,
+    assistant: Assistant,
+    appointment_id: UUID,
+    *,
+    reason: str,
+    actor_user_id: UUID | None = None,
+    now: datetime | None = None,
+    factory: TelegramClientFactory | None = None,
+) -> BookingAppointment:
+    """Ручное принятие чека — единственное действие человека и только по исключению.
+
+    Запись становится боевой, слот занятым, в журнал пишется событие
+    `receipt_accepted_manually` с причиной и автором. Чек клиенту не пересылается:
+    он получает подтверждение записи.
+    """
+    moment = ensure_utc(now or utcnow())
+    appointment = await get_appointment(session, assistant.id, appointment_id)
+    if appointment.status is not AppointmentStatus.AWAITING_PAYMENT:
+        raise invalid_status("Принять чек можно только у записи, которая ждёт оплату")
+    if not await _claim_slot(session, appointment.slot_id, SlotStatus.HELD, SlotStatus.BUSY):
+        raise invalid_status("Слот уже не ждёт оплаты")
+    appointment.status = AppointmentStatus.BOOKED
+    appointment.paid_at = moment
+    appointment.receipt_review = False
+    appointment.receipt_failures = 0
+    await log_event(
+        session,
+        appointment,
+        EventKind.RECEIPT_ACCEPTED_MANUALLY,
+        EventActor.ADMIN,
+        actor_user_id=actor_user_id,
+        payload={"reason": reason},
+    )
+    await session.commit()
+    settings = await load_settings(session, assistant.id)
+    tz = grid.zone(settings)
+    slot = await session.get(BookingSlot, appointment.slot_id)
+    await notify.notify_client(
+        session,
+        assistant,
+        appointment,
+        PAID_TEXT.format(moment=notify.format_moment(slot.starts_at, tz), timezone=tz.key),
+        factory=factory,
+        reply_markup=notify.inline_markup(notify.records_button(), size=1),
+    )
+    return appointment
+
+
+async def expire_appointment(
+    session: AsyncSession,
+    appointment: BookingAppointment,
+    *,
+    now: datetime | None = None,
+) -> bool:
+    """Истечение срока оплаты: условный переход, слот свободен, событие `expired`."""
+    moment = ensure_utc(now or utcnow())
+    result = await session.execute(
+        update(BookingAppointment)
+        .where(
+            BookingAppointment.id == appointment.id,
+            BookingAppointment.status == AppointmentStatus.AWAITING_PAYMENT,
+        )
+        .values(status=AppointmentStatus.EXPIRED, updated_at=moment)
+    )
+    if result.rowcount != 1:
+        return False
+    appointment.status = AppointmentStatus.EXPIRED
+    await _free_slot(session, appointment.slot_id)
+    await log_event(session, appointment, EventKind.EXPIRED, EventActor.SYSTEM)
+    await session.commit()
+    return True

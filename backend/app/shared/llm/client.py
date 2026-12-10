@@ -1,13 +1,15 @@
 """HTTP-клиент OpenCode Go (OpenAI-совместимые /embeddings и /chat/completions)."""
 
+import base64
 import json
 import logging
+from collections.abc import Sequence
 from typing import Any
 
 import httpx
 
 from app.core.errors import LLMNotConfiguredError, LLMProviderError
-from app.shared.llm.base import ChatResult, Embedder, ToolCall
+from app.shared.llm.base import ChatResult, Embedder, ImagePart, LLMMessage, ToolCall
 
 logger = logging.getLogger(__name__)
 
@@ -76,7 +78,7 @@ class OpenCodeGoClient:
 
     async def chat_with_tools(
         self,
-        messages: list[dict[str, str]],
+        messages: list[LLMMessage],
         *,
         model: str,
         tools: list[dict[str, Any]],
@@ -98,6 +100,54 @@ class OpenCodeGoClient:
         content = str(message.get("content") or "")
         return ChatResult(content=content, tool_calls=_tool_calls(message.get("tool_calls")))
 
+    async def chat_vision(
+        self,
+        *,
+        system: str,
+        text: str,
+        images: Sequence[ImagePart],
+        model: str,
+        max_tokens: int = 800,
+    ) -> str:
+        """Ответ по картинкам: system и user с текстом и data-URL изображений.
+
+        `max_tokens` отправляется всегда: у reasoning-моделей с малым лимитом `content`
+        приходит пустым, поэтому по умолчанию 800.
+        """
+        content: list[dict[str, Any]] = [{"type": "text", "text": text}]
+        for image in images:
+            content.append(
+                {
+                    "type": "image_url",
+                    "image_url": {"url": _data_url(image)},
+                }
+            )
+        data = await self._post(
+            "/chat/completions",
+            {
+                "model": model,
+                "max_tokens": max_tokens,
+                "messages": [
+                    {"role": "system", "content": system},
+                    {"role": "user", "content": content},
+                ],
+            },
+        )
+        choices = data.get("choices") or []
+        if not choices:
+            raise LLMProviderError("LLM-провайдер вернул пустой ответ")
+        answer = str(choices[0].get("message", {}).get("content") or "")
+        if not answer.strip():
+            # Пустой content — брак модели, а не ответ: вызывающий код не должен его разбирать.
+            raise LLMProviderError("LLM-провайдер вернул пустой ответ")
+        return answer
+
+
+def _data_url(image: ImagePart) -> str:
+    """Картинка как data-URL: провайдер не умеет принимать байты напрямую."""
+    encoded = base64.b64encode(image.data).decode("ascii")
+    return f"data:{image.mime_type};base64,{encoded}"
+
 
 def _tool_calls(raw_calls: Any) -> list[ToolCall]:
     """Разбор `message.tool_calls`; битые аргументы не ломают ответ модели."""
@@ -118,7 +168,11 @@ def _tool_calls(raw_calls: Any) -> list[ToolCall]:
             logger.warning("LLM: аргументы инструмента %s не разобраны как JSON", name)
             arguments = {}
         calls.append(
-            ToolCall(name=name, arguments=arguments if isinstance(arguments, dict) else {})
+            ToolCall(
+                name=name,
+                arguments=arguments if isinstance(arguments, dict) else {},
+                id=str(raw.get("id") or "").strip(),
+            )
         )
     return calls
 

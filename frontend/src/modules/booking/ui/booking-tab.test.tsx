@@ -23,11 +23,11 @@ const TODAY = todayDateKey(browserTimezone())
 
 /** Идентификаторы в контракте модуля — UUID: строки вида `s-free` backend отверг бы. */
 const FREE_SLOT_ID = '2c1f5a6e-1111-4a2b-9c3d-000000000001'
-const PENDING_SLOT_ID = '2c1f5a6e-1111-4a2b-9c3d-000000000002'
+const HELD_SLOT_ID = '2c1f5a6e-1111-4a2b-9c3d-000000000002'
 const BUSY_SLOT_ID = '2c1f5a6e-1111-4a2b-9c3d-000000000003'
 const CLOSED_SLOT_ID = '2c1f5a6e-1111-4a2b-9c3d-000000000004'
 const APPOINTMENT_ID = '9b7d0f42-2222-4c3e-8a1b-000000000001'
-const CONFIRMED_APPOINTMENT_ID = '9b7d0f42-2222-4c3e-8a1b-000000000002'
+const BOOKED_APPOINTMENT_ID = '9b7d0f42-2222-4c3e-8a1b-000000000002'
 
 function at(time: string): string {
   return fromDateTimeInZone(TODAY, time, TZ).toISOString()
@@ -58,16 +58,16 @@ const SLOTS = {
   timezone: TZ,
   items: [
     slotDto(FREE_SLOT_ID, '10:00', 'free'),
-    slotDto(PENDING_SLOT_ID, '12:00', 'pending', {
+    slotDto(HELD_SLOT_ID, '12:00', 'held', {
       id: APPOINTMENT_ID,
-      status: 'pending',
+      status: 'awaiting_payment',
       client_name: 'Анна',
       client_contact: '+7 999 000-00-00',
       client_channel: 'telegram',
     }),
     slotDto(BUSY_SLOT_ID, '14:00', 'busy', {
-      id: CONFIRMED_APPOINTMENT_ID,
-      status: 'confirmed',
+      id: BOOKED_APPOINTMENT_ID,
+      status: 'booked',
       client_name: 'Игорь',
       client_contact: '+7 999 111-11-11',
       client_channel: 'api',
@@ -80,12 +80,16 @@ const APPOINTMENTS = {
   items: [
     {
       id: APPOINTMENT_ID,
-      status: 'pending',
+      status: 'awaiting_payment',
       client_name: 'Анна',
       client_contact: '+7 999 000-00-00',
       client_channel: 'telegram',
-      slot: { id: PENDING_SLOT_ID, starts_at: at('12:00'), ends_at: slotEndsAt('12:00') },
-      pending_slot: null,
+      slot: { id: HELD_SLOT_ID, starts_at: at('12:00'), ends_at: slotEndsAt('12:00') },
+      amount: 1500,
+      payment_deadline: at('13:00'),
+      paid_at: null,
+      receipt_attempts: 0,
+      receipt_check: null,
       comment: 'Хочу короткую стрижку',
       created_at: '2026-03-01T08:00:00.000Z',
       updated_at: '2026-03-01T08:00:00.000Z',
@@ -101,7 +105,12 @@ const SETTINGS = {
   work_end: '18:00',
   breaks: [],
   horizon_days: 14,
-  pending_reminder_minutes: 30,
+  prepayment_enabled: true,
+  prepayment_amount: 1500,
+  payment_details: 'Сбербанк, телефон +7 999 000-00-00',
+  payment_recipient: 'Иванова Анна Петровна',
+  payment_hold_minutes: 30,
+  receipt_max_attempts: 3,
   client_reminder_enabled: true,
   client_reminder_hours: 2,
   auto_release_enabled: true,
@@ -132,11 +141,11 @@ describe('вкладка «Записи»', () => {
 
     expect((await screen.findAllByText('Анна')).length).toBeGreaterThan(0)
 
-    const pendingCell = container.querySelector(`[data-slot-id="${PENDING_SLOT_ID}"]`)
-    expect(pendingCell).not.toBeNull()
-    expect(pendingCell).toHaveAttribute('data-status', 'pending')
-    expect(pendingCell?.className).toContain(slotStatusStyles.pending.cell)
-    expect(within(pendingCell as HTMLElement).getByText('+7 999 000-00-00')).toBeInTheDocument()
+    const heldCell = container.querySelector(`[data-slot-id="${HELD_SLOT_ID}"]`)
+    expect(heldCell).not.toBeNull()
+    expect(heldCell).toHaveAttribute('data-status', 'held')
+    expect(heldCell?.className).toContain(slotStatusStyles.held.cell)
+    expect(within(heldCell as HTMLElement).getByText('+7 999 000-00-00')).toBeInTheDocument()
 
     const freeCell = container.querySelector(`[data-slot-id="${FREE_SLOT_ID}"]`)
     expect(freeCell).toHaveAttribute('data-status', 'free')
@@ -149,11 +158,11 @@ describe('вкладка «Записи»', () => {
       expect(screen.getByRole('columnheader', { name: new RegExp(label) })).toBeInTheDocument()
     }
 
-    for (const label of ['Свободен', 'На подтверждении', 'Занят', 'Закрыт']) {
+    for (const label of ['Свободен', 'Ждёт оплату', 'Занят', 'Закрыт']) {
       expect(screen.getAllByText(label).length).toBeGreaterThan(0)
     }
 
-    expect(screen.getByText('Ожидают подтверждения')).toBeInTheDocument()
+    expect(screen.getByText('Ждут оплату')).toBeInTheDocument()
     expect(screen.getByText(new RegExp(`Часовой пояс: ${TZ}`))).toBeInTheDocument()
   })
 
@@ -169,6 +178,6 @@ describe('вкладка «Записи»', () => {
     expect(screen.queryByRole('button', { name: /Добавить слот:/ })).toBeNull()
     expect(screen.getByText(/Роль «Редактор»/)).toBeInTheDocument()
 
-    expect(container.querySelector('[data-status="pending"]')).not.toBeNull()
+    expect(container.querySelector('[data-status="held"]')).not.toBeNull()
   })
 })

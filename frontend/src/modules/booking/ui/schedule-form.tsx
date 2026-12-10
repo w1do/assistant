@@ -9,15 +9,27 @@ import { FieldHint } from '@/shared/ui/field-hint'
 import { Input } from '@/shared/ui/input'
 import { Label } from '@/shared/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/shared/ui/select'
+import { Textarea } from '@/shared/ui/textarea'
 
 import { useSaveBookingSettings } from '../hooks'
 import {
   hasScheduleErrors,
   listTimezones,
+  MAX_PAYMENT_DETAILS_LENGTH,
+  MAX_PAYMENT_HOLD_MINUTES,
+  MAX_PAYMENT_RECIPIENT_LENGTH,
+  MAX_RECEIPT_ATTEMPTS,
+  MIN_PAYMENT_HOLD_MINUTES,
+  MIN_RECEIPT_ATTEMPTS,
   validateBookingSchedule,
   type ScheduleErrors,
 } from '../model/schedule'
-import { weekdayFullLabels, weekdayShortLabels, type BookingSettings } from '../model/types'
+import {
+  DEFAULT_RECEIPT_ATTEMPTS,
+  weekdayFullLabels,
+  weekdayShortLabels,
+  type BookingSettings,
+} from '../model/types'
 
 interface ScheduleFormProps {
   workspaceId: string
@@ -34,7 +46,7 @@ function parseNumber(value: string): number {
   return value.trim() === '' ? Number.NaN : Number(value)
 }
 
-/** Форма графика: таймзона, шаг слота, рабочие дни, часы, перерывы и напоминания. */
+/** Форма графика: таймзона, шаг слота, рабочие дни, часы, перерывы, предоплата и напоминания. */
 export function ScheduleForm({ workspaceId, assistantId, canEdit, initial }: ScheduleFormProps) {
   const saveMutation = useSaveBookingSettings(workspaceId, assistantId)
   const timezones = useMemo(() => listTimezones(), [])
@@ -256,50 +268,151 @@ export function ScheduleForm({ workspaceId, assistantId, canEdit, initial }: Sch
         {errors.breaks ? <p className="text-xs text-destructive">{errors.breaks}</p> : null}
       </div>
 
-      <div className="grid gap-4 sm:grid-cols-2">
+      <div className="space-y-2">
+        <Label htmlFor="booking-settings-horizon">Горизонт записи, дней</Label>
+        <Input
+          id="booking-settings-horizon"
+          type="number"
+          min={1}
+          max={62}
+          disabled={!canEdit}
+          value={numberFieldValue(values.horizonDays)}
+          aria-invalid={Boolean(errors.horizonDays)}
+          onChange={(event) => update({ horizonDays: parseNumber(event.target.value) })}
+        />
+        {errors.horizonDays ? (
+          <p className="text-xs text-destructive">{errors.horizonDays}</p>
+        ) : (
+          <FieldHint className="mt-0">
+            На сколько дней вперёд клиент может записаться. Не больше 62 дней.
+          </FieldHint>
+        )}
+      </div>
+
+      <section className="space-y-3 rounded-2xl border border-white/8 bg-white/[0.03] p-3">
+        <div className="space-y-1">
+          <label className="flex items-center gap-2 text-sm text-foreground">
+            <Checkbox
+              checked={values.prepaymentEnabled}
+              disabled={!canEdit}
+              aria-label="Брать предоплату по реквизитам"
+              onCheckedChange={(checked) => update({ prepaymentEnabled: checked === true })}
+            />
+            Брать предоплату по реквизитам
+          </label>
+          <FieldHint className="mt-0">
+            Бот пришлёт клиенту реквизиты, слот держится за ним до оплаты. Чек проверяет ИИ, и по
+            нему запись переходит в «Записан».
+          </FieldHint>
+        </div>
+
+        <div className="grid gap-4 sm:grid-cols-2">
+          <div className="space-y-2">
+            <Label htmlFor="booking-settings-prepayment-amount">Сумма предоплаты, ₽</Label>
+            <Input
+              id="booking-settings-prepayment-amount"
+              type="number"
+              min={0}
+              step={1}
+              disabled={!canEdit || !values.prepaymentEnabled}
+              value={numberFieldValue(values.prepaymentAmount)}
+              aria-invalid={Boolean(errors.prepaymentAmount)}
+              onChange={(event) => update({ prepaymentAmount: parseNumber(event.target.value) })}
+            />
+            {errors.prepaymentAmount ? (
+              <p className="text-xs text-destructive">{errors.prepaymentAmount}</p>
+            ) : (
+              <FieldHint className="mt-0">Целые рубли: от 1 ₽, если предоплата включена.</FieldHint>
+            )}
+          </div>
+
+          <div className="space-y-2">
+            <Label htmlFor="booking-settings-payment-recipient">Получатель платежа</Label>
+            <Input
+              id="booking-settings-payment-recipient"
+              maxLength={MAX_PAYMENT_RECIPIENT_LENGTH}
+              disabled={!canEdit || !values.prepaymentEnabled}
+              value={values.paymentRecipient}
+              placeholder="Иванова Анна Петровна"
+              aria-invalid={Boolean(errors.paymentRecipient)}
+              onChange={(event) => update({ paymentRecipient: event.target.value })}
+            />
+            {errors.paymentRecipient ? (
+              <p className="text-xs text-destructive">{errors.paymentRecipient}</p>
+            ) : (
+              <FieldHint className="mt-0">ФИО, на которое клиент переводит деньги.</FieldHint>
+            )}
+          </div>
+        </div>
+
         <div className="space-y-2">
-          <Label htmlFor="booking-settings-horizon">Горизонт записи, дней</Label>
-          <Input
-            id="booking-settings-horizon"
-            type="number"
-            min={1}
-            max={62}
-            disabled={!canEdit}
-            value={numberFieldValue(values.horizonDays)}
-            aria-invalid={Boolean(errors.horizonDays)}
-            onChange={(event) => update({ horizonDays: parseNumber(event.target.value) })}
+          <Label htmlFor="booking-settings-payment-details">Реквизиты для оплаты</Label>
+          <Textarea
+            id="booking-settings-payment-details"
+            className="min-h-20"
+            maxLength={MAX_PAYMENT_DETAILS_LENGTH}
+            disabled={!canEdit || !values.prepaymentEnabled}
+            value={values.paymentDetails}
+            placeholder="Сбербанк, телефон +7 999 000-00-00, ссылка на оплату"
+            aria-invalid={Boolean(errors.paymentDetails)}
+            onChange={(event) => update({ paymentDetails: event.target.value })}
           />
-          {errors.horizonDays ? (
-            <p className="text-xs text-destructive">{errors.horizonDays}</p>
+          {errors.paymentDetails ? (
+            <p className="text-xs text-destructive">{errors.paymentDetails}</p>
           ) : (
             <FieldHint className="mt-0">
-              На сколько дней вперёд клиент может записаться. Не больше 62 дней.
+              Бот отправит этот текст клиенту как есть. Не больше {MAX_PAYMENT_DETAILS_LENGTH}{' '}
+              знаков.
             </FieldHint>
           )}
         </div>
 
-        <div className="space-y-2">
-          <Label htmlFor="booking-settings-pending-reminder">Напоминание админу, минут</Label>
-          <Input
-            id="booking-settings-pending-reminder"
-            type="number"
-            min={0}
-            disabled={!canEdit}
-            value={numberFieldValue(values.pendingReminderMinutes)}
-            aria-invalid={Boolean(errors.pendingReminderMinutes)}
-            onChange={(event) =>
-              update({ pendingReminderMinutes: parseNumber(event.target.value) })
-            }
-          />
-          {errors.pendingReminderMinutes ? (
-            <p className="text-xs text-destructive">{errors.pendingReminderMinutes}</p>
-          ) : (
-            <FieldHint className="mt-0">
-              Через сколько минут напомнить админу о заявке, которая ждёт решения.
-            </FieldHint>
-          )}
+        <div className="grid gap-4 sm:grid-cols-2">
+          <div className="space-y-2">
+            <Label htmlFor="booking-settings-payment-hold">Срок оплаты, минут</Label>
+            <Input
+              id="booking-settings-payment-hold"
+              type="number"
+              min={MIN_PAYMENT_HOLD_MINUTES}
+              max={MAX_PAYMENT_HOLD_MINUTES}
+              step={5}
+              disabled={!canEdit || !values.prepaymentEnabled}
+              value={numberFieldValue(values.paymentHoldMinutes)}
+              aria-invalid={Boolean(errors.paymentHoldMinutes)}
+              onChange={(event) => update({ paymentHoldMinutes: parseNumber(event.target.value) })}
+            />
+            {errors.paymentHoldMinutes ? (
+              <p className="text-xs text-destructive">{errors.paymentHoldMinutes}</p>
+            ) : (
+              <FieldHint className="mt-0">
+                От {MIN_PAYMENT_HOLD_MINUTES} до {MAX_PAYMENT_HOLD_MINUTES} минут: сколько слот
+                держится за клиентом.
+              </FieldHint>
+            )}
+          </div>
+
+          <div className="space-y-2">
+            <Label htmlFor="booking-settings-receipt-attempts">Попыток с чеком</Label>
+            <Input
+              id="booking-settings-receipt-attempts"
+              type="number"
+              min={MIN_RECEIPT_ATTEMPTS}
+              max={MAX_RECEIPT_ATTEMPTS}
+              disabled={!canEdit || !values.prepaymentEnabled}
+              value={numberFieldValue(values.receiptMaxAttempts)}
+              aria-invalid={Boolean(errors.receiptMaxAttempts)}
+              onChange={(event) => update({ receiptMaxAttempts: parseNumber(event.target.value) })}
+            />
+            {errors.receiptMaxAttempts ? (
+              <p className="text-xs text-destructive">{errors.receiptMaxAttempts}</p>
+            ) : (
+              <FieldHint className="mt-0">
+                Сколько раз клиент может прислать чек. По умолчанию {DEFAULT_RECEIPT_ATTEMPTS}.
+              </FieldHint>
+            )}
+          </div>
         </div>
-      </div>
+      </section>
 
       <div className="space-y-2 rounded-2xl border border-white/8 bg-white/[0.03] p-3">
         <label className="flex items-center gap-2 text-sm text-foreground">

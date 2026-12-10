@@ -1,6 +1,7 @@
 """Помощники тестов модуля «Записи»: пакет, проект, ключ API и время."""
 
 import importlib
+import json
 from datetime import UTC, date, datetime, timedelta
 from datetime import time as clock_time
 from pathlib import Path
@@ -48,13 +49,46 @@ def settings_body(**overrides) -> dict:
         "work_end": "12:00",
         "breaks": [],
         "horizon_days": 14,
-        "pending_reminder_minutes": 30,
+        "prepayment_enabled": False,
+        "prepayment_amount": 0,
+        "payment_details": "",
+        "payment_recipient": "",
+        "payment_hold_minutes": 30,
+        "receipt_max_attempts": 3,
         "client_reminder_enabled": True,
         "client_reminder_hours": 24,
         "auto_release_enabled": True,
     }
     body.update(overrides)
     return body
+
+
+def prepayment_body(**overrides) -> dict:
+    """Тело PUT /settings с включённой предоплатой: сумма 7 500 ₽ и карта мастера."""
+    body = {
+        "prepayment_enabled": True,
+        "prepayment_amount": 7500,
+        "payment_details": "Сбербанк, карта 2202 2000 0000 1234, Иванов Иван Иванович",
+        "payment_recipient": "Иванов Иван Иванович",
+    }
+    body.update(overrides)
+    return body
+
+
+def receipt_json(chat, **fields) -> str:
+    """Ответ vision-модели на чек: поля по умолчанию — успешная оплата 7 500 ₽."""
+    data = {
+        "is_receipt": True,
+        "status": "success",
+        "amount": 7500,
+        "currency": "RUB",
+        "recipient_name": "Иванов Иван Иванович",
+        "recipient_account_tail": "1234",
+        "paid_at": utcnow().isoformat(),
+    }
+    data.update(fields)
+    chat.vision_reply = json.dumps(data, ensure_ascii=False)
+    return chat.vision_reply
 
 
 async def seed_booking(
@@ -131,6 +165,14 @@ async def telegram_booking_fixture(modules_db, telegram, monkeypatch) -> object:
     notify = importlib.import_module("ext_modules.booking.notify")
     monkeypatch.setattr(notify, "default_factory", lambda: telegram.factory)
     return telegram
+
+
+@pytest_asyncio.fixture(name="receipt_chat")
+async def receipt_chat_fixture(chat, monkeypatch) -> object:
+    """Разбор чека идёт фейковой моделью: платформенного ключа LLM в тестах нет."""
+    receipt = importlib.import_module("ext_modules.booking.receipt")
+    monkeypatch.setattr(receipt, "chat_model_for", lambda workspace: chat)
+    return chat
 
 
 def cards_to(telegram, chat_id: int) -> list[dict]:

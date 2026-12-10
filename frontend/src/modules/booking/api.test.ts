@@ -3,7 +3,8 @@ import { setupServer } from 'msw/node'
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
 
 import {
-  changeAppointmentStatus,
+  acceptReceiptReview,
+  cancelAppointment,
   closeSlot,
   createSlot,
   fetchAppointment,
@@ -56,7 +57,12 @@ const SETTINGS = {
   work_end: '18:00',
   breaks: [{ start: '13:00', end: '14:00' }],
   horizon_days: 14,
-  pending_reminder_minutes: 30,
+  prepayment_enabled: true,
+  prepayment_amount: 1500,
+  payment_details: 'Сбербанк, телефон +7 999 000-00-00',
+  payment_recipient: 'Иванова Анна Петровна',
+  payment_hold_minutes: 30,
+  receipt_max_attempts: 3,
   client_reminder_enabled: true,
   client_reminder_hours: 24,
   auto_release_enabled: true,
@@ -79,21 +85,21 @@ const SLOT_PENDING = {
   id: PENDING_SLOT_ID,
   starts_at: '2026-03-10T10:00:00Z',
   ends_at: '2026-03-10T11:00:00Z',
-  status: 'pending',
+  status: 'held',
   source: 'manual',
   appointment: {
     id: APPOINTMENT_ID,
-    status: 'pending',
+    status: 'awaiting_payment',
     client_name: 'Анна',
     client_contact: null,
     client_channel: 'telegram',
   },
 }
 
-/** Заявка панели (`AppointmentView`): слот, перенос и комментарий клиента. */
+/** Запись панели (`AppointmentView`): слот, предоплата и комментарий клиента. */
 const APPOINTMENT = {
   id: APPOINTMENT_ID,
-  status: 'pending',
+  status: 'awaiting_payment',
   client_name: 'Анна',
   client_contact: '@anna',
   client_channel: 'telegram',
@@ -102,20 +108,29 @@ const APPOINTMENT = {
     starts_at: '2026-03-10T10:00:00Z',
     ends_at: '2026-03-10T11:00:00Z',
   },
-  pending_slot: null,
+  amount: 1500,
+  payment_deadline: '2026-03-01T09:30:00Z',
+  paid_at: null,
+  receipt_attempts: 0,
+  receipt_check: null,
   comment: 'Хочу короткую стрижку',
   created_at: '2026-03-01T08:00:00Z',
   updated_at: '2026-03-01T08:00:00Z',
 }
 
-/** Заявка с запрошенным переносом и журналом (`AppointmentDetail`). */
+/** Запись с проверенным чеком и журналом (`AppointmentDetail`). */
 const APPOINTMENT_DETAIL = {
   ...APPOINTMENT,
-  status: 'reschedule_pending',
-  pending_slot: {
-    id: SLOT_ID,
-    starts_at: '2026-03-11T07:00:00Z',
-    ends_at: '2026-03-11T08:00:00Z',
+  status: 'booked',
+  paid_at: '2026-03-01T09:10:00Z',
+  receipt_attempts: 1,
+  receipt_check: {
+    verdict: 'accepted',
+    reason: null,
+    amount: 1500,
+    recipient: 'Иванова Анна Петровна',
+    paid_at: '2026-03-01T09:05:00Z',
+    checked_at: '2026-03-01T09:10:00Z',
   },
   events: [
     {
@@ -128,11 +143,19 @@ const APPOINTMENT_DETAIL = {
     },
     {
       id: '5e3c8a10-3333-4d40-9f55-000000000002',
-      kind: 'reschedule_requested',
+      kind: 'receipt_received',
       actor: 'client',
       actor_user_id: null,
       payload: {},
-      created_at: '2026-03-02T09:00:00Z',
+      created_at: '2026-03-01T09:05:00Z',
+    },
+    {
+      id: '5e3c8a10-3333-4d40-9f55-000000000003',
+      kind: 'paid',
+      actor: 'system',
+      actor_user_id: null,
+      payload: {},
+      created_at: '2026-03-01T09:10:00Z',
     },
   ],
 }
@@ -145,7 +168,12 @@ const BOOKING_SETTINGS = {
   workEnd: '18:00',
   breaks: [{ start: '13:00', end: '14:00' }],
   horizonDays: 14,
-  pendingReminderMinutes: 30,
+  prepaymentEnabled: true,
+  prepaymentAmount: 1500,
+  paymentDetails: 'Сбербанк, телефон +7 999 000-00-00',
+  paymentRecipient: 'Иванова Анна Петровна',
+  paymentHoldMinutes: 30,
+  receiptMaxAttempts: 3,
   clientReminderEnabled: true,
   clientReminderHours: 24,
   autoReleaseEnabled: true,
@@ -226,13 +254,13 @@ describe('modules/booking/api: контракт с backend', () => {
     expect(slots.timezone).toBe('Europe/Moscow')
     expect(slots.items[0]).toMatchObject({ status: 'free', source: 'grid', appointment: null })
     expect(slots.items[1]).toMatchObject({
-      status: 'pending',
+      status: 'held',
       source: 'manual',
       startsAt: '2026-03-10T10:00:00Z',
     })
     expect(slots.items[1]?.appointment).toEqual({
       id: APPOINTMENT_ID,
-      status: 'pending',
+      status: 'awaiting_payment',
       clientName: 'Анна',
       clientContact: '',
       clientChannel: 'telegram',
@@ -304,7 +332,7 @@ describe('modules/booking/api: контракт с backend', () => {
     expect(released.status).toBe('free')
   })
 
-  it('читает заявки через GET /appointments с фильтрами status и периода', async () => {
+  it('читает записи через GET /appointments с фильтрами status и периода', async () => {
     server.use(
       http.get(`${MODULE}/appointments`, async ({ request }) => {
         await capture(request)
@@ -313,7 +341,7 @@ describe('modules/booking/api: контракт с backend', () => {
     )
 
     const appointments = await fetchAppointments('w1', 'a1', {
-      status: 'pending',
+      status: 'awaiting_payment',
       dateFrom: '2026-03-09',
       dateTo: '2026-03-15',
     })
@@ -322,17 +350,21 @@ describe('modules/booking/api: контракт с backend', () => {
       {
         method: 'GET',
         path: '/workspaces/w1/assistants/a1/modules/booking/appointments',
-        query: { status: 'pending', date_from: '2026-03-09', date_to: '2026-03-15' },
+        query: { status: 'awaiting_payment', date_from: '2026-03-09', date_to: '2026-03-15' },
         body: null,
       },
     ])
     expect(appointments[0]).toMatchObject({
       id: APPOINTMENT_ID,
-      status: 'pending',
+      status: 'awaiting_payment',
       clientName: 'Анна',
       clientContact: '@anna',
       comment: 'Хочу короткую стрижку',
-      pendingSlot: null,
+      amount: 1500,
+      paymentDeadline: '2026-03-01T09:30:00Z',
+      paidAt: null,
+      receiptAttempts: 0,
+      receiptCheck: null,
     })
   })
 
@@ -356,7 +388,7 @@ describe('modules/booking/api: контракт с backend', () => {
     ])
   })
 
-  it('читает заявку с переносом и журналом через GET /appointments/{id}', async () => {
+  it('читает запись с результатом проверки чека и журналом через GET /appointments/{id}', async () => {
     server.use(
       http.get(`${MODULE}/appointments/${APPOINTMENT_ID}`, async ({ request }) => {
         await capture(request)
@@ -374,11 +406,16 @@ describe('modules/booking/api: контракт с backend', () => {
         body: null,
       },
     ])
-    expect(appointment.status).toBe('reschedule_pending')
-    expect(appointment.pendingSlot).toEqual({
-      id: SLOT_ID,
-      startsAt: '2026-03-11T07:00:00Z',
-      endsAt: '2026-03-11T08:00:00Z',
+    expect(appointment.status).toBe('booked')
+    expect(appointment.paidAt).toBe('2026-03-01T09:10:00Z')
+    expect(appointment.receiptAttempts).toBe(1)
+    expect(appointment.receiptCheck).toEqual({
+      verdict: 'accepted',
+      reason: null,
+      amount: 1500,
+      recipient: 'Иванова Анна Петровна',
+      paidAt: '2026-03-01T09:05:00Z',
+      checkedAt: '2026-03-01T09:10:00Z',
     })
     expect(appointment.events).toEqual([
       {
@@ -391,78 +428,56 @@ describe('modules/booking/api: контракт с backend', () => {
       },
       {
         id: '5e3c8a10-3333-4d40-9f55-000000000002',
-        kind: 'reschedule_requested',
+        kind: 'receipt_received',
         actor: 'client',
         actorUserId: null,
         payload: {},
-        createdAt: '2026-03-02T09:00:00Z',
+        createdAt: '2026-03-01T09:05:00Z',
+      },
+      {
+        id: '5e3c8a10-3333-4d40-9f55-000000000003',
+        kind: 'paid',
+        actor: 'system',
+        actorUserId: null,
+        payload: {},
+        createdAt: '2026-03-01T09:10:00Z',
       },
     ])
   })
 
-  it('подтверждает заявку через POST /appointments/{id}/confirm пустым телом', async () => {
+  it('принимает чек вручную через POST /appointments/{id}/receipt/accept', async () => {
     server.use(
-      http.post(`${MODULE}/appointments/${APPOINTMENT_ID}/confirm`, async ({ request }) => {
+      http.post(`${MODULE}/appointments/${APPOINTMENT_ID}/receipt/accept`, async ({ request }) => {
         await capture(request)
-        return HttpResponse.json({ ...APPOINTMENT, status: 'confirmed' })
+        return HttpResponse.json({
+          ...APPOINTMENT_DETAIL,
+          status: 'booked',
+          receipt_review: false,
+          paid_at: '2026-03-01T09:20:00Z',
+        })
       }),
     )
 
-    const appointment = await changeAppointmentStatus(
+    const appointment = await acceptReceiptReview(
       'w1',
       'a1',
       APPOINTMENT_ID,
-      'confirm',
-      'причина игнорируется',
+      '  Сумма и получатель сверены вручную  ',
     )
 
     expect(calls).toEqual([
       {
         method: 'POST',
-        path: `/workspaces/w1/assistants/a1/modules/booking/appointments/${APPOINTMENT_ID}/confirm`,
+        path: `/workspaces/w1/assistants/a1/modules/booking/appointments/${APPOINTMENT_ID}/receipt/accept`,
         query: {},
-        body: {},
+        body: { reason: 'Сумма и получатель сверены вручную' },
       },
     ])
-    expect(appointment.status).toBe('confirmed')
+    expect(appointment.status).toBe('booked')
+    expect(appointment.receiptReview).toBe(false)
   })
 
-  it('отклоняет заявку через POST /appointments/{id}/decline с причиной', async () => {
-    server.use(
-      http.post(`${MODULE}/appointments/${APPOINTMENT_ID}/decline`, async ({ request }) => {
-        await capture(request)
-        return HttpResponse.json({ ...APPOINTMENT, status: 'declined' })
-      }),
-    )
-
-    const withReason = await changeAppointmentStatus(
-      'w1',
-      'a1',
-      APPOINTMENT_ID,
-      'decline',
-      '  время занято  ',
-    )
-    const withoutReason = await changeAppointmentStatus('w1', 'a1', APPOINTMENT_ID, 'decline')
-
-    expect(calls).toEqual([
-      {
-        method: 'POST',
-        path: `/workspaces/w1/assistants/a1/modules/booking/appointments/${APPOINTMENT_ID}/decline`,
-        query: {},
-        body: { reason: 'время занято' },
-      },
-      {
-        method: 'POST',
-        path: `/workspaces/w1/assistants/a1/modules/booking/appointments/${APPOINTMENT_ID}/decline`,
-        query: {},
-        body: {},
-      },
-    ])
-    expect(withReason.status).toBe('declined')
-    expect(withoutReason.status).toBe('declined')
-  })
-
-  it('отменяет заявку через POST /appointments/{id}/cancel с причиной', async () => {
+  it('отменяет запись через POST /appointments/{id}/cancel с причиной', async () => {
     server.use(
       http.post(`${MODULE}/appointments/${APPOINTMENT_ID}/cancel`, async ({ request }) => {
         await capture(request)
@@ -470,13 +485,7 @@ describe('modules/booking/api: контракт с backend', () => {
       }),
     )
 
-    const appointment = await changeAppointmentStatus(
-      'w1',
-      'a1',
-      APPOINTMENT_ID,
-      'cancel',
-      'клиент передумал',
-    )
+    const appointment = await cancelAppointment('w1', 'a1', APPOINTMENT_ID, 'клиент передумал')
 
     expect(calls).toEqual([
       {

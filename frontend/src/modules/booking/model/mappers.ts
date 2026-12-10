@@ -1,18 +1,21 @@
-import type {
-  Appointment,
-  AppointmentDetail,
-  AppointmentEvent,
-  AppointmentEventActor,
-  AppointmentEventKind,
-  AppointmentStatus,
-  AppointmentTimeSlot,
-  BookingSettings,
-  Slot,
-  SlotAppointment,
-  SlotSource,
-  SlotStatus,
-  SlotsResponse,
-  TimeRange,
+import {
+  DEFAULT_PAYMENT_HOLD_MINUTES,
+  DEFAULT_RECEIPT_ATTEMPTS,
+  type Appointment,
+  type AppointmentDetail,
+  type AppointmentEvent,
+  type AppointmentEventActor,
+  type AppointmentEventKind,
+  type AppointmentStatus,
+  type AppointmentTimeSlot,
+  type BookingSettings,
+  type ReceiptCheck,
+  type Slot,
+  type SlotAppointment,
+  type SlotSource,
+  type SlotStatus,
+  type SlotsResponse,
+  type TimeRange,
 } from './types'
 
 export interface SlotAppointmentDto {
@@ -50,10 +53,24 @@ export interface AppointmentDto {
   client_contact: string | null
   client_channel: string
   slot: AppointmentSlotDto
-  pending_slot: AppointmentSlotDto | null
+  amount: number | null
+  payment_deadline: string | null
+  paid_at: string | null
+  receipt_attempts: number | null
+  receipt_review: boolean | null
+  receipt_check: ReceiptCheckDto | null
   comment: string | null
   created_at: string
   updated_at: string
+}
+
+export interface ReceiptCheckDto {
+  verdict: string
+  reason: string | null
+  amount: number | null
+  recipient: string | null
+  paid_at: string | null
+  checked_at: string
 }
 
 export interface AppointmentEventDto {
@@ -81,34 +98,39 @@ export interface BookingSettingsDto {
   work_end: string
   breaks: TimeRange[] | null
   horizon_days: number
-  pending_reminder_minutes: number
+  prepayment_enabled: boolean
+  prepayment_amount: number
+  payment_details: string
+  payment_recipient: string
+  payment_hold_minutes: number
+  receipt_max_attempts: number
   client_reminder_enabled: boolean
   client_reminder_hours: number
   auto_release_enabled: boolean
 }
 
-const SLOT_STATUSES: readonly SlotStatus[] = ['free', 'pending', 'busy', 'closed']
+const SLOT_STATUSES: readonly SlotStatus[] = ['free', 'held', 'busy', 'closed']
 const SLOT_SOURCES: readonly SlotSource[] = ['grid', 'manual']
 const APPOINTMENT_STATUSES: readonly AppointmentStatus[] = [
-  'pending',
-  'confirmed',
-  'declined',
-  'cancelled',
+  'awaiting_payment',
+  'booked',
   'completed',
-  'reschedule_pending',
+  'cancelled',
+  'expired',
 ]
 const EVENT_KINDS: readonly AppointmentEventKind[] = [
   'created',
-  'confirmed',
-  'declined',
+  'receipt_received',
+  'receipt_rejected',
+  'receipt_needs_review',
+  'receipt_accepted_manually',
+  'paid',
+  'rescheduled',
   'cancelled',
-  'reschedule_requested',
-  'reschedule_confirmed',
-  'reschedule_declined',
+  'expired',
   'released',
-  'completed',
-  'reminder_admin',
   'reminder_client',
+  'completed',
 ]
 const EVENT_ACTORS: readonly AppointmentEventActor[] = ['admin', 'client', 'system']
 
@@ -123,7 +145,7 @@ export function mapSlotSource(value: string): SlotSource {
 export function mapAppointmentStatus(value: string): AppointmentStatus {
   return APPOINTMENT_STATUSES.includes(value as AppointmentStatus)
     ? (value as AppointmentStatus)
-    : 'pending'
+    : 'booked'
 }
 
 function mapEventKind(value: string): AppointmentEventKind {
@@ -174,6 +196,21 @@ function mapAppointmentSlot(dto: AppointmentSlotDto): AppointmentTimeSlot {
   return { id: dto.id, startsAt: dto.starts_at, endsAt: dto.ends_at }
 }
 
+function mapReceiptCheck(dto: ReceiptCheckDto | null): ReceiptCheck | null {
+  if (!dto) {
+    return null
+  }
+
+  return {
+    verdict: dto.verdict === 'accepted' ? 'accepted' : 'rejected',
+    reason: dto.reason ?? null,
+    amount: dto.amount ?? null,
+    recipient: dto.recipient ?? null,
+    paidAt: dto.paid_at ?? null,
+    checkedAt: dto.checked_at,
+  }
+}
+
 export function mapAppointment(dto: AppointmentDto): Appointment {
   return {
     id: dto.id,
@@ -182,7 +219,13 @@ export function mapAppointment(dto: AppointmentDto): Appointment {
     clientContact: dto.client_contact ?? '',
     clientChannel: dto.client_channel ?? '',
     slot: mapAppointmentSlot(dto.slot),
-    pendingSlot: dto.pending_slot ? mapAppointmentSlot(dto.pending_slot) : null,
+    amount: dto.amount ?? null,
+    paymentDeadline: dto.payment_deadline ?? null,
+    paidAt: dto.paid_at ?? null,
+    receiptAttempts: dto.receipt_attempts ?? 0,
+    // Поле появилось позже первых версий модуля: без него автопроверка работает как раньше.
+    receiptReview: dto.receipt_review ?? false,
+    receiptCheck: mapReceiptCheck(dto.receipt_check),
     comment: dto.comment ?? '',
     createdAt: dto.created_at,
     updatedAt: dto.updated_at,
@@ -228,7 +271,12 @@ export function mapBookingSettings(dto: BookingSettingsDto): BookingSettings {
     workEnd: dto.work_end,
     breaks: mapBreaks(dto.breaks),
     horizonDays: dto.horizon_days,
-    pendingReminderMinutes: dto.pending_reminder_minutes,
+    prepaymentEnabled: dto.prepayment_enabled ?? false,
+    prepaymentAmount: dto.prepayment_amount ?? 0,
+    paymentDetails: dto.payment_details ?? '',
+    paymentRecipient: dto.payment_recipient ?? '',
+    paymentHoldMinutes: dto.payment_hold_minutes ?? DEFAULT_PAYMENT_HOLD_MINUTES,
+    receiptMaxAttempts: dto.receipt_max_attempts ?? DEFAULT_RECEIPT_ATTEMPTS,
     clientReminderEnabled: dto.client_reminder_enabled,
     clientReminderHours: dto.client_reminder_hours,
     // Поле появилось позже первых версий модуля: без него автоосвобождение включено.
@@ -245,7 +293,12 @@ export function toBookingSettingsDto(settings: BookingSettings): BookingSettings
     work_end: settings.workEnd,
     breaks: settings.breaks.map((item) => ({ start: item.start, end: item.end })),
     horizon_days: settings.horizonDays,
-    pending_reminder_minutes: settings.pendingReminderMinutes,
+    prepayment_enabled: settings.prepaymentEnabled,
+    prepayment_amount: settings.prepaymentAmount,
+    payment_details: settings.paymentDetails.trim(),
+    payment_recipient: settings.paymentRecipient.trim(),
+    payment_hold_minutes: settings.paymentHoldMinutes,
+    receipt_max_attempts: settings.receiptMaxAttempts,
     client_reminder_enabled: settings.clientReminderEnabled,
     client_reminder_hours: settings.clientReminderHours,
     auto_release_enabled: settings.autoReleaseEnabled,

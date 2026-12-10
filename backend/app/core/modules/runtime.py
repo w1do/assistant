@@ -16,14 +16,19 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import ModuleDisabledError
 from app.core.modules.models import AssistantModule, InstalledModule
-from app.core.modules.registry import ScenarioNodeExecutor, callback_route, module_store
+from app.core.modules.registry import (
+    LLMToolDefinition,
+    ScenarioNodeExecutor,
+    callback_route,
+    module_store,
+)
 from app.core.modules.service import installed_or_raise
 from app.core.rbac import SessionDep
 from app.modules.assistants.models import Assistant
 from app.modules.assistants.service import get_assistant_or_404
 from app.modules.public_api.keys import ApiIdentityDep
 from app.modules.workspaces.models import Workspace
-from app.shared.enums import ModuleStatus
+from app.shared.enums import Channel, ModuleStatus
 
 logger = logging.getLogger(__name__)
 
@@ -112,6 +117,61 @@ async def scenario_node_executors(
             if definition.execute is not None:
                 executors[node_type] = definition.execute
     return executors
+
+
+async def prompt_hints(session: AsyncSession, assistant: Assistant) -> list[str]:
+    """Подсказки установленных и включённых у ассистента модулей для промпта.
+
+    Фильтр тот же, что у обработчиков сообщений: модуль установлен на проект и
+    включён тумблером ассистента. Порядок — по ключу модуля, чтобы промпт был
+    стабильным между запросами.
+    """
+    keys = await enabled_module_keys(session, assistant.workspace_id, assistant.id)
+    if not keys:
+        return []
+    return [
+        hint
+        for module in module_store.modules()
+        if module.key in keys
+        for hint in module.prompt_hints
+    ]
+
+
+async def llm_tools(session: AsyncSession, assistant: Assistant) -> list[LLMToolDefinition]:
+    """Инструменты модели из установленных и включённых у ассистента модулей.
+
+    Фильтр тот же, что у подсказок промпта: модуль установлен на проект и включён
+    тумблером ассистента. Порядок — по ключу модуля, поэтому набор инструментов
+    стабилен между запросами. Одноимённый инструмент двух модулей достаётся первому
+    по ключу: ядро находит обработчик по имени функции.
+    """
+    keys = await enabled_module_keys(session, assistant.workspace_id, assistant.id)
+    if not keys:
+        return []
+    tools: list[LLMToolDefinition] = []
+    seen: set[str] = set()
+    for module, tool in module_store.llm_tools():
+        if module.key not in keys:
+            continue
+        if tool.name in seen:
+            logger.warning("Инструмент «%s» объявлен дважды, взят первый по ключу", tool.name)
+            continue
+        seen.add(tool.name)
+        tools.append(tool)
+    return tools
+
+
+@dataclass(frozen=True)
+class LLMToolContext:
+    """Контекст вызова инструмента модуля: диалог, канал и сессия."""
+
+    session: AsyncSession
+    assistant: Assistant
+    workspace: Workspace
+    channel: Channel
+    external_user_id: str
+    conversation_id: UUID | None = None
+    bot_user_id: UUID | None = None
 
 
 @dataclass

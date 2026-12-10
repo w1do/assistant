@@ -1,7 +1,8 @@
 """Уведомления и клавиатуры модуля «Записи».
 
-Карточки заявок уходят администраторам (`assistant.admin_ids`) личными сообщениями
-бота ассистента — тем же списком адресатов, что у эскалации чата. Ошибки Telegram не
+Карточки записей уходят администраторам (`assistant.admin_ids`) личными сообщениями
+бота ассистента — тем же списком адресатов, что у эскалации чата. Карточки только
+информационные: решать по записи некому, чек проверяет модуль. Ошибки Telegram не
 поднимаются: заявка уже сохранена, а сбой доставки только логируется, иначе падали бы
 и HTTP-ответ, и задача планировщика.
 """
@@ -23,19 +24,16 @@ from app.modules.telegram.deps import BotClientFactory, TelegramClientFactory
 from app.shared.enums import Channel
 
 from .models import DEFAULT_TIMEZONE, BookingAppointment, BookingSettings, BookingSlot
+from .receipt import ReceiptFile, format_money
 
 logger = logging.getLogger(__name__)
 
 CALLBACK_PREFIX = "mod:booking"
-CALLBACK_APPROVE = "appr"
-CALLBACK_DECLINE = "decl"
 CALLBACK_CANCEL = "cx"
 CALLBACK_SKIP = "sk"
 CALLBACK_PROFILE_NAME = "nm"
 CALLBACK_RECORDS = "rec"
 RECORDS_LABEL = "📋 Мои записи"
-CONFIRM_LABEL = "✅ Подтвердить"
-DECLINE_LABEL = "❌ Отклонить"
 MOMENT_FORMAT = "%d.%m.%Y %H:%M"
 DATE_FORMAT = "%Y%m%d"
 DATE_LABEL = "%d.%m"
@@ -62,12 +60,17 @@ class NotifyOutcome:
 
 
 CARD_TITLES = {
-    "created": "🆕 Новая заявка на запись",
-    "reschedule": "🔁 Запрос переноса записи",
-    "reminder": "⏰ Заявка ждёт подтверждения",
-    "cancelled": "❌ Клиент отменил запись",
+    "created": "🆕 Новая запись",
+    "reschedule": "🔁 Перенос записи",
+    "paid": "💰 Оплата получена",
+    "receipt_rejected": "⚠️ Чек не прошёл проверку",
+    "receipt_needs_review": "🔎 Чек на проверке",
+    "expired": "⌛ Срок оплаты истёк",
+    "cancelled": "❌ Запись снята",
     "released": "🗓 Слот освобождён администратором",
 }
+# Карточка без заявки: настройки модуля не дают клиенту записаться.
+PAYMENT_SETUP_TITLE = "⚙️ Заполните реквизиты"
 CHANNEL_LABELS = {
     Channel.TELEGRAM: "Telegram",
     Channel.API: "API",
@@ -154,6 +157,16 @@ def records_button() -> list[tuple[str, str]]:
     return [(RECORDS_LABEL, f"{CALLBACK_PREFIX}:{CALLBACK_RECORDS}:0")]
 
 
+def payment_setup_card(assistant: Assistant) -> str:
+    """Карточка администратору: без реквизитов клиент не может оплатить запись."""
+    return (
+        f"{PAYMENT_SETUP_TITLE}\n"
+        f"Ассистент: {assistant.name}\n"
+        "Клиент хочет записаться, но в настройках предоплаты не заполнены реквизиты. "
+        "Откройте вкладку «Записи» → «График» и укажите реквизиты, получателя и сумму."
+    )
+
+
 def dates_and_records_markup(days: list[date]) -> dict:
     """Даты по пять в ряд плюс отдельная строка «Мои записи»."""
     buttons = date_buttons(days)
@@ -187,11 +200,10 @@ def card_text(
     *,
     kind: str,
     slot: BookingSlot | None,
-    pending_slot: BookingSlot | None,
     tz: ZoneInfo,
     reason: str | None = None,
 ) -> str:
-    """Карточка заявки для администраторов: клиент, контакт, время и пожелание."""
+    """Информационная карточка записи: клиент, контакт, время, сумма и итог чека."""
     lines = [
         CARD_TITLES.get(kind, CARD_TITLES["created"]),
         f"Ассистент: {assistant.name}",
@@ -199,68 +211,19 @@ def card_text(
         f"Контакт: {appointment.client_contact or 'не указан'}",
         f"Канал: {CHANNEL_LABELS.get(appointment.client_channel, appointment.client_channel)}",
     ]
-    if pending_slot is not None:
-        lines.append(f"Новое время: {format_moment(pending_slot.starts_at, tz)} ({tz.key})")
-        if slot is not None:
-            lines.append(f"Текущее время: {format_moment(slot.starts_at, tz)} ({tz.key})")
-    elif slot is not None:
-        lines.append(f"Время: {format_moment(slot.starts_at, tz)} ({tz.key})")
-    if appointment.comment:
-        lines.append(f"Пожелание: {appointment.comment[:1000]}")
-    if reason:
-        lines.append(f"Причина: {reason[:500]}")
-    return "\n".join(lines)
-
-
-def decision_text(
-    appointment: BookingAppointment,
-    *,
-    slot: BookingSlot | None,
-    tz: ZoneInfo,
-    approved: bool,
-    reason: str | None = None,
-) -> str:
-    """Итог решения для правки карточки: кнопки убираются, статус остаётся в тексте."""
-    title = "✅ Принято" if approved else "❌ Отклонено"
-    lines = [
-        f"{title}: {appointment.client_name}",
-        f"Контакт: {appointment.client_contact or 'не указан'}",
-    ]
     if slot is not None:
         lines.append(f"Время: {format_moment(slot.starts_at, tz)} ({tz.key})")
+    if appointment.amount is not None:
+        lines.append(f"Сумма: {format_money(appointment.amount)} ₽")
+    if appointment.comment:
+        lines.append(f"Пожелание: {appointment.comment[:1000]}")
+    if kind == "paid":
+        lines.append("Чек: принят")
+    if kind == "receipt_needs_review":
+        lines.append("Чек: на ручной проверке — примите его в карточке записи")
     if reason:
         lines.append(f"Причина: {reason[:500]}")
     return "\n".join(lines)
-
-
-def card_keyboard(appointment: BookingAppointment) -> dict:
-    """Кнопки решения по заявке: перенос решается теми же двумя кнопками."""
-    return {
-        "inline_keyboard": [
-            [
-                {
-                    "text": CONFIRM_LABEL,
-                    "callback_data": f"{CALLBACK_PREFIX}:{CALLBACK_APPROVE}:{appointment.id}",
-                },
-                {
-                    "text": DECLINE_LABEL,
-                    "callback_data": f"{CALLBACK_PREFIX}:{CALLBACK_DECLINE}:{appointment.id}",
-                },
-            ]
-        ]
-    }
-
-
-async def _slots(
-    session: AsyncSession, appointment: BookingAppointment
-) -> tuple[BookingSlot | None, BookingSlot | None]:
-    slot = await session.get(BookingSlot, appointment.slot_id)
-    pending_slot = (
-        await session.get(BookingSlot, appointment.pending_slot_id)
-        if appointment.pending_slot_id is not None
-        else None
-    )
-    return slot, pending_slot
 
 
 async def notify_admins(
@@ -271,8 +234,13 @@ async def notify_admins(
     kind: str = "created",
     factory: TelegramClientFactory | None = None,
     reason: str | None = None,
+    receipt: ReceiptFile | None = None,
 ) -> NotifyOutcome:
-    """Отправляет карточку всем `admin_ids`; сбой одного не мешает остальным."""
+    """Отправляет карточку всем `admin_ids`; сбой одного не мешает остальным.
+
+    Кнопок в карточке нет: она рассказывает, что произошло, и требует только
+    внимания. Чек приходит следом отдельным файлом по `file_id`.
+    """
     outcome = NotifyOutcome()
     if not assistant.admin_ids:
         logger.warning("Записи: у ассистента %s не заданы admin_ids", assistant.id)
@@ -282,20 +250,18 @@ async def notify_admins(
     if client is None:
         outcome.failed.append({"chat_id": None, "error": NO_TOKEN_ERROR})
         return outcome
-    slot, pending_slot = await _slots(session, appointment)
+    slot = await session.get(BookingSlot, appointment.slot_id)
     text = card_text(
         assistant,
         appointment,
         kind=kind,
         slot=slot,
-        pending_slot=pending_slot,
         tz=await timezone_for(session, assistant.id),
         reason=reason,
     )
-    markup = card_keyboard(appointment) if kind in {"created", "reschedule", "reminder"} else None
     for admin_id in assistant.admin_ids:
         try:
-            await client.send_message(int(admin_id), text, reply_markup=markup)
+            await client.send_message(int(admin_id), text)
         except Exception as exc:  # Telegram не должен ронять заявку и задачу планировщика
             logger.warning(
                 "Записи: администратор %s не получил карточку заявки %s (ассистент %s): %s",
@@ -310,7 +276,68 @@ async def notify_admins(
             )
             continue
         outcome.delivered.append(int(admin_id))
+        if receipt is not None:
+            await _send_receipt(client, int(admin_id), receipt, appointment.id)
     return outcome
+
+
+async def notify_admins_message(
+    session: AsyncSession,
+    assistant: Assistant,
+    text: str,
+    *,
+    factory: TelegramClientFactory | None = None,
+) -> NotifyOutcome:
+    """Карточка администраторам без заявки: не заполнены реквизиты, сбой инструмента.
+
+    Тот же список адресатов и тот же разбор ошибок, что у карточек записи: сбой одной
+    отправки не мешает остальным и не роняет сценарий клиента.
+    """
+    del session  # карточка не читает данные заявки, сессия — общий интерфейс вызова
+    outcome = NotifyOutcome()
+    if not assistant.admin_ids:
+        logger.warning("Записи: у ассистента %s не заданы admin_ids", assistant.id)
+        outcome.failed.append({"chat_id": None, "error": NO_ADMINS_ERROR})
+        return outcome
+    client = client_for(assistant, factory)
+    if client is None:
+        outcome.failed.append({"chat_id": None, "error": NO_TOKEN_ERROR})
+        return outcome
+    for admin_id in assistant.admin_ids:
+        try:
+            await client.send_message(int(admin_id), text)
+        except Exception as exc:  # Telegram не должен ронять сценарий клиента
+            logger.warning(
+                "Записи: администратор %s не получил карточку (ассистент %s): %s",
+                admin_id,
+                assistant.id,
+                exc,
+                exc_info=True,
+            )
+            outcome.failed.append(
+                {"chat_id": _chat_id(admin_id), "error": str(exc)[:MAX_ERROR_LENGTH]}
+            )
+            continue
+        outcome.delivered.append(int(admin_id))
+    return outcome
+
+
+async def _send_receipt(
+    client: TelegramClient, chat_id: int, receipt: ReceiptFile, appointment_id: UUID
+) -> None:
+    """Пересылает фото или PDF чека администратору: карточка уже ушла."""
+    try:
+        if receipt.is_image:
+            await client.send_photo(chat_id, receipt.file_id)
+        else:
+            await client.send_document(chat_id, receipt.file_id)
+    except Exception:
+        logger.warning(
+            "Записи: чек заявки %s не переслан администратору %s",
+            appointment_id,
+            chat_id,
+            exc_info=True,
+        )
 
 
 def _chat_id(admin_id) -> int | None:
@@ -318,25 +345,6 @@ def _chat_id(admin_id) -> int | None:
         return int(admin_id)
     except (TypeError, ValueError):
         return None
-
-
-async def edit_card(
-    client: TelegramClient, chat_id: int, message_id: int | None, text: str
-) -> bool:
-    """Правит карточку на месте и убирает кнопки; при сбое — `False` для фоллбэка."""
-    if message_id is None:
-        return False
-    try:
-        # Пустая inline-клавиатура убирает кнопки: без поля Telegram их сохраняет.
-        await client.edit_message_text(
-            chat_id, message_id, text, reply_markup={"inline_keyboard": []}
-        )
-    except Exception:
-        logger.warning(
-            "Записи: карточка %s в чате %s не отредактирована", message_id, chat_id, exc_info=True
-        )
-        return False
-    return True
 
 
 def client_chat_id(appointment: BookingAppointment) -> int | None:

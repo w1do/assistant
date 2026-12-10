@@ -23,7 +23,7 @@ from .schemas import (
     AppointmentDetail,
     AppointmentList,
     AppointmentView,
-    DecisionPayload,
+    ReceiptReviewAccept,
     Settings,
     SlotCreate,
     SlotRange,
@@ -182,57 +182,51 @@ async def read_appointment(
     )
 
 
-@router.post("/appointments/{appointment_id}/confirm", response_model=AppointmentView)
-async def confirm_appointment(
-    assistant_id: UUID,
-    appointment_id: UUID,
-    access: WorkspaceAdmin,
-    session: SessionDep,
-) -> AppointmentView:
-    """Подтверждает заявку или запрошенный перенос."""
-    assistant = await _assistant(session, access, assistant_id)
-    appointment = await service.confirm_appointment(
-        session, assistant, appointment_id, actor_user_id=access.user.id
-    )
-    return (await service.appointment_views(session, [appointment]))[0]
-
-
-@router.post("/appointments/{appointment_id}/decline", response_model=AppointmentView)
-async def decline_appointment(
-    assistant_id: UUID,
-    appointment_id: UUID,
-    access: WorkspaceAdmin,
-    session: SessionDep,
-    payload: DecisionPayload | None = None,
-) -> AppointmentView:
-    """Отклоняет заявку: слот освобождается, перенос остаётся на старом времени."""
-    assistant = await _assistant(session, access, assistant_id)
-    appointment = await service.decline_appointment(
-        session,
-        assistant,
-        appointment_id,
-        reason=payload.reason if payload is not None else None,
-        actor_user_id=access.user.id,
-    )
-    return (await service.appointment_views(session, [appointment]))[0]
-
-
 @router.post("/appointments/{appointment_id}/cancel", response_model=AppointmentView)
 async def cancel_appointment(
     assistant_id: UUID,
     appointment_id: UUID,
     access: WorkspaceAdmin,
     session: SessionDep,
-    payload: DecisionPayload | None = None,
 ) -> AppointmentView:
-    """Отменяет заявку админом: оба слота переноса освобождаются."""
+    """Отменяет запись админом: слот освобождается, клиент получает сообщение."""
     assistant = await _assistant(session, access, assistant_id)
     appointment = await service.cancel_appointment(
         session,
         assistant,
         appointment_id,
-        reason=payload.reason if payload is not None else None,
         actor=EventActor.ADMIN,
         actor_user_id=access.user.id,
     )
     return (await service.appointment_views(session, [appointment]))[0]
+
+
+@router.post(
+    "/appointments/{appointment_id}/receipt/accept",
+    response_model=AppointmentDetail,
+)
+async def accept_receipt_review(
+    assistant_id: UUID,
+    appointment_id: UUID,
+    payload: ReceiptReviewAccept,
+    access: WorkspaceAdmin,
+    session: SessionDep,
+) -> AppointmentDetail:
+    """Ручное принятие чека: запись становится боевой, причина обязательна.
+
+    Единственное действие человека и только как исключение: обычный путь — автоматическая
+    проверка чека. Редактору сервер отвечает `403 forbidden`.
+    """
+    assistant = await _assistant(session, access, assistant_id)
+    appointment = await service.accept_receipt_review(
+        session,
+        assistant,
+        appointment_id,
+        reason=payload.reason,
+        actor_user_id=access.user.id,
+    )
+    views = await service.appointment_views(session, [appointment])
+    return AppointmentDetail(
+        **views[0].model_dump(),
+        events=await service.appointment_events(session, appointment.id),
+    )

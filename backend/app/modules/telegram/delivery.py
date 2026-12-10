@@ -10,7 +10,7 @@ from app.core.config import Settings
 from app.core.errors import TelegramError
 from app.modules.assistants.models import Assistant
 from app.modules.chat import repository as chat_repository
-from app.modules.chat.escalation import EscalationOutcome, notify_admins
+from app.modules.chat.escalation import TOOL_FAILURE_REASON, EscalationOutcome, notify_admins
 from app.modules.chat.lead_guard import claims_lead_sent, has_substance, strip_lead_claims
 from app.modules.chat.prompts import (
     HUMAN_TRANSFER_REPEAT_REPLY,
@@ -69,22 +69,26 @@ async def deliver_reply(
             )
 
     if reply.escalated and parts:
+        reason = reply.escalation_reason or "human_request"
         outcome = await notify_admins(
             client=client,
             assistant=assistant,
             bot_user=bot_user,
             question=question,
-            reason=reply.escalation_reason or "human_request",
+            reason=reason,
             cache=cache,
             settings=settings,
         )
+        # Сбой инструментов не перекладывает запись на человека: честный текст ответа
+        # остаётся клиенту при любом исходе уведомления администраторов.
+        tool_failure = reason == TOOL_FAILURE_REASON
         parts[-1] = replace(
             parts[-1],
             text=escalation_reply_text(
                 outcome,
                 notified=parts[-1].text,
-                already=HUMAN_TRANSFER_REPEAT_REPLY,
-                unavailable=HUMAN_TRANSFER_UNAVAILABLE,
+                already=parts[-1].text if tool_failure else HUMAN_TRANSFER_REPEAT_REPLY,
+                unavailable=parts[-1].text if tool_failure else HUMAN_TRANSFER_UNAVAILABLE,
             ),
         )
 

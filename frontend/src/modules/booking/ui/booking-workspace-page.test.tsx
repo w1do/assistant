@@ -92,7 +92,12 @@ const SETTINGS = {
   work_end: '18:00',
   breaks: [],
   horizon_days: 14,
-  pending_reminder_minutes: 30,
+  prepayment_enabled: false,
+  prepayment_amount: 0,
+  payment_details: '',
+  payment_recipient: '',
+  payment_hold_minutes: 30,
+  receipt_max_attempts: 3,
   client_reminder_enabled: true,
   client_reminder_hours: 2,
   auto_release_enabled: true,
@@ -170,7 +175,7 @@ describe('страница «Записи» проекта', () => {
     expect(assistant).toHaveAttribute('aria-pressed', 'true')
     expect(screen.queryByRole('button', { name: 'Бот 1' })).not.toBeInTheDocument()
 
-    expect(await screen.findByText('Ожидают подтверждения')).toBeInTheDocument()
+    expect(await screen.findByText('Ждут оплату')).toBeInTheDocument()
     expect(screen.getByRole('link', { name: 'Настройки графика' })).toHaveAttribute(
       'href',
       '/workspaces/w1/assistants/a2?tab=modules',

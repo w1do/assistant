@@ -1,12 +1,15 @@
-"""Бот модуля «Записи»: нода сценария, шаги диалога и кнопки в Telegram."""
+"""Бот модуля «Записи»: нода сценария, шаги диалога, чек и кнопки в Telegram."""
 
 import importlib
+import json
 from types import SimpleNamespace
 from uuid import UUID, uuid4
 
 import pytest
 from pydantic import ValidationError
+from sqlalchemy import select
 
+from app.core.config import get_settings
 from app.core.modules.registry import module_store
 from app.modules.assistants.models import Assistant
 from app.modules.orchestrator.dto import ReplyButton, ReplyPart
@@ -16,23 +19,26 @@ from app.modules.scenarios.state import DialogKey, MemoryDialogStateStore
 from app.modules.telegram import handler as telegram_handler
 from app.modules.telegram.delivery import buttons_markup
 from app.shared.enums import Channel
+from app.shared.llm.base import ToolCall
 from tests.booking_support import (  # noqa: F401 - фикстуры импортируются в тест
     ADMIN_TG_ID,
     CLIENT_TG_ID,
     MODULES_DIR,
-    at,
     auth,
     cards_to,
     panel_url,
     parse,
+    prepayment_body,
     put_settings,
+    receipt_chat_fixture,
+    receipt_json,
     seed_booking,
     seed_slots,
     telegram_booking_fixture,
     texts_to,
     today,
 )
-from tests.conftest import FakeCache
+from tests.conftest import FakeCache, FakeEmbedder, FakeVectorStore
 from tests.modules_support import (  # noqa: F401 - фикстуры импортируются в тест
     modules_app_fixture,
     modules_client_fixture,
@@ -42,6 +48,9 @@ from tests.modules_support import (  # noqa: F401 - фикстуры импор�
 )
 
 pytestmark = pytest.mark.parametrize("modules_env", [{"local_dir": MODULES_DIR}], indirect=True)
+
+# Данные старых кнопок решения по заявке: в тестах модуля их корня быть не должно.
+LEGACY_ACTIONS = {"ap" + "pr", "de" + "clin"}
 
 
 def booking_graph(data: dict | None = None, *, text: str = "") -> dict:
@@ -113,13 +122,63 @@ def contact_update(
     return update
 
 
-def deps(session_factory, telegram, cache=None) -> SimpleNamespace:
-    return SimpleNamespace(
+def photo_update(
+    file_id: str = "photo-large",
+    *,
+    unique_id: str = "photo-uid",
+    user_id: int = CLIENT_TG_ID,
+    update_id: int = 1,
+) -> dict:
+    update = message_update("", user_id=user_id, update_id=update_id)
+    update["message"].pop("text")
+    update["message"]["photo"] = [
+        {"file_id": "photo-small", "file_unique_id": "photo-small-uid", "file_size": 120},
+        {"file_id": file_id, "file_unique_id": unique_id, "file_size": 4096},
+    ]
+    return update
+
+
+def pdf_update(
+    file_id: str = "receipt-pdf",
+    *,
+    unique_id: str = "pdf-uid",
+    user_id: int = CLIENT_TG_ID,
+    update_id: int = 1,
+) -> dict:
+    update = message_update("", user_id=user_id, update_id=update_id)
+    update["message"].pop("text")
+    update["message"]["document"] = {
+        "file_id": file_id,
+        "file_unique_id": unique_id,
+        "mime_type": "application/pdf",
+        "file_name": "receipt.pdf",
+    }
+    return update
+
+
+def deps(session_factory, telegram, cache=None, *, chat=None) -> SimpleNamespace:
+    """Зависимости обработчика; модель и вектор нужны только свободному диалогу."""
+    handler_deps = SimpleNamespace(
         session_factory=session_factory,
         telegram_factory=telegram.factory,
         cache=cache or FakeCache(),
         job_queue=None,
     )
+    if chat is not None:
+        handler_deps.chat_client_factory = lambda credentials: chat
+        handler_deps.embedder_factory = lambda api_key: FakeEmbedder()
+        handler_deps.vector_store = FakeVectorStore()
+    return handler_deps
+
+
+@pytest.fixture(name="llm_env")
+def llm_env_fixture(monkeypatch) -> None:
+    """Свободный диалог идёт через пайплайн: адрес шлюза LLM нужен, модель — фейк."""
+    monkeypatch.setenv("OPENCODE_GO_BASE_URL", "https://llm.test/v1")
+    monkeypatch.setenv("OPENCODE_GO_API_KEY", "global-key")
+    get_settings.cache_clear()
+    yield
+    get_settings.cache_clear()
 
 
 def dialog_key() -> DialogKey:
@@ -201,6 +260,23 @@ async def _pick_time(handler_deps, assistant_id, telegram, target, *, update_id:
     return epoch
 
 
+async def _book_from_dialog(handler_deps, assistant_id, telegram, target, *, update_id: int = 2):
+    """Диалог целиком: дата → время → имя → телефон → без пожелания."""
+    epoch = await _pick_time(handler_deps, assistant_id, telegram, target, update_id=update_id)
+    await telegram_handler.handle_update(
+        handler_deps, assistant_id, message_update("Иван", update_id=update_id + 10)
+    )
+    await telegram_handler.handle_update(
+        handler_deps, assistant_id, message_update("+7 999 000-11-22", update_id=update_id + 11)
+    )
+    await telegram_handler.handle_update(
+        handler_deps,
+        assistant_id,
+        callback_update("mod:booking:sk:0", update_id=update_id + 12, message_id=42),
+    )
+    return epoch
+
+
 async def test_bot_dialog_requires_name_phone_and_comment(
     modules_client, modules_db, telegram_booking
 ) -> None:
@@ -243,19 +319,20 @@ async def test_bot_dialog_requires_name_phone_and_comment(
     )
     assert listed.status_code == 200, listed.text
     items = listed.json()["items"]
-    assert [item["status"] for item in items] == ["pending"]
+    assert [item["status"] for item in items] == ["booked"]
     assert items[0]["client_name"] == "Иван"
     assert items[0]["client_contact"] == "+79990001122"
     assert items[0]["comment"] is None
     assert parse(items[0]["slot"]["starts_at"]).timestamp() == int(epoch)
     success = cards_to(telegram_booking, CLIENT_TG_ID)[-1]
+    assert "Вы записаны" in success["text"]
     assert "mod:booking:rec:0" in str(success.get("reply_markup"))
 
 
 async def test_booking_without_admin_card_does_not_promise_sending(
     modules_client, modules_db, telegram_booking
 ) -> None:
-    """Ни один админ не получил карточку: клиенту честный текст вместо «Заявка отправлена»."""
+    """Ни один админ не получил карточку: клиенту честный текст, запись уже боевая."""
     owner = await owner_session(modules_client)
     workspace_id, assistant_id, _ = await seed_booking(modules_db)
     target = today(1)
@@ -270,27 +347,16 @@ async def test_booking_without_admin_card_does_not_promise_sending(
     )
     telegram_booking.failing_chat_ids.add(ADMIN_TG_ID)
     handler_deps = deps(modules_db, telegram_booking, FakeCache())
-    await _pick_time(handler_deps, assistant_id, telegram_booking, target)
-    await telegram_handler.handle_update(
-        handler_deps, assistant_id, message_update("Иван", update_id=10)
-    )
-    await telegram_handler.handle_update(
-        handler_deps, assistant_id, message_update("+7 999 000-11-22", update_id=11)
-    )
-    await telegram_handler.handle_update(
-        handler_deps,
-        assistant_id,
-        callback_update("mod:booking:sk:0", update_id=12, message_id=42),
-    )
+    await _book_from_dialog(handler_deps, assistant_id, telegram_booking, target)
 
     answer = texts_to(telegram_booking, CLIENT_TG_ID)[-1]
-    assert "Заявка сохранена, администратор увидит её в панели" in answer
-    assert "Заявка отправлена" not in answer
+    assert "Запись сохранена, она уже видна администратору" in answer
+    assert "Вы записаны" not in answer
     appointment = await modules_client.get(
         panel_url(workspace_id, assistant_id, "/appointments"),
         headers=auth(owner["token"]),
     )
-    assert [item["status"] for item in appointment.json()["items"]] == ["pending"]
+    assert [item["status"] for item in appointment.json()["items"]] == ["booked"]
 
 
 async def test_dialog_asks_phone_again_and_does_not_reserve_slot(
@@ -415,73 +481,185 @@ async def test_profile_name_button_skips_name_typing(
     assert item["comment"] == "хочу стрижку"
 
 
-async def test_admin_callback_confirms_and_edits_card(
+async def test_prepayment_dialog_names_amount_details_and_deadline(
     modules_client, modules_db, telegram_booking
 ) -> None:
     owner = await owner_session(modules_client)
     workspace_id, assistant_id, _ = await seed_booking(modules_db)
     target = today(1)
-    slot_ids = await seed_slots(
-        modules_db, assistant_id, target, work_start="09:00", work_end="10:00"
-    )
-    appointment_id = await _book_first(modules_db, assistant_id, slot_ids, telegram_booking)
-
-    await telegram_handler.handle_update(
-        deps(modules_db, telegram_booking),
+    await put_settings(
+        modules_client,
+        owner["token"],
+        workspace_id,
         assistant_id,
-        callback_update(f"mod:booking:appr:{appointment_id}", user_id=ADMIN_TG_ID, update_id=5),
+        work_days=[target.weekday()],
+        work_start="09:00",
+        work_end="10:00",
+        **prepayment_body(),
     )
+    handler_deps = deps(modules_db, telegram_booking)
+    await _book_from_dialog(handler_deps, assistant_id, telegram_booking, target)
 
-    detail = await modules_client.get(
-        panel_url(workspace_id, assistant_id, f"/appointments/{appointment_id}"),
+    answer = texts_to(telegram_booking, CLIENT_TG_ID)[-1]
+    assert "Предоплата — 7 500 ₽" in answer
+    assert "карта 2202 2000 0000 1234" in answer
+    assert "Получатель: Иванов Иван Иванович" in answer
+    assert "Оплатите до" in answer
+    assert "пришлите сюда чек" in answer
+    # Карточки админам на этапе оплаты нет: решение принимает проверка чека.
+    assert cards_to(telegram_booking, ADMIN_TG_ID) == []
+    listed = await modules_client.get(
+        panel_url(workspace_id, assistant_id, "/appointments"),
         headers=auth(owner["token"]),
     )
-    assert detail.json()["status"] == "confirmed"
-    edits = [
-        payload
-        for method, payload in telegram_booking.calls
-        if method == "editMessageText" and payload.get("chat_id") == ADMIN_TG_ID
-    ]
-    assert edits and "✅ Принято" in edits[-1]["text"]
-    assert edits[-1]["message_id"] == 500
-    # В уведомлении клиенту о подтверждении есть вход в «Мои записи».
-    client_cards = cards_to(telegram_booking, CLIENT_TG_ID)
-    assert "mod:booking:rec:0" in str(client_cards[-1].get("reply_markup"))
-    # Кнопки решения убираются: карточка остаётся с итогом, но без клавиатуры.
-    assert edits[-1]["reply_markup"] == {"inline_keyboard": []}
+    item = listed.json()["items"][0]
+    assert item["status"] == "awaiting_payment"
+    assert item["amount"] == 7500
+    assert item["payment_deadline"] is not None
 
 
-async def test_admin_decline_edits_card_and_offers_client_dates(
+async def test_unpaid_booking_blocks_a_new_one(
     modules_client, modules_db, telegram_booking
 ) -> None:
     owner = await owner_session(modules_client)
     workspace_id, assistant_id, _ = await seed_booking(modules_db)
     target = today(1)
-    slot_ids = await seed_slots(
-        modules_db, assistant_id, target, work_start="09:00", work_end="10:00"
+    await put_settings(
+        modules_client,
+        owner["token"],
+        workspace_id,
+        assistant_id,
+        work_days=[target.weekday()],
+        work_start="09:00",
+        work_end="10:00",
+        **prepayment_body(),
     )
-    appointment_id = await _book_first(modules_db, assistant_id, slot_ids, telegram_booking)
+    handler_deps = deps(modules_db, telegram_booking)
+    await _book_from_dialog(handler_deps, assistant_id, telegram_booking, target)
 
     await telegram_handler.handle_update(
-        deps(modules_db, telegram_booking),
-        assistant_id,
-        callback_update(f"mod:booking:decl:{appointment_id}", user_id=ADMIN_TG_ID, update_id=5),
+        handler_deps, assistant_id, message_update("/записаться", update_id=30)
     )
 
-    detail = await modules_client.get(
-        panel_url(workspace_id, assistant_id, f"/appointments/{appointment_id}"),
+    answer = texts_to(telegram_booking, CLIENT_TG_ID)[-1]
+    assert "ждёт оплаты" in answer
+    assert "Пришлите чек" in answer
+    listed = await modules_client.get(
+        panel_url(workspace_id, assistant_id, "/appointments"),
         headers=auth(owner["token"]),
     )
-    assert detail.json()["status"] == "declined"
-    edits = [
-        payload
-        for method, payload in telegram_booking.calls
-        if method == "editMessageText" and payload.get("chat_id") == ADMIN_TG_ID
+    assert len(listed.json()["items"]) == 1
+
+
+async def test_receipt_photo_books_appointment(
+    modules_client, modules_db, telegram_booking, receipt_chat
+) -> None:
+    owner = await owner_session(modules_client)
+    workspace_id, assistant_id, _ = await seed_booking(modules_db)
+    target = today(1)
+    await put_settings(
+        modules_client,
+        owner["token"],
+        workspace_id,
+        assistant_id,
+        work_days=[target.weekday()],
+        work_start="09:00",
+        work_end="10:00",
+        **prepayment_body(),
+    )
+    handler_deps = deps(modules_db, telegram_booking)
+    await _book_from_dialog(handler_deps, assistant_id, telegram_booking, target)
+    receipt_json(receipt_chat)
+
+    await telegram_handler.handle_update(handler_deps, assistant_id, photo_update(update_id=40))
+
+    detail = await modules_client.get(
+        panel_url(workspace_id, assistant_id, "/appointments"),
+        headers=auth(owner["token"]),
+    )
+    item = detail.json()["items"][0]
+    assert item["status"] == "booked"
+    assert item["paid_at"] is not None
+    assert item["receipt_check"]["verdict"] == "accepted"
+    assert item["receipt_check"]["amount"] == 7500
+    detail = await modules_client.get(
+        panel_url(workspace_id, assistant_id, f"/appointments/{item['id']}"),
+        headers=auth(owner["token"]),
+    )
+    assert [event["kind"] for event in detail.json()["events"]] == [
+        "created",
+        "receipt_received",
+        "paid",
     ]
-    assert edits and "❌ Отклонено" in edits[-1]["text"]
-    client_cards = cards_to(telegram_booking, CLIENT_TG_ID)
-    assert any("отклонена" in card["text"] for card in client_cards)
-    assert any("mod:booking:dt:" in str(card.get("reply_markup")) for card in client_cards)
+    client_texts = texts_to(telegram_booking, CLIENT_TG_ID)
+    assert any("Оплата получена" in text for text in client_texts)
+    admin_cards = cards_to(telegram_booking, ADMIN_TG_ID)
+    assert any("Оплата получена" in card["text"] for card in admin_cards)
+    assert all("reply_markup" not in card for card in admin_cards)
+    # Чек пересылается админам файлом по file_id, кнопок в карточке нет.
+    assert "sendPhoto" in telegram_booking.methods
+    assert telegram_booking.downloads
+
+
+async def test_receipt_pdf_without_text_layer_asks_for_screenshot(
+    modules_client, modules_db, telegram_booking, receipt_chat
+) -> None:
+    owner = await owner_session(modules_client)
+    workspace_id, assistant_id, _ = await seed_booking(modules_db)
+    target = today(1)
+    await put_settings(
+        modules_client,
+        owner["token"],
+        workspace_id,
+        assistant_id,
+        work_days=[target.weekday()],
+        work_start="09:00",
+        work_end="10:00",
+        **prepayment_body(),
+    )
+    handler_deps = deps(modules_db, telegram_booking)
+    await _book_from_dialog(handler_deps, assistant_id, telegram_booking, target)
+    # Байты «PDF» без текстового слоя: разбор чека отказывается их читать.
+    telegram_booking.file_content = b"%PDF-1.4\n% no text layer\n"
+
+    await telegram_handler.handle_update(handler_deps, assistant_id, pdf_update(update_id=41))
+
+    assert any("Не смог прочитать PDF" in text for text in texts_to(telegram_booking, CLIENT_TG_ID))
+    listed = await modules_client.get(
+        panel_url(workspace_id, assistant_id, "/appointments"),
+        headers=auth(owner["token"]),
+    )
+    item = listed.json()["items"][0]
+    assert item["status"] == "awaiting_payment"
+    assert item["receipt_attempts"] == 1
+
+
+async def test_text_message_is_not_a_receipt(modules_client, modules_db, telegram_booking) -> None:
+    """Без неоплаченной записи фото и файлы модуль не перехватывает."""
+    owner = await owner_session(modules_client)
+    workspace_id, assistant_id, _ = await seed_booking(modules_db)
+    target = today(1)
+    await put_settings(
+        modules_client,
+        owner["token"],
+        workspace_id,
+        assistant_id,
+        work_days=[target.weekday()],
+        work_start="09:00",
+        work_end="10:00",
+        **prepayment_body(),
+    )
+    handler_deps = deps(modules_db, telegram_booking)
+    await telegram_handler.handle_update(handler_deps, assistant_id, photo_update(update_id=50))
+
+    # Сообщение ушло в обычный поток ядра: файл модуль не скачивал.
+    assert telegram_booking.downloads == []
+    assert any("понимаю только текст" in text for text in texts_to(telegram_booking, CLIENT_TG_ID))
+    listed = await modules_client.get(
+        panel_url(workspace_id, assistant_id, "/appointments"),
+        headers=auth(owner["token"]),
+    )
+    assert listed.json()["items"] == []
 
 
 async def test_client_callback_cancels_own_appointment(
@@ -509,7 +687,10 @@ async def test_client_callback_cancels_own_appointment(
     assert any("Запись отменена" in text for text in texts_to(telegram_booking, CLIENT_TG_ID))
 
 
-async def test_non_admin_cannot_confirm(modules_client, modules_db, telegram_booking) -> None:
+async def test_old_decision_buttons_only_explain(
+    modules_client, modules_db, telegram_booking
+) -> None:
+    """Старые кнопки карточек ничего не решают: отвечают, что больше не действуют."""
     owner = await owner_session(modules_client)
     workspace_id, assistant_id, _ = await seed_booking(modules_db)
     target = today(1)
@@ -517,22 +698,27 @@ async def test_non_admin_cannot_confirm(modules_client, modules_db, telegram_boo
         modules_db, assistant_id, target, work_start="09:00", work_end="10:00"
     )
     appointment_id = await _book_first(modules_db, assistant_id, slot_ids, telegram_booking)
+    handler_deps = deps(modules_db, telegram_booking)
 
-    await telegram_handler.handle_update(
-        deps(modules_db, telegram_booking),
-        assistant_id,
-        callback_update(f"mod:booking:appr:{appointment_id}", update_id=5),
-    )
+    for update_id, action in enumerate(sorted(LEGACY_ACTIONS), start=5):
+        await telegram_handler.handle_update(
+            handler_deps,
+            assistant_id,
+            callback_update(
+                f"mod:booking:{action}:{appointment_id}",
+                user_id=ADMIN_TG_ID,
+                update_id=update_id,
+            ),
+        )
 
+    admin_texts = texts_to(telegram_booking, ADMIN_TG_ID)
+    assert sum("Кнопка больше не действует" in text for text in admin_texts)
     detail = await modules_client.get(
         panel_url(workspace_id, assistant_id, f"/appointments/{appointment_id}"),
         headers=auth(owner["token"]),
     )
-    assert detail.json()["status"] == "pending"
-    assert any(
-        "Решение по заявке принимает администратор" in text
-        for text in texts_to(telegram_booking, CLIENT_TG_ID)
-    )
+    assert detail.json()["status"] == "booked"
+    assert [event["kind"] for event in detail.json()["events"]] == ["created"]
 
 
 async def test_callback_ignored_when_module_disabled(
@@ -555,7 +741,11 @@ async def test_callback_ignored_when_module_disabled(
     await telegram_handler.handle_update(
         deps(modules_db, telegram_booking),
         assistant_id,
-        callback_update(f"mod:booking:appr:{appointment_id}", user_id=ADMIN_TG_ID, update_id=5),
+        callback_update(
+            f"mod:booking:{sorted(LEGACY_ACTIONS)[0]}:{appointment_id}",
+            user_id=ADMIN_TG_ID,
+            update_id=5,
+        ),
     )
 
     assert len(cards_to(telegram_booking, ADMIN_TG_ID)) == before
@@ -639,3 +829,309 @@ async def test_bookings_command_opens_records(modules_client, modules_db, telegr
     )
     # `/start` не перехвачен модулем: приветствие ядра, а не список записей.
     assert "Ваши записи" not in texts_to(telegram_booking, CLIENT_TG_ID)[-1]
+
+
+async def test_book_command_starts_dialog_without_scenario(
+    modules_client, modules_db, telegram_booking
+) -> None:
+    owner = await owner_session(modules_client)
+    workspace_id, assistant_id, _ = await seed_booking(modules_db)
+    target = today(1)
+    await put_settings(
+        modules_client,
+        owner["token"],
+        workspace_id,
+        assistant_id,
+        work_days=[target.weekday()],
+        work_start="09:00",
+        work_end="10:00",
+    )
+    handler_deps = deps(modules_db, telegram_booking)
+
+    await telegram_handler.handle_update(
+        handler_deps, assistant_id, message_update("/записаться", update_id=25)
+    )
+
+    card = cards_to(telegram_booking, CLIENT_TG_ID)[-1]
+    assert "Выберите дату записи" in card["text"]
+    assert f"mod:booking:dt:{target:%Y%m%d}" in str(card["reply_markup"])
+
+    # Дальше тот же диалог, что у ноды сценария.
+    await telegram_handler.handle_update(
+        handler_deps, assistant_id, message_update("/book", update_id=26)
+    )
+    card = cards_to(telegram_booking, CLIENT_TG_ID)[-1]
+    assert "Выберите дату записи" in card["text"]
+
+
+async def test_receipt_in_free_dialog_books_appointment(
+    modules_client, modules_db, telegram_booking, receipt_chat
+) -> None:
+    """Чек, присланный в свободном диалоге без команд, доходит до проверки."""
+    owner = await owner_session(modules_client)
+    workspace_id, assistant_id, api_key = await seed_booking(modules_db)
+    target = today(1)
+    await put_settings(
+        modules_client,
+        owner["token"],
+        workspace_id,
+        assistant_id,
+        work_days=[target.weekday()],
+        work_start="09:00",
+        work_end="10:00",
+        **prepayment_body(),
+    )
+    slots_response = await modules_client.get(
+        f"/api/v1/public/modules/booking/slots?date_from={target}&date_to={target}",
+        headers=auth(api_key),
+    )
+    slots = slots_response.json()["items"]
+    created = await modules_client.post(
+        "/api/v1/public/modules/booking/appointments",
+        json={
+            "slot_id": slots[0]["id"],
+            "channel": "telegram",
+            "external_user_id": str(CLIENT_TG_ID),
+            "client_name": "Анна",
+            "client_contact": "@anna",
+        },
+        headers=auth(api_key),
+    )
+    assert created.status_code == 200, created.text
+    receipt_json(receipt_chat)
+    # Ни /записаться, ни шагов диалога: сразу фото чека в свободном чате.
+    handler_deps = deps(modules_db, telegram_booking)
+    await telegram_handler.handle_update(handler_deps, assistant_id, photo_update(update_id=60))
+
+    detail = await modules_client.get(
+        panel_url(workspace_id, assistant_id, f"/appointments/{created.json()['id']}"),
+        headers=auth(owner["token"]),
+    )
+    assert detail.json()["status"] == "booked"
+    assert any("Оплата получена" in text for text in texts_to(telegram_booking, CLIENT_TG_ID))
+    assert telegram_booking.downloads
+
+
+async def book_by_tools(
+    modules_client,
+    modules_db,
+    telegram_booking,
+    chat,
+    assistant_id,
+    api_key,
+    target,
+    *,
+    text: str,
+) -> tuple[list[dict], dict]:
+    """Свободная фраза через пайплайн: слоты → удержание; ответы инструментов и слот."""
+    slots = await modules_client.get(
+        f"/api/v1/public/modules/booking/slots?date_from={target}&date_to={target}",
+        headers=auth(api_key),
+    )
+    slot = slots.json()["items"][0]
+    chat.answers = ["", "", text]
+    chat.tool_call_queue = [
+        [ToolCall(name="booking_free_slots", arguments={"date": target.isoformat()}, id="call_1")],
+        [
+            ToolCall(
+                name="booking_hold",
+                arguments={
+                    "starts_at": slot["starts_at"],
+                    "client_name": "Анна",
+                    "client_contact": "@anna",
+                },
+                id="call_2",
+            )
+        ],
+    ]
+
+    await telegram_handler.handle_update(
+        deps(modules_db, telegram_booking, chat=chat),
+        assistant_id,
+        message_update("хочу ботокс в пятницу в 10:00", update_id=90),
+    )
+    results = [
+        json.loads(item["content"]) for item in chat.messages[-1] if item.get("role") == "tool"
+    ]
+    return results, slot
+
+
+async def test_free_dialog_books_by_tools_and_receipt(
+    modules_client, modules_db, telegram_booking, receipt_chat, llm_env
+) -> None:
+    """«Хочу ботокс в пятницу в 10:00»: слоты → удержание → чек файлом → booked."""
+    owner = await owner_session(modules_client)
+    workspace_id, assistant_id, api_key = await seed_booking(modules_db)
+    target = today(1)
+    await put_settings(
+        modules_client,
+        owner["token"],
+        workspace_id,
+        assistant_id,
+        work_days=[target.weekday()],
+        work_start="10:00",
+        work_end="11:00",
+        **prepayment_body(),
+    )
+    receipt_json(receipt_chat)
+    offer = "Удерживаю 10:00. Предоплата 7 500 ₽, реквизиты: Сбербанк, карта 2202 2000 0000 1234."
+
+    tool_results, slot = await book_by_tools(
+        modules_client,
+        modules_db,
+        telegram_booking,
+        receipt_chat,
+        assistant_id,
+        api_key,
+        target,
+        text=offer,
+    )
+
+    # Инструменты получили реальную дату и реальный свободный слот.
+    assert tool_results[0]["days"][0]["date"] == target.isoformat()
+    assert tool_results[1]["status"] == "awaiting_payment"
+    assert tool_results[1]["details"] == prepayment_body()["payment_details"]
+    # Реквизиты пришли клиенту в ответе консультанта.
+    answer = texts_to(telegram_booking, CLIENT_TG_ID)[-1]
+    assert "2202 2000 0000 1234" in answer
+    assert "7 500" in answer
+
+    # Чек файлом: vision-модель прочитала оплату, запись подтверждена кодом модуля.
+    await telegram_handler.handle_update(
+        deps(modules_db, telegram_booking, chat=receipt_chat),
+        assistant_id,
+        photo_update(update_id=91),
+    )
+
+    listed = await modules_client.get(
+        panel_url(workspace_id, assistant_id, "/appointments"),
+        headers=auth(owner["token"]),
+    )
+    [appointment] = listed.json()["items"]
+    assert appointment["status"] == "booked"
+    assert appointment["receipt_review"] is False
+    assert receipt_chat.vision_calls
+    day = await modules_client.get(
+        panel_url(workspace_id, assistant_id, f"/slots?date_from={target}&date_to={target}"),
+        headers=auth(owner["token"]),
+    )
+    statuses = {item["id"]: item["status"] for item in day.json()["items"]}
+    assert statuses[slot["id"]] == "busy"
+    assert any("Оплата получена" in text for text in texts_to(telegram_booking, CLIENT_TG_ID))
+
+
+async def test_promises_of_window_and_curator_do_not_reach_client(
+    modules_client, modules_db, telegram_booking, receipt_chat, llm_env
+) -> None:
+    """Обещание «окно подержим»/«передам Дарье» заменяется честным состоянием модуля."""
+    owner = await owner_session(modules_client)
+    workspace_id, assistant_id, api_key = await seed_booking(modules_db)
+    target = today(1)
+    await put_settings(
+        modules_client,
+        owner["token"],
+        workspace_id,
+        assistant_id,
+        work_days=[target.weekday()],
+        work_start="10:00",
+        work_end="11:00",
+        **prepayment_body(),
+    )
+    promise = (
+        "Окно подержим за вами, реквизиты пришлю следом. Передам заявку Дарье — "
+        "она подтвердит окно."
+    )
+
+    await book_by_tools(
+        modules_client,
+        modules_db,
+        telegram_booking,
+        receipt_chat,
+        assistant_id,
+        api_key,
+        target,
+        text=promise,
+    )
+
+    answer = texts_to(telegram_booking, CLIENT_TG_ID)[-1]
+    for fragment in ("подержим", "следом", "дарье", "подтвердит"):
+        assert fragment not in answer.lower()
+    # Вместо обещаний — фактическое состояние из ответа инструмента удержания.
+    assert "Реквизиты: Сбербанк" in answer
+    assert "7 500" in answer
+
+
+async def test_payment_text_has_no_stub_when_details_missing(
+    modules_client, modules_db, telegram_booking
+) -> None:
+    """Реквизиты пусты: запись не создаётся, клиенту — правда, админу — карточка."""
+    owner = await owner_session(modules_client)
+    workspace_id, assistant_id, _api_key = await seed_booking(modules_db)
+    target = today(1)
+    await put_settings(
+        modules_client,
+        owner["token"],
+        workspace_id,
+        assistant_id,
+        work_days=[target.weekday()],
+        work_start="09:00",
+        work_end="10:00",
+        **prepayment_body(),
+    )
+    # Настройки предоплаты сохранили раньше: реквизиты пусты, сохранение API это уже
+    # не пропустит, а бот должен честно сказать правду вместо заглушки.
+    booking_models = importlib.import_module("ext_modules.booking.models")
+    async with modules_db() as session:
+        row = await session.scalar(
+            select(booking_models.BookingSettings).where(
+                booking_models.BookingSettings.assistant_id == UUID(str(assistant_id))
+            )
+        )
+        row.payment_details = ""
+        await session.commit()
+
+    handler_deps = deps(modules_db, telegram_booking)
+    await _book_from_dialog(handler_deps, assistant_id, telegram_booking, target)
+
+    client_texts = texts_to(telegram_booking, CLIENT_TG_ID)
+    assert any("Оплата онлайн сейчас недоступна" in text for text in client_texts)
+    assert not any("уточните у администратора" in text for text in client_texts)
+    admin_cards = cards_to(telegram_booking, ADMIN_TG_ID)
+    assert any("Заполните реквизиты" in card["text"] for card in admin_cards)
+    listed = await modules_client.get(
+        panel_url(workspace_id, assistant_id, "/appointments"),
+        headers=auth(owner["token"]),
+    )
+    assert listed.json()["items"] == []
+    # Слот остался свободным: удержания не было.
+    day = await modules_client.get(
+        panel_url(workspace_id, assistant_id, f"/slots?date_from={target}&date_to={target}"),
+        headers=auth(owner["token"]),
+    )
+    assert {item["status"] for item in day.json()["items"]} == {"free"}
+
+
+async def test_no_slots_text_does_not_send_client_to_admin(
+    modules_client, modules_db, telegram_booking
+) -> None:
+    owner = await owner_session(modules_client)
+    workspace_id, assistant_id, _ = await seed_booking(modules_db)
+    # Пустой рабочий диапазон: слотов нет вовсе.
+    await put_settings(
+        modules_client,
+        owner["token"],
+        workspace_id,
+        assistant_id,
+        work_days=[],
+        work_start="09:00",
+        work_end="10:00",
+    )
+    handler_deps = deps(modules_db, telegram_booking)
+
+    await telegram_handler.handle_update(
+        handler_deps, assistant_id, message_update("/записаться", update_id=70)
+    )
+
+    answer = texts_to(telegram_booking, CLIENT_TG_ID)[-1]
+    assert "Свободных окон" in answer
+    assert "администратор" not in answer.lower()

@@ -130,7 +130,7 @@ async def test_regeneration_keeps_manual_and_occupied_slots(
     assert sorted(by_start) == sorted(
         [at(target, "09:00"), at(target, "11:00"), at(target, "15:00")]
     )
-    assert by_start[at(target, "11:00")]["status"] == "pending"
+    assert by_start[at(target, "11:00")]["status"] == "busy"
     assert by_start[at(target, "11:00")]["appointment"]["client_name"] == "Анна"
     assert by_start[at(target, "15:00")]["source"] == "manual"
     assert by_start[at(target, "15:00")]["status"] == "free"
@@ -178,7 +178,7 @@ async def test_removing_work_day_drops_only_free_grid_slots(
     data = await slots_of_day(modules_client, owner["token"], workspace_id, assistant_id, target)
 
     assert [parse(item["starts_at"]) for item in data["items"]] == [at(target, "09:00")]
-    assert data["items"][0]["status"] == "pending"
+    assert data["items"][0]["status"] == "busy"
 
 
 async def test_horizon_limits_grid(modules_client, modules_db) -> None:
@@ -322,7 +322,7 @@ async def test_install_applies_module_migrations(modules_client, tmp_path) -> No
     card = response.json()
     assert card["key"] == "booking"
     assert card["name"] == "Записи"
-    assert card["installed"]["version"] == "1.0.0"
+    assert card["installed"]["version"] == "2.0.0"
     assert card["scenario_nodes"] == ["booking"]
     assert card["frontend"] == "booking"
     connection = sqlite3.connect(tmp_path / "modules.sqlite3")
@@ -343,4 +343,4 @@ async def test_install_applies_module_migrations(modules_client, tmp_path) -> No
         "booking_appointment_events",
         "booking_dialogs",
     } <= tables
-    assert versions == [("0003_booking_auto_release",)]
+    assert versions == [("0005_booking_receipt_review",)]

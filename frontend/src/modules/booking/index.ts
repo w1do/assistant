@@ -42,7 +42,7 @@ export const bookingModule: FrontendModule = {
       createData: () => ({
         title: 'Записаться',
         ask_contact: true,
-        success_text: 'Заявка отправлена, ждите подтверждения',
+        success_text: 'Почти готово! Оплатите предоплату по реквизитам и пришлите чек сюда.',
       }),
       palette: {
         icon: CalendarClock,

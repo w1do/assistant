@@ -1,9 +1,18 @@
-import { CalendarClock, Loader2, MessageSquare, Phone, UserRound } from 'lucide-react'
+import {
+  CalendarClock,
+  Loader2,
+  MessageSquare,
+  Phone,
+  ReceiptText,
+  ShieldCheck,
+  UserRound,
+} from 'lucide-react'
 import { useState } from 'react'
 import { toast } from 'sonner'
 
 import { getErrorMessage } from '@/shared/api/errors'
 import { cn } from '@/shared/lib/cn'
+import { MINOR_PER_RUBLE, formatMoney } from '@/shared/lib/money'
 import { Badge } from '@/shared/ui/badge'
 import { Button } from '@/shared/ui/button'
 import {
@@ -19,15 +28,17 @@ import { Label } from '@/shared/ui/label'
 import { Skeleton } from '@/shared/ui/skeleton'
 import { Textarea } from '@/shared/ui/textarea'
 
-import { useAppointmentAction, useBookingAppointment } from '../hooks'
+import { useAcceptReceiptReview, useBookingAppointment, useCancelAppointment } from '../hooks'
 import {
   appointmentActorLabels,
   appointmentEventLabels,
   appointmentStatusLabels,
+  canAcceptReceipt,
+  canCancelAppointment,
   channelLabel,
-  isAppointmentPending,
   type AppointmentDetail,
   type AppointmentEvent,
+  type ReceiptCheck,
 } from '../model/types'
 import { formatDateTimeInZone, formatSlotRange } from '../model/week'
 import { appointmentStatusStyles } from './status-styles'
@@ -52,6 +63,152 @@ function payloadReason(payload: unknown): string | null {
   }
 
   return null
+}
+
+/** Сумма записи приходит в рублях, формат денег в панели — в минорных единицах. */
+function formatAmount(rubles: number): string {
+  return formatMoney(rubles * MINOR_PER_RUBLE)
+}
+
+/** Строка «подпись — значение» в блоке предоплаты. */
+function PaymentRow({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5">
+      <dt className="text-[11px] text-muted-foreground">{label}</dt>
+      <dd className="text-xs text-foreground">{value}</dd>
+    </div>
+  )
+}
+
+function ReceiptResult({
+  receiptCheck,
+  timezone,
+}: {
+  receiptCheck: ReceiptCheck
+  timezone: string
+}) {
+  const accepted = receiptCheck.verdict === 'accepted'
+
+  return (
+    <div
+      className={cn(
+        'mt-2 rounded-xl border p-2.5 text-xs',
+        accepted
+          ? 'border-success/25 bg-success/[0.07]'
+          : 'border-destructive/25 bg-destructive/[0.07]',
+      )}
+    >
+      <p className="flex items-center gap-1.5 font-medium text-foreground">
+        <ReceiptText className="size-3.5" aria-hidden />
+        Проверка чека: {accepted ? 'чек принят' : 'чек не принят'}
+      </p>
+      <dl className="mt-1.5 space-y-0.5">
+        {receiptCheck.reason ? <PaymentRow label="Причина" value={receiptCheck.reason} /> : null}
+        {receiptCheck.amount !== null ? (
+          <PaymentRow label="Сумма в чеке" value={formatAmount(receiptCheck.amount)} />
+        ) : null}
+        {receiptCheck.recipient ? (
+          <PaymentRow label="Получатель в чеке" value={receiptCheck.recipient} />
+        ) : null}
+        {receiptCheck.paidAt ? (
+          <PaymentRow
+            label="Дата оплаты"
+            value={formatDateTimeInZone(receiptCheck.paidAt, timezone)}
+          />
+        ) : null}
+        <PaymentRow
+          label="Проверен"
+          value={formatDateTimeInZone(receiptCheck.checkedAt, timezone)}
+        />
+      </dl>
+    </div>
+  )
+}
+
+interface ReceiptReviewDialogProps {
+  workspaceId: string
+  assistantId: string
+  appointmentId: string
+  open: boolean
+  onOpenChange: (open: boolean) => void
+}
+
+/** Ручное принятие чека: причина обязательна, она попадает в журнал записи. */
+function ReceiptReviewDialog({
+  workspaceId,
+  assistantId,
+  appointmentId,
+  open,
+  onOpenChange,
+}: ReceiptReviewDialogProps) {
+  const [reason, setReason] = useState('')
+  const acceptMutation = useAcceptReceiptReview(workspaceId, assistantId)
+  const trimmed = reason.trim()
+
+  const handleAccept = async () => {
+    if (!trimmed) {
+      return
+    }
+
+    try {
+      await acceptMutation.mutateAsync({ appointmentId, reason: trimmed })
+      toast.success('Чек принят вручную', {
+        description: 'Запись подтверждена, клиент получил уведомление',
+      })
+      setReason('')
+      onOpenChange(false)
+    } catch (error) {
+      toast.error('Не удалось принять чек', { description: getErrorMessage(error) })
+    }
+  }
+
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={(nextOpen) => {
+        if (!nextOpen) {
+          setReason('')
+        }
+        onOpenChange(nextOpen)
+      }}
+    >
+      <DialogContent className="glass-panel gap-4 border-white/12 sm:max-w-md">
+        <DialogHeader className="gap-2">
+          <DialogTitle>Принять чек вручную</DialogTitle>
+          <DialogDescription className="leading-relaxed">
+            Запись станет подтверждённой, слот — занятым, клиент получит уведомление.
+            Причина нужна для журнала: по ней видно, почему чек приняли без автопроверки.
+          </DialogDescription>
+        </DialogHeader>
+
+        <div className="space-y-2">
+          <Label htmlFor="receipt-review-reason">Причина</Label>
+          <Textarea
+            id="receipt-review-reason"
+            value={reason}
+            maxLength={500}
+            placeholder="Например: сумма и получатель сверены вручную по чеку"
+            onChange={(event) => setReason(event.target.value)}
+          />
+          <FieldHint>Причина обязательна: без неё сервер отклонит принятие чека.</FieldHint>
+        </div>
+
+        <DialogFooter className="gap-2">
+          <Button type="button" variant="ghost" onClick={() => onOpenChange(false)}>
+            Отмена
+          </Button>
+          <Button
+            type="button"
+            disabled={!trimmed || acceptMutation.isPending}
+            onClick={() => void handleAccept()}
+          >
+            {acceptMutation.isPending ? <Loader2 className="animate-spin" /> : null}
+            Принять чек
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  )
 }
 
 function EventRow({ event, timezone }: { event: AppointmentEvent; timezone: string }) {
@@ -84,33 +241,15 @@ function AppointmentBody({
   canEdit,
   appointment,
 }: AppointmentBodyProps) {
-  const actionMutation = useAppointmentAction(workspaceId, assistantId)
-  const [declineOpen, setDeclineOpen] = useState(false)
-  const [reason, setReason] = useState('')
-  const pending = isAppointmentPending(appointment.status)
-  const canAct = canEdit && pending
+  const cancelMutation = useCancelAppointment(workspaceId, assistantId)
+  const [reviewOpen, setReviewOpen] = useState(false)
 
-  const run = async (action: 'confirm' | 'decline' | 'cancel', withReason?: string) => {
+  const handleCancel = async () => {
     try {
-      await actionMutation.mutateAsync({
-        appointmentId: appointment.id,
-        action,
-        reason: withReason,
-      })
-      setDeclineOpen(false)
-      setReason('')
-      toast.success(
-        action === 'confirm'
-          ? 'Заявка подтверждена'
-          : action === 'decline'
-            ? 'Заявка отклонена'
-            : 'Запись отменена',
-        {
-          description: action === 'confirm' ? 'Клиент получит уведомление' : 'Слот снова свободен',
-        },
-      )
+      await cancelMutation.mutateAsync({ appointmentId: appointment.id })
+      toast.success('Запись отменена', { description: 'Слот снова свободен' })
     } catch (error) {
-      toast.error('Не удалось изменить заявку', { description: getErrorMessage(error) })
+      toast.error('Не удалось отменить запись', { description: getErrorMessage(error) })
     }
   }
 
@@ -126,6 +265,14 @@ function AppointmentBody({
         >
           {appointmentStatusLabels[appointment.status]}
         </Badge>
+        {appointment.receiptReview ? (
+          <Badge
+            variant="outline"
+            className="rounded-full border-warning/35 bg-warning/12 px-2.5 py-0.5 text-[11px] text-warning"
+          >
+            Чек на проверке
+          </Badge>
+        ) : null}
         <span className="text-[11px] text-muted-foreground">
           создана {formatDateTimeInZone(appointment.createdAt, timezone)}
         </span>
@@ -160,23 +307,6 @@ function AppointmentBody({
           </div>
         </div>
 
-        {appointment.pendingSlot ? (
-          <div className="rounded-xl border border-warning/25 bg-warning/[0.07] p-2.5 text-xs">
-            <p className="font-medium text-foreground">Запрошен перенос</p>
-            <p className="mt-1 text-muted-foreground">
-              Было: {formatSlotRange(appointment.slot.startsAt, appointment.slot.endsAt, timezone)}
-            </p>
-            <p className="text-muted-foreground">
-              Станет:{' '}
-              {formatSlotRange(
-                appointment.pendingSlot.startsAt,
-                appointment.pendingSlot.endsAt,
-                timezone,
-              )}
-            </p>
-          </div>
-        ) : null}
-
         <div className="flex items-start gap-2">
           <MessageSquare className="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden />
           <div>
@@ -187,6 +317,60 @@ function AppointmentBody({
           </div>
         </div>
       </dl>
+
+      {appointment.amount !== null || appointment.receiptCheck ? (
+        <div className="rounded-xl border border-white/10 bg-white/[0.03] p-3">
+          <p className="flex items-center gap-1.5 text-[11px] font-medium tracking-wide text-muted-foreground uppercase">
+            <ReceiptText className="size-3.5" aria-hidden />
+            Предоплата
+          </p>
+          <dl className="mt-2 space-y-1">
+            <PaymentRow
+              label="Сумма"
+              value={appointment.amount === null ? '—' : formatAmount(appointment.amount)}
+            />
+            <PaymentRow
+              label="Оплатить до"
+              value={
+                appointment.paymentDeadline
+                  ? formatDateTimeInZone(appointment.paymentDeadline, timezone)
+                  : '—'
+              }
+            />
+            <PaymentRow
+              label="Оплачено"
+              value={appointment.paidAt ? formatDateTimeInZone(appointment.paidAt, timezone) : '—'}
+            />
+            <PaymentRow label="Попыток с чеком" value={String(appointment.receiptAttempts)} />
+          </dl>
+          {appointment.receiptCheck ? (
+            <ReceiptResult receiptCheck={appointment.receiptCheck} timezone={timezone} />
+          ) : null}
+        </div>
+      ) : null}
+
+      {appointment.receiptReview ? (
+        <div className="rounded-xl border border-warning/30 bg-warning/[0.07] p-3">
+          <p className="flex items-center gap-1.5 text-[11px] font-medium tracking-wide text-warning uppercase">
+            <ShieldCheck className="size-3.5" aria-hidden />
+            Чек на проверке
+          </p>
+          <p className="mt-1.5 text-xs text-muted-foreground">
+            Автопроверка не смогла разобрать чек, поэтому запись пока не подтверждена.
+            Проверьте чек и примите его вручную — причина попадёт в журнал записи.
+          </p>
+          {canEdit ? (
+            <Button
+              type="button"
+              variant="outline"
+              className="mt-2.5 w-full"
+              onClick={() => setReviewOpen(true)}
+            >
+              Принять чек вручную
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
 
       <div>
         <p className="text-[11px] font-medium tracking-wide text-muted-foreground uppercase">
@@ -203,72 +387,15 @@ function AppointmentBody({
         )}
       </div>
 
-      {declineOpen ? (
-        <div className="space-y-2 rounded-xl border border-white/10 bg-white/[0.03] p-3">
-          <Label htmlFor="booking-decline-reason">Причина отказа</Label>
-          <Textarea
-            id="booking-decline-reason"
-            className="min-h-20"
-            value={reason}
-            placeholder="Например: это время занято другой записью"
-            onChange={(event) => setReason(event.target.value)}
-          />
-          <FieldHint className="mt-0">
-            Клиент увидит причину в уведомлении. Поле можно оставить пустым.
-          </FieldHint>
-          <div className="flex flex-wrap gap-2">
-            <Button
-              type="button"
-              variant="destructive"
-              size="sm"
-              disabled={actionMutation.isPending}
-              onClick={() => void run('decline', reason)}
-            >
-              {actionMutation.isPending ? <Loader2 className="animate-spin" /> : null}
-              Отправить отказ
-            </Button>
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              disabled={actionMutation.isPending}
-              onClick={() => setDeclineOpen(false)}
-            >
-              Назад
-            </Button>
-          </div>
-        </div>
-      ) : null}
-
       <DialogFooter className="gap-2">
-        {canAct && !declineOpen ? (
-          <>
-            <Button
-              type="button"
-              variant="outline"
-              disabled={actionMutation.isPending}
-              onClick={() => setDeclineOpen(true)}
-            >
-              Отклонить
-            </Button>
-            <Button
-              type="button"
-              disabled={actionMutation.isPending}
-              onClick={() => void run('confirm')}
-            >
-              {actionMutation.isPending ? <Loader2 className="animate-spin" /> : null}
-              Подтвердить
-            </Button>
-          </>
-        ) : null}
-
-        {canEdit && appointment.status === 'confirmed' ? (
+        {canEdit && canCancelAppointment(appointment.status) ? (
           <Button
             type="button"
             variant="destructive"
-            disabled={actionMutation.isPending}
-            onClick={() => void run('cancel')}
+            disabled={cancelMutation.isPending}
+            onClick={() => void handleCancel()}
           >
+            {cancelMutation.isPending ? <Loader2 className="animate-spin" /> : null}
             Отменить запись
           </Button>
         ) : null}
@@ -279,11 +406,19 @@ function AppointmentBody({
           </p>
         ) : null}
       </DialogFooter>
+
+      <ReceiptReviewDialog
+        workspaceId={workspaceId}
+        assistantId={assistantId}
+        appointmentId={appointment.id}
+        open={reviewOpen && canAcceptReceipt(appointment)}
+        onOpenChange={setReviewOpen}
+      />
     </div>
   )
 }
 
-/** Карточка заявки: клиент, канал, слот, история событий и решения администратора. */
+/** Карточка записи: клиент, слот, предоплата с проверкой чека и история событий. */
 export function AppointmentCard({
   workspaceId,
   assistantId,

@@ -8,7 +8,7 @@ from typing import Any
 import httpx
 
 from app.core.config import get_settings
-from app.core.errors import InvalidBotTokenError, TelegramError
+from app.core.errors import FileTooLargeError, InvalidBotTokenError, TelegramError
 from app.modules.telegram.formatting import (
     html_to_plain,
     markdown_to_telegram_html,
@@ -21,6 +21,8 @@ RETRYABLE_STATUSES = {429, 500, 502, 503, 504}
 MAX_ATTEMPTS = 3
 DEFAULT_RETRY_SECONDS = 1.0
 MAX_RETRY_SECONDS = 5.0
+# Потолок скачивания: чек или скриншот укладываются, а бот не тянет гигабайты.
+DEFAULT_MAX_FILE_BYTES = 10 * 1024 * 1024
 PARSE_ENTITIES_MARKER = "can't parse entities"
 
 
@@ -277,3 +279,95 @@ class TelegramClient:
 
     async def send_chat_action(self, chat_id: int, action: str = "typing") -> dict[str, Any]:
         return await self._call("sendChatAction", {"chat_id": chat_id, "action": action})
+
+    async def get_file(self, file_id: str) -> dict[str, Any]:
+        """Метаданные файла по `file_id`: `file_path` для скачивания и `file_size`."""
+        result = await self._call("getFile", {"file_id": file_id})
+        return result if isinstance(result, dict) else {}
+
+    async def download_file(
+        self, file_path: str, *, max_bytes: int = DEFAULT_MAX_FILE_BYTES
+    ) -> bytes:
+        """Скачивает файл бота по `file_path` из `get_file`.
+
+        Размер проверяется после загрузки: Bot API не отдаёт поток частями, а файл
+        больше `max_bytes` бесполезен вызывающему — это доменная ошибка.
+        """
+        url = f"{self._base_url}/file/bot{self._token}/{file_path.lstrip('/')}"
+        for attempt in range(1, MAX_ATTEMPTS + 1):
+            try:
+                if self._http_client is not None:
+                    response = await self._http_client.get(url, timeout=self._timeout)
+                else:
+                    async with httpx.AsyncClient(timeout=self._timeout) as client:
+                        response = await client.get(url)
+            except httpx.HTTPError:
+                logger.warning("Telegram API: сетевая ошибка при скачивании файла")
+                if attempt == MAX_ATTEMPTS:
+                    raise TelegramError() from None
+                await asyncio.sleep(DEFAULT_RETRY_SECONDS)
+                continue
+
+            if response.status_code == 200:
+                content = response.content
+                if len(content) > max_bytes:
+                    raise FileTooLargeError(_too_large_message(max_bytes))
+                return content
+
+            data = self._parse(response)
+            description = str(data.get("description", ""))
+            if "unauthorized" in description.lower():
+                raise InvalidBotTokenError() from None
+            if response.status_code in RETRYABLE_STATUSES and attempt < MAX_ATTEMPTS:
+                delay = self._retry_delay(response, data)
+                logger.warning(
+                    "Telegram API: скачивание файла, статус %s, повтор через %.1f с",
+                    response.status_code,
+                    delay,
+                )
+                await asyncio.sleep(delay)
+                continue
+            logger.warning(
+                "Telegram API: скачивание файла завершилось статусом %s", response.status_code
+            )
+            raise TelegramError(description[:300] or None) from None
+        raise TelegramError()
+
+    async def send_photo(
+        self,
+        chat_id: int,
+        photo: str,
+        *,
+        caption: str | None = None,
+        reply_markup: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Отправляет фото по `file_id`; подпись уходит как есть, без разметки."""
+        payload: dict[str, Any] = {"chat_id": chat_id, "photo": photo}
+        if caption:
+            payload["caption"] = caption
+        if reply_markup is not None:
+            payload["reply_markup"] = reply_markup
+        result = await self._call("sendPhoto", payload)
+        return result if isinstance(result, dict) else {}
+
+    async def send_document(
+        self,
+        chat_id: int,
+        document: str,
+        *,
+        caption: str | None = None,
+        reply_markup: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Отправляет документ по `file_id`; подпись уходит как есть, без разметки."""
+        payload: dict[str, Any] = {"chat_id": chat_id, "document": document}
+        if caption:
+            payload["caption"] = caption
+        if reply_markup is not None:
+            payload["reply_markup"] = reply_markup
+        result = await self._call("sendDocument", payload)
+        return result if isinstance(result, dict) else {}
+
+
+def _too_large_message(max_bytes: int) -> str:
+    """Текст ошибки размера: лимит в мегабайтах, а не в байтах."""
+    return f"Файл больше {max_bytes // (1024 * 1024)} МБ — отправьте файл поменьше"

@@ -35,17 +35,18 @@ DEFAULT_WORK_DAYS = (0, 1, 2, 3, 4)
 DEFAULT_WORK_START = "09:00"
 DEFAULT_WORK_END = "18:00"
 DEFAULT_HORIZON_DAYS = 14
-DEFAULT_PENDING_REMINDER_MINUTES = 30
+DEFAULT_PAYMENT_HOLD_MINUTES = 30
+DEFAULT_RECEIPT_MAX_ATTEMPTS = 3
 DEFAULT_CLIENT_REMINDER_ENABLED = True
 DEFAULT_CLIENT_REMINDER_HOURS = 24
 DEFAULT_AUTO_RELEASE_ENABLED = True
 
 
 class SlotStatus(StrEnum):
-    """Статус слота: свободен, на подтверждении, занят или закрыт админом."""
+    """Статус слота: свободен, ждёт оплату, занят или закрыт админом."""
 
     FREE = "free"
-    PENDING = "pending"
+    HELD = "held"
     BUSY = "busy"
     CLOSED = "closed"
 
@@ -58,28 +59,28 @@ class SlotSource(StrEnum):
 
 
 class AppointmentStatus(StrEnum):
-    """Статус заявки: перенос ждёт решения админа, completed — услуга оказана."""
+    """Статус заявки: ждёт оплату, записана, услуга оказана, снята или истекла."""
 
-    PENDING = "pending"
-    CONFIRMED = "confirmed"
-    DECLINED = "declined"
-    CANCELLED = "cancelled"
-    RESCHEDULE_PENDING = "reschedule_pending"
+    AWAITING_PAYMENT = "awaiting_payment"
+    BOOKED = "booked"
     COMPLETED = "completed"
+    CANCELLED = "cancelled"
+    EXPIRED = "expired"
 
 
 class EventKind(StrEnum):
     """Событие жизненного цикла заявки: журнал виден в панели и через API."""
 
     CREATED = "created"
-    CONFIRMED = "confirmed"
-    DECLINED = "declined"
+    RECEIPT_RECEIVED = "receipt_received"
+    RECEIPT_REJECTED = "receipt_rejected"
+    RECEIPT_NEEDS_REVIEW = "receipt_needs_review"
+    RECEIPT_ACCEPTED_MANUALLY = "receipt_accepted_manually"
+    PAID = "paid"
+    RESCHEDULED = "rescheduled"
     CANCELLED = "cancelled"
-    RESCHEDULE_REQUESTED = "reschedule_requested"
-    RESCHEDULE_CONFIRMED = "reschedule_confirmed"
-    RESCHEDULE_DECLINED = "reschedule_declined"
+    EXPIRED = "expired"
     RELEASED = "released"
-    REMINDER_ADMIN = "reminder_admin"
     REMINDER_CLIENT = "reminder_client"
     COMPLETED = "completed"
 
@@ -100,11 +101,10 @@ class EventActor(StrEnum):
     SYSTEM = "system"
 
 
-# Заявки, которые держат слот: pending занимает слот, reschedule_pending — два.
+# Заявки, которые держат слот: ждущая оплаты и записанная.
 ACTIVE_STATUSES = (
-    AppointmentStatus.PENDING,
-    AppointmentStatus.CONFIRMED,
-    AppointmentStatus.RESCHEDULE_PENDING,
+    AppointmentStatus.AWAITING_PAYMENT,
+    AppointmentStatus.BOOKED,
 )
 
 
@@ -144,11 +144,30 @@ class BookingSettings(Base):
         default=DEFAULT_HORIZON_DAYS,
         server_default=str(DEFAULT_HORIZON_DAYS),
     )
-    pending_reminder_minutes: Mapped[int] = mapped_column(
+    # Предоплата: клиент платит по реквизитам и присылает чек, запись создаётся сама.
+    prepayment_enabled: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="false"
+    )
+    prepayment_amount: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+    payment_details: Mapped[str] = mapped_column(
+        Text, nullable=False, default="", server_default=""
+    )
+    payment_recipient: Mapped[str] = mapped_column(
+        String(200), nullable=False, default="", server_default=""
+    )
+    payment_hold_minutes: Mapped[int] = mapped_column(
         Integer,
         nullable=False,
-        default=DEFAULT_PENDING_REMINDER_MINUTES,
-        server_default=str(DEFAULT_PENDING_REMINDER_MINUTES),
+        default=DEFAULT_PAYMENT_HOLD_MINUTES,
+        server_default=str(DEFAULT_PAYMENT_HOLD_MINUTES),
+    )
+    receipt_max_attempts: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False,
+        default=DEFAULT_RECEIPT_MAX_ATTEMPTS,
+        server_default=str(DEFAULT_RECEIPT_MAX_ATTEMPTS),
     )
     client_reminder_enabled: Mapped[bool] = mapped_column(
         Boolean,
@@ -174,8 +193,8 @@ class BookingSettings(Base):
 class BookingDialog(Base):
     """Незаконченный диалог записи в канале: шаг и выбранный слот.
 
-    Слот не резервируется до подтверждения: пока клиент вводит имя и телефон,
-    слот остаётся свободным и его может занять кто-то другой.
+    Слот не резервируется, пока клиент вводит имя и телефон: он остаётся
+    свободным и его может занять кто-то другой.
     """
 
     __tablename__ = "booking_dialogs"
@@ -276,10 +295,6 @@ class BookingAppointment(Base):
     slot_id: Mapped[uuid.UUID] = mapped_column(
         Uuid, ForeignKey("booking_slots.id", ondelete="CASCADE"), nullable=False, index=True
     )
-    # Новый слот при переносе: держится в pending до решения администратора.
-    pending_slot_id: Mapped[uuid.UUID | None] = mapped_column(
-        Uuid, ForeignKey("booking_slots.id", ondelete="SET NULL"), nullable=True
-    )
     status: Mapped[AppointmentStatus] = mapped_column(
         Enum(
             AppointmentStatus,
@@ -289,8 +304,8 @@ class BookingAppointment(Base):
             values_callable=enum_values,
         ),
         nullable=False,
-        default=AppointmentStatus.PENDING,
-        server_default=AppointmentStatus.PENDING.value,
+        default=AppointmentStatus.BOOKED,
+        server_default=AppointmentStatus.BOOKED.value,
         index=True,
     )
     client_channel: Mapped[Channel] = mapped_column(channel_type, nullable=False)
@@ -298,7 +313,26 @@ class BookingAppointment(Base):
     client_name: Mapped[str] = mapped_column(String(255), nullable=False)
     client_contact: Mapped[str | None] = mapped_column(String(255), nullable=True)
     comment: Mapped[str | None] = mapped_column(Text, nullable=True)
-    admin_reminded_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+    # Предоплата: снимок суммы, срок оплаты, факт оплаты и разбор чека.
+    amount: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    payment_deadline: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+    paid_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+    receipt_attempts: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+    # Сбои проверки без траты попытки: два подряд уходят на ручной разбор.
+    receipt_failures: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+    # Чек не проверен автоматически и ждёт ручного разбора — исключение, не статус.
+    receipt_review: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="false"
+    )
+    # `file_unique_id` чека: по нему отсекается повтор одного файла в другой заявке.
+    receipt_file_unique_id: Mapped[str | None] = mapped_column(
+        String(255), nullable=True, index=True
+    )
+    receipt_check: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     client_reminded_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(

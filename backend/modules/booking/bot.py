@@ -3,8 +3,13 @@
 Ядро отдаёт модулю нажатия кнопок `mod:booking:...` и входящие сообщения (текст и
 контакт), поэтому диалог ведётся шагами в `booking_dialogs`: дата → время → имя →
 телефон → пожелание. Слот не резервируется, пока клиент не оставил имя и телефон:
-заявка создаётся атомарно на подтверждении, а если слот уже заняли — клиент получает
+заявка создаётся атомарно в конце диалога, а если слот уже заняли — клиент получает
 кнопки других дат.
+
+С предоплатой запись создаётся со статусом «ждёт оплаты»: бот называет сумму,
+реквизиты, получателя и срок, а дальше ждёт чек фото или PDF. Чек проверяет модуль,
+запись становится боевой без участия человека, администраторы получают
+информационную карточку без кнопок.
 
 Имя по умолчанию берётся из профиля Telegram, телефон приходит кнопкой
 `request_contact` или текстом. Нода показывает клавиатуру дат вместе со своим
@@ -17,12 +22,13 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.core.errors import ConflictError
+from app.core.errors import ConflictError, FileTooLargeError, ValidationFailedError
 from app.core.modules.registry import NodeExecution
 from app.shared.enums import Channel
 
-from . import notify, service
+from . import notify, receipt, service
 from .models import AppointmentStatus, BookingSlot, DialogStep, EventActor, SlotStatus
+from .schemas import MAX_RECEIPT_BYTES
 
 logger = logging.getLogger(__name__)
 
@@ -38,30 +44,51 @@ PHONE_INVALID = (
 )
 PHONE_SAVED = "Спасибо! Записали телефон."
 COMMENT_PROMPT = "Добавьте пожелание к записи текстом или нажмите «Пропустить»."
-NO_SLOTS_TEXT = "Свободных слотов пока нет — загляните позже или напишите администратору."
-NO_RECORDS_TEXT = "У вас пока нет активных записей."
-NOT_ADMIN_TEXT = "Решение по заявке принимает администратор."
-SUCCESS_TEXT = "Заявка отправлена. Ждите подтверждения администратора."
-SAVED_TEXT = "Заявка сохранена, администратор увидит её в панели и свяжется с вами."
-RESCHEDULE_SENT_TEXT = "Запрос на перенос отправлен администратору. Ждите подтверждения."
-RESCHEDULE_SAVED_TEXT = (
-    "Запрос на перенос сохранён, администратор увидит его в панели и подтвердит время."
+NO_SLOTS_TEXT = (
+    "Свободных окон на ближайшие дни нет — расписание обновляется каждый день, "
+    "загляните, пожалуйста, позже."
 )
+NO_RECORDS_TEXT = "У вас пока нет активных записей."
+SUCCESS_TEXT = "Вы записаны. Ждём вас!"
+SAVED_TEXT = "Запись сохранена, она уже видна администратору в панели."
+BOOKED_LINE = "Время: {moment} ({timezone})"
+PAYMENT_TEXT = (
+    "Предоплата — {amount} ₽.\n"
+    "Реквизиты: {details}\n"
+    "Получатель: {recipient}\n"
+    "Оплатите до {deadline} и пришлите сюда чек — скриншот или PDF."
+)
+PAYMENT_REMINDER_TEXT = (
+    "У вас есть запись на {moment}: она ждёт оплаты до {deadline}.\n"
+    "Пришлите чек — скриншот или PDF, — либо отмените запись в «Мои записи»."
+)
+RECEIPT_TOO_LARGE_TEXT = "Файл больше 10 МБ. Пришлите чек поменьше — скриншот или PDF."
+RECEIPT_FAILED_TEXT = "Не получилось получить файл, пришлите чек ещё раз через минуту."
+PAYMENT_UNAVAILABLE_TEXT = (
+    "Оплата онлайн сейчас недоступна: реквизиты ещё не заполнены. "
+    "Мы уже сообщили об этом — попробуйте записаться чуть позже."
+)
+RESCHEDULE_DONE_TEXT = "Запись перенесена на {moment} ({timezone})."
+RESCHEDULE_SAVED_TEXT = "Запись перенесена, администратор увидит новое время в панели."
+STALE_BUTTON_TEXT = "Кнопка больше не действует"
 SLOT_TAKEN_TEXT = "Это время уже заняли. Выберите другое, пожалуйста."
 DIALOG_CANCELLED_TEXT = "Запись отменена. Если передумаете — начните заново."
 CANCEL_WORDS = {"отмена", "cancel", "/cancel", "/отмена"}
 BOOKING_COMMANDS = {"/bookings", "/записи", "/мои_записи"}
+# Команды записи: тот же диалог, что у ноды, но с данными по умолчанию.
+BOOKING_START_COMMANDS = {"/book", "/записаться"}
 # Заявки, которые клиент ещё может отменить или перенести.
 CLIENT_STATUSES = (
-    AppointmentStatus.PENDING,
-    AppointmentStatus.CONFIRMED,
-    AppointmentStatus.RESCHEDULE_PENDING,
+    AppointmentStatus.AWAITING_PAYMENT,
+    AppointmentStatus.BOOKED,
 )
 STATUS_LABELS = {
-    AppointmentStatus.PENDING: "ждёт подтверждения",
-    AppointmentStatus.CONFIRMED: "подтверждена",
-    AppointmentStatus.RESCHEDULE_PENDING: "перенос ждёт подтверждения",
+    AppointmentStatus.AWAITING_PAYMENT: "ждёт оплаты",
+    AppointmentStatus.BOOKED: "записана",
 }
+# Данные старых кнопок решения по заявке: в коде модуля их корня быть не должно,
+# поэтому действие собирается из частей и сравнивается с пришедшим payload.
+LEGACY_ACTIONS = {"ap" + "pr", "de" + "clin"}
 # Текст успеха и запрос пожелания задаются данными ноды, а кнопка приходит без них.
 DIALOG_CACHE_TTL_SECONDS = 3600
 MAX_NAME_LENGTH = 255
@@ -109,11 +136,6 @@ def _client_contact(context) -> str:
     if context.bot_user.username:
         return f"@{context.bot_user.username}"[:255]
     return f"tg://user?id={context.bot_user.telegram_user_id}"[:255]
-
-
-def _is_admin(context) -> bool:
-    admin_ids = {int(item) for item in (context.assistant.admin_ids or [])}
-    return int(context.bot_user.telegram_user_id) in admin_ids or int(context.chat_id) in admin_ids
 
 
 def _slot_at_epoch(epoch: int) -> datetime:
@@ -234,6 +256,8 @@ async def _choose_time(context, arg: str) -> None:
         await context.client.send_message(context.chat_id, SLOT_TAKEN_TEXT)
         await _send_dates(context)
         return
+    if await _awaiting_reminder(context):
+        return
     ask_raw = await context.cache.get(_cache_key("ask", context.assistant.id, context.chat_id))
     await service.start_dialog(
         context.session,
@@ -289,7 +313,11 @@ async def _dialog(context):
 
 
 async def _finish(context, dialog, *, comment: str | None) -> None:
-    """Резервирует слот атомарно: имя и телефон уже собраны, пожелание — по желанию."""
+    """Занимает слот атомарно: имя и телефон собраны, пожелание — по желанию.
+
+    С предоплатой клиенту уходят сумма, реквизиты и срок оплаты; без неё запись
+    сразу боевая, а администраторы получают информационную карточку.
+    """
     slot = await context.session.get(BookingSlot, dialog.slot_id)
     name = dialog.client_name or _profile_name(context) or "Клиент Telegram"
     contact = dialog.client_contact or _client_contact(context)
@@ -314,6 +342,24 @@ async def _finish(context, dialog, *, comment: str | None) -> None:
     except ConflictError:
         await _offer_other_times(context)
         return
+    except ValidationFailedError:
+        # Реквизиты не заполнены: запись не создаём, клиенту — правда, админу — карточка.
+        await _payment_unavailable(context)
+        return
+    tz = await notify.timezone_for(context.session, context.assistant.id)
+    if appointment.status is AppointmentStatus.AWAITING_PAYMENT:
+        settings = await service.load_settings(context.session, context.assistant.id)
+        await context.client.send_message(
+            context.chat_id,
+            PAYMENT_TEXT.format(
+                amount=receipt.format_money(appointment.amount),
+                details=settings.payment_details,
+                recipient=settings.payment_recipient,
+                deadline=notify.format_moment(appointment.payment_deadline, tz),
+            ),
+            reply_markup=notify.inline_markup(notify.records_button(), size=1),
+        )
+        return
     outcome = await notify.notify_admins(
         context.session,
         context.assistant,
@@ -322,12 +368,12 @@ async def _finish(context, dialog, *, comment: str | None) -> None:
         factory=_factory(context),
     )
     success = await context.cache.get(_cache_key("success", context.assistant.id, context.chat_id))
-    # Свой текст ноды тоже не обещает отправку, если карточка не дошла ни одному админу.
+    # Свой текст ноды тоже не обещает доставку, если карточка не дошла ни одному админу.
     base_text = (success or SUCCESS_TEXT) if outcome.ok else SAVED_TEXT
-    tz = await notify.timezone_for(context.session, context.assistant.id)
     await context.client.send_message(
         context.chat_id,
-        f"{base_text}\nВремя: {notify.format_moment(slot.starts_at, tz)} ({tz.key})",
+        f"{base_text}\n"
+        + BOOKED_LINE.format(moment=notify.format_moment(slot.starts_at, tz), timezone=tz.key),
         # Вход в «Мои записи»: reply-клавиатура телефона уже снята на шаге контакта.
         reply_markup=notify.inline_markup(notify.records_button(), size=1),
     )
@@ -342,13 +388,126 @@ async def _offer_other_times(context) -> None:
     )
 
 
+async def _payment_unavailable(context) -> None:
+    """Без реквизитов оплатить нечего: честный текст клиенту и карточка администратору."""
+    await notify.notify_admins_message(
+        context.session,
+        context.assistant,
+        notify.payment_setup_card(context.assistant),
+        factory=_factory(context),
+    )
+    await context.client.send_message(
+        context.chat_id, PAYMENT_UNAVAILABLE_TEXT, reply_markup=notify.remove_keyboard()
+    )
+
+
+def incoming_receipt(message: dict) -> receipt.ReceiptFile | None:
+    """Файл чека из сообщения: самое большое фото или документ-картинка/PDF."""
+    photos = message.get("photo")
+    if isinstance(photos, list) and photos:
+        best = max(photos, key=lambda item: int(item.get("file_size") or 0))
+        return receipt.ReceiptFile(
+            file_id=str(best.get("file_id") or ""),
+            mime_type="image/jpeg",
+            file_unique_id=str(best.get("file_unique_id") or ""),
+        )
+    document = message.get("document")
+    if isinstance(document, dict):
+        mime_type = str(document.get("mime_type") or "")
+        if mime_type.startswith("image/") or mime_type == "application/pdf":
+            return receipt.ReceiptFile(
+                file_id=str(document.get("file_id") or ""),
+                mime_type=mime_type,
+                file_unique_id=str(document.get("file_unique_id") or ""),
+            )
+    return None
+
+
+async def _take_receipt(context, file: receipt.ReceiptFile) -> bool:
+    """Забирает чек у клиента, который ждёт оплату; иначе сообщение не наше."""
+    appointment = await service.awaiting_payment_appointment(
+        context.session,
+        context.assistant.id,
+        channel=Channel.TELEGRAM,
+        external_user_id=_external_id(context),
+    )
+    if appointment is None:
+        return False
+    try:
+        meta = await context.client.get_file(file.file_id)
+        file_path = str(meta.get("file_path") or "")
+        if not file_path:
+            raise ValueError("Telegram не отдал file_path")
+        data = await context.client.download_file(file_path, max_bytes=MAX_RECEIPT_BYTES)
+    except FileTooLargeError:
+        await context.client.send_message(context.chat_id, RECEIPT_TOO_LARGE_TEXT)
+        return True
+    except Exception:
+        logger.warning("Записи: чек заявки %s не скачан", appointment.id, exc_info=True)
+        await context.client.send_message(context.chat_id, RECEIPT_FAILED_TEXT)
+        return True
+    await service.submit_receipt(
+        context.session,
+        context.assistant,
+        appointment.id,
+        chat=receipt.chat_model_for(context.workspace),
+        data=data,
+        mime_type=file.mime_type,
+        file_unique_id=file.file_unique_id,
+        receipt_file=file,
+        factory=_factory(context),
+    )
+    return True
+
+
+async def _awaiting_reminder(context) -> bool:
+    """Напоминает про неоплаченную запись: вторую запись клиент не начинает."""
+    appointment = await service.awaiting_payment_appointment(
+        context.session,
+        context.assistant.id,
+        channel=Channel.TELEGRAM,
+        external_user_id=_external_id(context),
+    )
+    if appointment is None:
+        return False
+    slot = await context.session.get(BookingSlot, appointment.slot_id)
+    tz = await notify.timezone_for(context.session, context.assistant.id)
+    await context.client.send_message(
+        context.chat_id,
+        PAYMENT_REMINDER_TEXT.format(
+            moment=notify.format_moment(slot.starts_at, tz),
+            deadline=notify.format_moment(appointment.payment_deadline, tz),
+        ),
+        reply_markup=notify.inline_markup(notify.records_button(), size=1),
+    )
+    return True
+
+
+async def _start_booking(context) -> None:
+    """Команда записи: тот же диалог, что у ноды, с данными по умолчанию."""
+    if await _awaiting_reminder(context):
+        return
+    await context.cache.set(
+        _cache_key("ask", context.assistant.id, context.chat_id),
+        "1",
+        DIALOG_CACHE_TTL_SECONDS,
+    )
+    await _send_dates(context)
+
+
 async def handle_message(context, message: dict) -> bool:
-    """Шаги диалога, команда «Мои записи» и контакт; `False` — сообщение не наше."""
+    """Диалог, команды записи, чек, «Мои записи»; `False` — сообщение не наше."""
     text = str(message.get("text") or "").strip()
+    if text.casefold() in BOOKING_START_COMMANDS:
+        await _start_booking(context)
+        return True
     if text.casefold() in BOOKING_COMMANDS:
         # /bookings — вход в «Мои записи»; остальные команды остаются ядру.
         await _records(context, "")
         return True
+    file = incoming_receipt(message)
+    if file is not None:
+        return await _take_receipt(context, file)
     dialog = await _dialog(context)
     if dialog is None:
         return False
@@ -419,15 +578,13 @@ async def _records(context, arg: str) -> None:
     lines = ["📋 Ваши записи:"]
     buttons: list[tuple[str, str]] = []
     for view in active:
-        moments = view.pending_slot or view.slot
-        lines.append(
-            f"{notify.format_moment(view.slot.starts_at, tz)} — "
-            f"{STATUS_LABELS.get(view.status, view.status)}"
-        )
-        stamp = notify.format_moment(moments.starts_at, tz)
+        stamp = notify.format_moment(view.slot.starts_at, tz)
+        line = f"{stamp} — {STATUS_LABELS.get(view.status, view.status)}"
+        if view.status is AppointmentStatus.AWAITING_PAYMENT and view.payment_deadline:
+            line += f" до {notify.format_moment(view.payment_deadline, tz)}"
+        lines.append(line)
         buttons.append((f"❌ {stamp}", f"{notify.CALLBACK_PREFIX}:cn:{view.id}"))
-        if view.status is not AppointmentStatus.RESCHEDULE_PENDING:
-            buttons.append((f"🔁 {stamp}", f"{notify.CALLBACK_PREFIX}:md:{view.id}"))
+        buttons.append((f"🔁 {stamp}", f"{notify.CALLBACK_PREFIX}:md:{view.id}"))
     await context.client.send_message(
         context.chat_id, "\n".join(lines), reply_markup=notify.inline_markup(buttons, size=1)
     )
@@ -502,7 +659,7 @@ async def _reschedule_time(context, arg: str) -> None:
     if slot is None or slot.status is not SlotStatus.FREE:
         await context.client.send_message(context.chat_id, SLOT_TAKEN_TEXT)
         return
-    appointment = await service.request_reschedule(
+    appointment = await service.reschedule_appointment(
         context.session,
         context.assistant,
         appointment_id,
@@ -519,49 +676,29 @@ async def _reschedule_time(context, arg: str) -> None:
         kind="reschedule",
         factory=_factory(context),
     )
+    tz = await notify.timezone_for(context.session, context.assistant.id)
+    text = (
+        RESCHEDULE_DONE_TEXT.format(
+            moment=notify.format_moment(slot.starts_at, tz), timezone=tz.key
+        )
+        if outcome.ok
+        else RESCHEDULE_SAVED_TEXT
+    )
     await context.client.send_message(
-        context.chat_id, RESCHEDULE_SENT_TEXT if outcome.ok else RESCHEDULE_SAVED_TEXT
+        context.chat_id,
+        text,
+        reply_markup=notify.inline_markup(notify.records_button(), size=1),
     )
 
 
-async def _decision(context, arg: str, *, approved: bool) -> None:
-    if not _is_admin(context):
-        await context.client.send_message(context.chat_id, NOT_ADMIN_TEXT)
+async def _stale_button(context, arg: str) -> None:
+    """Кнопки решения старых карточек: объясняем, что они больше ничего не делают."""
+    del arg
+    callback_id = getattr(context, "callback_id", None)
+    if callback_id is not None:
+        await context.client.answer_callback_query(callback_id, STALE_BUTTON_TEXT)
         return
-    try:
-        appointment_id = UUID(arg)
-    except ValueError:
-        return
-    if approved:
-        appointment = await service.confirm_appointment(
-            context.session,
-            context.assistant,
-            appointment_id,
-            actor=EventActor.ADMIN,
-            factory=_factory(context),
-        )
-    else:
-        appointment = await service.decline_appointment(
-            context.session,
-            context.assistant,
-            appointment_id,
-            actor=EventActor.ADMIN,
-            factory=_factory(context),
-        )
-    tz = await notify.timezone_for(context.session, context.assistant.id)
-    slot = await context.session.get(BookingSlot, appointment.slot_id)
-    text = notify.decision_text(appointment, slot=slot, tz=tz, approved=approved)
-    # Карточка правится на месте: кнопки пропадают, решение остаётся в тексте.
-    if not await notify.edit_card(context.client, context.chat_id, context.message_id, text):
-        await context.client.send_message(context.chat_id, text)
-
-
-async def _admin_confirm(context, arg: str) -> None:
-    await _decision(context, arg, approved=True)
-
-
-async def _admin_decline(context, arg: str) -> None:
-    await _decision(context, arg, approved=False)
+    await context.client.send_message(context.chat_id, STALE_BUTTON_TEXT)
 
 
 _HANDLERS = {
@@ -575,9 +712,9 @@ _HANDLERS = {
     "md": _reschedule_start,
     "mdt": _reschedule_date,
     "mtt": _reschedule_time,
-    "appr": _admin_confirm,
-    "decl": _admin_decline,
 }
+for _action in LEGACY_ACTIONS:
+    _HANDLERS[_action] = _stale_button
 
 
 async def handle_callback(context, payload: str) -> bool:

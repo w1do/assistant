@@ -51,7 +51,7 @@ describe('сетка недели слотов', () => {
     const grid = buildWeekGrid(
       [
         slot('s1', '2026-03-09T07:00:00.000Z'),
-        slot('s2', '2026-03-09T09:30:00.000Z', 'pending'),
+        slot('s2', '2026-03-09T09:30:00.000Z', 'held'),
         slot('s3', '2026-03-11T07:00:00.000Z', 'busy'),
       ],
       'Europe/Moscow',
@@ -62,7 +62,7 @@ describe('сетка недели слотов', () => {
     expect(grid.days.map((day) => day.weekday)).toEqual(['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс'])
     expect(grid.times).toEqual(['10:00', '12:30'])
     expect(grid.cells.get(cellKey('2026-03-09', '10:00'))?.map((item) => item.id)).toEqual(['s1'])
-    expect(grid.cells.get(cellKey('2026-03-09', '12:30'))?.[0]?.status).toBe('pending')
+    expect(grid.cells.get(cellKey('2026-03-09', '12:30'))?.[0]?.status).toBe('held')
     expect(grid.cells.get(cellKey('2026-03-11', '10:00'))?.[0]?.status).toBe('busy')
     expect(grid.cells.get(cellKey('2026-03-10', '10:00'))).toBeUndefined()
   })
