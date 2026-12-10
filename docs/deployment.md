@@ -39,9 +39,12 @@ cp .env.example .env
 (`_check_production_secrets` в `backend/app/core/config.py`), а refresh-cookie получает
 флаг `Secure`.
 
-`QDRANT_API_KEY` — опционален (`${QDRANT_API_KEY:-}`): при пустом значении Qdrant
-поднимается без авторизации, а backend не отправляет заголовок `api-key`. Это безопасно,
-пока порты Qdrant не публикуются наружу и доступ к нему есть только из сети `internal`.
+`QDRANT_API_KEY` — опционален (`${QDRANT_API_KEY:-}`): при пустом значении backend не
+отправляет заголовок `api-key`. Сам контейнер `qdrant` эту переменную не получает вовсе:
+авторизация Qdrant не используется, потому что пустая `QDRANT__SERVICE__API_KEY`
+трактуется Qdrant как включённая авторизация и даёт 401 на запросы без ключа. Это
+безопасно, пока порты Qdrant не публикуются наружу и доступ к нему есть только из сети
+`internal`.
 
 ### Необязательные, но нужные для полной функциональности
 
@@ -109,7 +112,7 @@ frontend — это nginx из `frontend/Dockerfile`, который прокс�
 |---|---|---|
 | `postgres` | PostgreSQL 16 | том `postgres_data`, healthcheck `pg_isready` |
 | `redis` | Redis 7 | `--appendonly yes`, том `redis_data`, healthcheck `redis-cli ping` |
-| `qdrant` | Qdrant `v1.19.2` | API-ключ из `QDRANT_API_KEY`, том `qdrant_data`, healthcheck — проверка TCP-порта (в образе нет curl) |
+| `qdrant` | Qdrant `v1.19.2` | без авторизации (`environment` не задан), том `qdrant_data`, healthcheck — проверка TCP-порта (в образе нет curl) |
 | `migrate` | one-shot миграции | `alembic upgrade head`, `restart: "no"`, ждёт healthy postgres |
 | `backend` | FastAPI | `uvicorn app.main:app --host 0.0.0.0 --port 8000 --proxy-headers`, том `media_data` |
 | `worker` | arq | `arq app.workers.main.WorkerSettings`, том `media_data` |
@@ -172,9 +175,11 @@ docker compose -f docker-compose.prod.yml --profile seed run --rm seed-superadmi
 2. **Окружение.** В Environment сервиса задать обязательные переменные из раздела 2:
    `SECRET_KEY`, `ENCRYPTION_KEY`, `POSTGRES_PASSWORD`, `FRONTEND_ORIGIN`,
    `TELEGRAM_WEBHOOK_BASE_URL`. `APP_ENV=production` уже задан в compose,
-   `.env` в репозиторий не коммитится. Если нужен ключ Qdrant, добавьте `QDRANT_API_KEY`
-   без пробелов и переводов строки по краям: Qdrant сравнивает значение заголовка с сырым
-   значением из env, и хвостовой пробел делает авторизацию невозможной.
+   `.env` в репозиторий не коммитится. Авторизация Qdrant по умолчанию не используется и
+   `QDRANT_API_KEY` задавать не нужно. Чтобы включить её, верните в сервис `qdrant` блок
+   `environment` с непустым `QDRANT__SERVICE__API_KEY` и задайте тот же ключ в
+   `QDRANT_API_KEY` без пробелов и переводов строки по краям: Qdrant сравнивает значение
+   заголовка с сырым значением из env, и хвостовой пробел делает авторизацию невозможной.
 3. **Проверка конфигурации** до запуска:
 
    ```bash

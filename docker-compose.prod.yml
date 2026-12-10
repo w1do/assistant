@@ -123,10 +123,10 @@ services:
     image: qdrant/qdrant:v1.19.2
     restart: unless-stopped
     logging: *logging
-    environment:
-      # Пустое значение ключа — Qdrant работает без авторизации; порты наружу не публикуются,
-      # доступ только из сети internal.
-      QDRANT__SERVICE__API_KEY: ${QDRANT_API_KEY:-}
+    # Авторизация Qdrant не используется: сервис доступен только внутри сети internal,
+    # порты наружу не публикуются. Пустая QDRANT__SERVICE__API_KEY включала бы авторизацию
+    # (401 при пустом ключе), поэтому переменная не задаётся вовсе. Ключ можно вернуть,
+    # добавив environment с непустым QDRANT__SERVICE__API_KEY.
     volumes:
       - qdrant_data:/qdrant/storage
     healthcheck:
