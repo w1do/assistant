@@ -119,7 +119,9 @@ class AssistantOrchestrator:
             )
             await save_reply_history(session, reply)
         except AppError as exc:
-            await mark_failed(session, log, exc.code, exc.message, started)
+            await chat_repository.mark_request_failed(
+                session, log, error_code=exc.code, error_message=exc.message, started=started
+            )
             raise
         except Exception:
             # Любая неожиданная ошибка тоже закрывает журнал: задача не остаётся в работе.
@@ -127,7 +129,13 @@ class AssistantOrchestrator:
                 "Запрос %s: необработанная ошибка, журнал переводится в failed", log.id
             )
             # Текст исключения остаётся только в логе: он может содержать внутренности.
-            await mark_failed(session, log, "internal_error", "Внутренняя ошибка", started)
+            await chat_repository.mark_request_failed(
+                session,
+                log,
+                error_code="internal_error",
+                error_message="Внутренняя ошибка",
+                started=started,
+            )
             raise
 
         charge = billing.Charge.free()
@@ -138,14 +146,22 @@ class AssistantOrchestrator:
                 )
             except InsufficientFundsError as exc:
                 # Баланс израсходовал параллельный запрос: журнал закрывается отказом.
-                await mark_failed(session, log, exc.code, exc.message, started)
+                await chat_repository.mark_request_failed(
+                    session, log, error_code=exc.code, error_message=exc.message, started=started
+                )
                 raise
             except Exception:
                 # Списание стоит вне основного try: сбой между списанием и commit
                 # не должен оставлять журнал в работе.
                 logger.exception("Запрос %s: ошибка списания, журнал переводится в failed", log.id)
                 # Текст исключения остаётся только в логе: он может содержать внутренности.
-                await mark_failed(session, log, "internal_error", "Внутренняя ошибка", started)
+                await chat_repository.mark_request_failed(
+                    session,
+                    log,
+                    error_code="internal_error",
+                    error_message="Внутренняя ошибка",
+                    started=started,
+                )
                 raise
         dto = build_reply_dto(reply)
         log.status = RequestStatus.SUCCEEDED
@@ -154,7 +170,7 @@ class AssistantOrchestrator:
         log.scenario_id = reply.scenario_id
         log.node_id = dto.node_id
         log.is_fallback = reply.fallback
-        log.duration_ms = _elapsed_ms(started)
+        log.duration_ms = chat_repository.elapsed_ms(started)
         log.base_price_minor = charge.base_price_minor
         log.price_minor = charge.price_minor
         log.charged_minor = charge.charged_minor
@@ -300,22 +316,3 @@ async def save_reply_history(session: AsyncSession, reply: AssistantReply) -> No
             is_escalation=reply.escalated if is_last else False,
         )
     await session.commit()
-
-
-async def mark_failed(
-    session: AsyncSession, log: RequestLog, code: str, message: str, started: float
-) -> None:
-    """Журнал фиксирует отказ без списания: общий механизм для всех каналов."""
-    log.status = RequestStatus.FAILED
-    log.error_code = code
-    log.error_message = message[:500]
-    log.duration_ms = _elapsed_ms(started)
-    try:
-        await session.commit()
-    except Exception:  # сессия могла остаться в нерабочем состоянии
-        logger.warning("Не удалось обновить журнал запроса %s после ошибки", log.id, exc_info=True)
-        await session.rollback()
-
-
-def _elapsed_ms(started: float) -> int:
-    return int((time.monotonic() - started) * 1000)

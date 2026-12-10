@@ -1,6 +1,7 @@
 """Тест-чат в панели и проверка доставки в Telegram."""
 
 import logging
+import time
 from typing import Annotated
 from uuid import UUID
 
@@ -101,6 +102,17 @@ async def test_chat(
     history = [
         {"role": message.role.value, "content": message.content} for message in payload.history
     ]
+    # Тест-чат пишется в журнал запросов: отказ виден в панели, а не только в логе.
+    started = time.monotonic()
+    log = await chat_repository.create_request_log(
+        session,
+        workspace_id=access.workspace.id,
+        assistant_id=assistant.id,
+        channel=Channel.API,
+        external_user_id=f"panel:{access.user.id}",
+        question=payload.message,
+        status=RequestStatus.PENDING,
+    )
     try:
         result = await pipeline.answer(
             assistant=assistant,
@@ -110,13 +122,50 @@ async def test_chat(
             external_user_id=f"panel:{access.user.id}",
             channel=Channel.API,
         )
-    except LLMNotConfiguredError:
+    except LLMNotConfiguredError as exc:
+        logger.warning(
+            "Тест-чат: LLM не настроен для ассистента %s (%s): %s",
+            assistant.id,
+            exc.code,
+            exc.message,
+        )
+        await chat_repository.mark_request_failed(
+            session, log, error_code=exc.code, error_message=exc.message, started=started
+        )
         return TestChatResponse(answer=NEUTRAL_NO_LLM, sources=[], fallback=False, escalated=True)
-    except AppError:
-        logger.warning("Тест-чат: ошибка пайплайна для ассистента %s", assistant.id)
+    except AppError as exc:
+        logger.warning(
+            "Тест-чат: ошибка пайплайна для ассистента %s (%s): %s",
+            assistant.id,
+            exc.code,
+            exc.message,
+            exc_info=True,
+        )
+        await chat_repository.mark_request_failed(
+            session, log, error_code=exc.code, error_message=exc.message, started=started
+        )
         return TestChatResponse(answer=NEUTRAL_ERROR, sources=[], fallback=False, escalated=True)
-    # Срабатывания страховки пишутся в той же сессии: фиксируем их для панели.
-    await session.commit()
+    except Exception as exc:
+        # Внешний сбой вне доменных ошибок (например, ответ Qdrant): журнал получает
+        # код и текст причины, ответ по-прежнему отдаёт глобальный обработчик.
+        logger.exception(
+            "Тест-чат: необработанная ошибка для ассистента %s (%s): %s",
+            assistant.id,
+            type(exc).__name__,
+            exc,
+        )
+        await chat_repository.mark_request_failed(
+            session,
+            log,
+            error_code="internal_error",
+            error_message=f"{type(exc).__name__}: {exc}",
+            started=started,
+        )
+        raise
+    # Срабатывания страховки, заявка и успешный журнал пишутся в той же сессии.
+    await chat_repository.mark_request_succeeded(
+        session, log, answer=result.answer, started=started
+    )
     return TestChatResponse(
         answer=result.answer,
         sources=[

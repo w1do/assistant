@@ -39,7 +39,6 @@ from app.modules.orchestrator.dto import build_reply_dto
 from app.modules.orchestrator.orchestrator import (
     AssistantOrchestrator,
     OrchestratorDeps,
-    mark_failed,
     reply_from_turn,
     save_reply_history,
 )
@@ -377,7 +376,9 @@ async def _handle_scenario_callback(
         except InsufficientFundsError as exc:
             # Баланс израсходовал параллельный запрос: журнал закрывается отказом,
             # пользователю уходит отказ, повтор задачи arq не нужен.
-            await mark_failed(session, log, exc.code, exc.message, started)
+            await chat_repository.mark_request_failed(
+                session, log, error_code=exc.code, error_message=exc.message, started=started
+            )
             await reply_text(session, client, chat_id, bot_user, NEUTRAL_NO_BALANCE)
             await save_assistant_message(session, assistant, bot_user, NEUTRAL_NO_BALANCE)
             await notify_balance_exhausted(

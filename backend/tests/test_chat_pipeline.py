@@ -1,13 +1,21 @@
 """Тест-чат и проверка доставки в Telegram: пайплайн, fallback, права."""
 
+import logging
+
 import pytest
-from httpx import AsyncClient
+from httpx import ASGITransport, AsyncClient
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import get_settings
+from app.core.errors import LLMProviderError
+from app.modules.chat.models import RequestLog
 from app.modules.chat.prompts import (
     HUMAN_TRANSFER_REPLY,
+    NEUTRAL_ERROR,
     NEUTRAL_NO_LLM,
 )
+from app.shared.enums import Channel, RequestStatus
 from tests.conftest import (
     VALID_BOT_TOKEN,
     add_member,
@@ -154,7 +162,13 @@ async def test_human_request_detected_without_llm(
     assert chat.messages == []
 
 
-async def test_no_llm_key_escalates(client: AsyncClient, superadmin: dict, monkeypatch) -> None:
+async def test_no_llm_key_escalates(
+    client: AsyncClient,
+    superadmin: dict,
+    monkeypatch,
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """Без ключа LLM тест-чат отвечает заглушкой, а журнал фиксирует отказ."""
     workspace, assistant = await setup(client, superadmin)
     monkeypatch.delenv("OPENCODE_GO_API_KEY", raising=False)
     monkeypatch.delenv("OPENCODE_GO_BASE_URL", raising=False)
@@ -169,6 +183,157 @@ async def test_no_llm_key_escalates(client: AsyncClient, superadmin: dict, monke
     body = response.json()
     assert body["escalated"] is True
     assert body["answer"] == NEUTRAL_NO_LLM
+
+    async with session_factory() as session:
+        log = await session.scalar(select(RequestLog))
+    assert log is not None
+    assert log.status == RequestStatus.FAILED
+    assert log.error_code == "llm_not_configured"
+
+
+async def test_test_chat_writes_success_log(
+    client: AsyncClient,
+    superadmin: dict,
+    chat,
+    vector_store,
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """Успешный ответ тест-чата виден в журнале запросов панели."""
+    workspace, assistant = await setup(client, superadmin)
+    vector_store.search_results = []
+    chat.answer = "Доставка занимает 2–5 дней."
+    response = await post_test_chat(
+        client,
+        superadmin["token"],
+        workspace["id"],
+        assistant["id"],
+        {"message": "Сколько идёт доставка?"},
+    )
+    assert response.status_code == 200, response.text
+
+    async with session_factory() as session:
+        log = await session.scalar(select(RequestLog))
+    assert log is not None
+    assert log.channel == Channel.API
+    assert log.status == RequestStatus.SUCCEEDED
+    assert log.answer == "Доставка занимает 2–5 дней."
+    assert log.error_code is None
+    assert log.duration_ms is not None
+
+
+async def test_test_chat_logs_pipeline_error(
+    client: AsyncClient,
+    superadmin: dict,
+    chat,
+    vector_store,
+    session_factory: async_sessionmaker[AsyncSession],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Отказ пайплайна попадает в журнал с кодом ошибки и в лог с трейсбеком."""
+    workspace, assistant = await setup(client, superadmin)
+    vector_store.search_results = []
+    chat.error = LLMProviderError()
+    with caplog.at_level(logging.WARNING, logger="app.modules.chat.router"):
+        response = await post_test_chat(
+            client,
+            superadmin["token"],
+            workspace["id"],
+            assistant["id"],
+            {"message": "Сколько идёт доставка?"},
+        )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["answer"] == NEUTRAL_ERROR
+    assert body["escalated"] is True
+
+    async with session_factory() as session:
+        log = await session.scalar(select(RequestLog))
+    assert log is not None
+    assert log.status == RequestStatus.FAILED
+    assert log.error_code == "llm_provider_error"
+    assert log.error_message
+    assert log.answer is None
+    assert log.duration_ms is not None
+
+    [record] = [item for item in caplog.records if item.name == "app.modules.chat.router"]
+    assert "llm_provider_error" in record.getMessage()
+    assert record.exc_info is not None
+
+
+async def test_test_chat_logs_unexpected_error(
+    app,
+    client: AsyncClient,
+    superadmin: dict,
+    chat,
+    vector_store,
+    session_factory: async_sessionmaker[AsyncSession],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Сбой внешнего клиента без доменной ошибки: 500 в ответе, причина в журнале."""
+    workspace, assistant = await setup(client, superadmin)
+    vector_store.search_results = []
+    chat.error = RuntimeError("Qdrant 401 Unauthorized")
+    with caplog.at_level(logging.ERROR, logger="app.modules.chat.router"):
+        # Транспорт без проброса исключений: проверяем именно ответ 500 приложения.
+        async with AsyncClient(
+            transport=ASGITransport(app=app, raise_app_exceptions=False), base_url="http://test"
+        ) as raw_client:
+            response = await post_test_chat(
+                raw_client,
+                superadmin["token"],
+                workspace["id"],
+                assistant["id"],
+                {"message": "Сколько идёт доставка?"},
+            )
+    assert response.status_code == 500, response.text
+    assert response.json()["error"]["code"] == "internal_error"
+
+    async with session_factory() as session:
+        log = await session.scalar(select(RequestLog))
+    assert log is not None
+    assert log.status == RequestStatus.FAILED
+    assert log.error_code == "internal_error"
+    assert "RuntimeError" in log.error_message
+    assert "Qdrant 401 Unauthorized" in log.error_message
+    assert log.duration_ms is not None
+
+    [record] = [item for item in caplog.records if item.name == "app.modules.chat.router"]
+    assert "RuntimeError" in record.getMessage()
+    assert record.exc_info is not None
+
+
+async def test_test_chat_truncates_long_error_message(
+    app,
+    client: AsyncClient,
+    superadmin: dict,
+    chat,
+    vector_store,
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """Длинный текст внешней ошибки обрезается до 500 символов и не роняет запись."""
+    workspace, assistant = await setup(client, superadmin)
+    vector_store.search_results = []
+    chat.error = RuntimeError("Qdrant: " + "x" * 900)
+    async with AsyncClient(
+        transport=ASGITransport(app=app, raise_app_exceptions=False), base_url="http://test"
+    ) as raw_client:
+        response = await post_test_chat(
+            raw_client,
+            superadmin["token"],
+            workspace["id"],
+            assistant["id"],
+            {"message": "Сколько идёт доставка?"},
+        )
+    assert response.status_code == 500, response.text
+
+    async with session_factory() as session:
+        log = await session.scalar(select(RequestLog))
+    assert log is not None
+    assert log.status == RequestStatus.FAILED
+    assert log.error_code == "internal_error"
+    assert log.error_message.startswith("RuntimeError: Qdrant: ")
+    assert len(log.error_message) == 500
+    assert log.duration_ms is not None
 
 
 async def test_editor_can_use_test_chat(client: AsyncClient, superadmin: dict, chat) -> None:

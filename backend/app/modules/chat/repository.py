@@ -1,5 +1,7 @@
 """История диалогов по каналам, сообщения и журнал запросов."""
 
+import logging
+import time
 from uuid import UUID
 
 from sqlalchemy import Select, select
@@ -8,6 +10,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.chat.models import Conversation, GuardEvent, Message, RequestLog
 from app.shared.enums import Channel, MessageRole, RequestStatus
+
+logger = logging.getLogger(__name__)
 
 
 async def _find_conversation(
@@ -136,6 +140,41 @@ async def create_request_log(session: AsyncSession, **fields) -> RequestLog:
     session.add(log)
     await session.flush()
     return log
+
+
+def elapsed_ms(started: float) -> int:
+    """Длительность запроса от `time.monotonic()` до текущего момента."""
+    return int((time.monotonic() - started) * 1000)
+
+
+async def mark_request_failed(
+    session: AsyncSession,
+    log: RequestLog,
+    *,
+    error_code: str,
+    error_message: str,
+    started: float,
+) -> None:
+    """Журнал фиксирует отказ без списания: общий механизм для всех каналов."""
+    log.status = RequestStatus.FAILED
+    log.error_code = error_code
+    log.error_message = error_message[:500]
+    log.duration_ms = elapsed_ms(started)
+    try:
+        await session.commit()
+    except Exception:  # сессия могла остаться в нерабочем состоянии
+        logger.warning("Не удалось обновить журнал запроса %s после ошибки", log.id, exc_info=True)
+        await session.rollback()
+
+
+async def mark_request_succeeded(
+    session: AsyncSession, log: RequestLog, *, answer: str, started: float
+) -> None:
+    """Журнал фиксирует успешный ответ и длительность; запись закрывает транзакцию."""
+    log.status = RequestStatus.SUCCEEDED
+    log.answer = answer
+    log.duration_ms = elapsed_ms(started)
+    await session.commit()
 
 
 async def get_request_log(session: AsyncSession, log_id: UUID) -> RequestLog | None:
