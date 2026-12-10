@@ -31,7 +31,6 @@ cp .env.example .env
 | `SECRET_KEY` | подпись JWT access-токенов |
 | `ENCRYPTION_KEY` | шифрование токенов ботов и ключей LLM Workspace |
 | `POSTGRES_PASSWORD` | пароль PostgreSQL |
-| `QDRANT_API_KEY` | ключ Qdrant (в prod обязателен) |
 | `FRONTEND_ORIGIN` | origin панели для CORS, обычно `https://<домен>` |
 | `TELEGRAM_WEBHOOK_BASE_URL` | публичный https-адрес **нашего** API для регистрации webhook. Не адрес прокси Bot API из `TELEGRAM_API_BASE_URL`: если хост совпадает с `TELEGRAM_API_BASE_URL`, активация ассистента вернёт `webhook_status = error` и `setWebhook` не вызывается |
 
@@ -39,6 +38,10 @@ cp .env.example .env
 отказывается стартовать с dev-значениями `SECRET_KEY` и `ENCRYPTION_KEY`
 (`_check_production_secrets` в `backend/app/core/config.py`), а refresh-cookie получает
 флаг `Secure`.
+
+`QDRANT_API_KEY` — опционален (`${QDRANT_API_KEY:-}`): при пустом значении Qdrant
+поднимается без авторизации, а backend не отправляет заголовок `api-key`. Это безопасно,
+пока порты Qdrant не публикуются наружу и доступ к нему есть только из сети `internal`.
 
 ### Необязательные, но нужные для полной функциональности
 
@@ -106,7 +109,7 @@ frontend — это nginx из `frontend/Dockerfile`, который прокс�
 |---|---|---|
 | `postgres` | PostgreSQL 16 | том `postgres_data`, healthcheck `pg_isready` |
 | `redis` | Redis 7 | `--appendonly yes`, том `redis_data`, healthcheck `redis-cli ping` |
-| `qdrant` | Qdrant `v1.19.2` | API-ключ обязателен, том `qdrant_data`, healthcheck — проверка TCP-порта (в образе нет curl) |
+| `qdrant` | Qdrant `v1.19.2` | API-ключ из `QDRANT_API_KEY`, том `qdrant_data`, healthcheck — проверка TCP-порта (в образе нет curl) |
 | `migrate` | one-shot миграции | `alembic upgrade head`, `restart: "no"`, ждёт healthy postgres |
 | `backend` | FastAPI | `uvicorn app.main:app --host 0.0.0.0 --port 8000 --proxy-headers`, том `media_data` |
 | `worker` | arq | `arq app.workers.main.WorkerSettings`, том `media_data` |
@@ -167,9 +170,11 @@ docker compose -f docker-compose.prod.yml --profile seed run --rm seed-superadmi
 1. **Compose-сервис.** В Dokploy создать сервис типа **Compose**, в поле Compose Path
    указать `docker-compose.prod.yml` (build context — корень репозитория).
 2. **Окружение.** В Environment сервиса задать обязательные переменные из раздела 2:
-   `SECRET_KEY`, `ENCRYPTION_KEY`, `POSTGRES_PASSWORD`, `QDRANT_API_KEY`,
-   `FRONTEND_ORIGIN`, `TELEGRAM_WEBHOOK_BASE_URL`. `APP_ENV=production` уже задан в compose,
-   `.env` в репозиторий не коммитится.
+   `SECRET_KEY`, `ENCRYPTION_KEY`, `POSTGRES_PASSWORD`, `FRONTEND_ORIGIN`,
+   `TELEGRAM_WEBHOOK_BASE_URL`. `APP_ENV=production` уже задан в compose,
+   `.env` в репозиторий не коммитится. Если нужен ключ Qdrant, добавьте `QDRANT_API_KEY`
+   без пробелов и переводов строки по краям: Qdrant сравнивает значение заголовка с сырым
+   значением из env, и хвостовой пробел делает авторизацию невозможной.
 3. **Проверка конфигурации** до запуска:
 
    ```bash

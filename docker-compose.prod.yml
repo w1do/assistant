@@ -18,7 +18,8 @@ x-backend-env: &backend-env
   DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-assistent}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD обязателен}@postgres:5432/${POSTGRES_DB:-assistent}
   REDIS_URL: redis://redis:6379/0
   QDRANT_URL: http://qdrant:6333
-  QDRANT_API_KEY: ${QDRANT_API_KEY:?QDRANT_API_KEY обязателен}
+  # Ключ Qdrant опционален: пустое значение — Qdrant без авторизации внутри сети internal.
+  QDRANT_API_KEY: ${QDRANT_API_KEY:-}
   FRONTEND_ORIGIN: ${FRONTEND_ORIGIN:?FRONTEND_ORIGIN обязателен}
   TELEGRAM_WEBHOOK_BASE_URL: ${TELEGRAM_WEBHOOK_BASE_URL:?TELEGRAM_WEBHOOK_BASE_URL обязателен}
   TELEGRAM_API_BASE_URL: ${TELEGRAM_API_BASE_URL:-https://agents-flow-telegram.wotdenike.workers.dev}
@@ -123,7 +124,9 @@ services:
     restart: unless-stopped
     logging: *logging
     environment:
-      QDRANT__SERVICE__API_KEY: ${QDRANT_API_KEY:?QDRANT_API_KEY обязателен}
+      # Пустое значение ключа — Qdrant работает без авторизации; порты наружу не публикуются,
+      # доступ только из сети internal.
+      QDRANT__SERVICE__API_KEY: ${QDRANT_API_KEY:-}
     volumes:
       - qdrant_data:/qdrant/storage
     healthcheck:

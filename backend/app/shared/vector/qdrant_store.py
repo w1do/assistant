@@ -20,9 +20,12 @@ class QdrantVectorStore:
 
     def __init__(self, settings: Settings | None = None) -> None:
         config = settings or get_settings()
+        # Ключ опционален: пустое значение (локальный Qdrant, стек без авторизации)
+        # не превращаем в заголовок `api-key` — Qdrant отвечает на него 401.
+        api_key = config.qdrant_api_key.get_secret_value().strip() if config.qdrant_api_key else ""
         self._client = AsyncQdrantClient(
             url=config.qdrant_url,
-            api_key=(config.qdrant_api_key.get_secret_value() if config.qdrant_api_key else None),
+            api_key=api_key or None,
         )
         self._ready_collections: set[str] = set()
         self._lock = asyncio.Lock()
