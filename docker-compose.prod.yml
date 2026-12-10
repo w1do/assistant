@@ -3,6 +3,9 @@
 # - Наружу портов нет: трафик приходит через Traefik Dokploy (сеть dokploy-network).
 #   Домен и HTTPS настраиваются в Dokploy на сервисе frontend; nginx отдаёт SPA
 #   и проксирует /api и /media на backend.
+# - Внутри сети internal сервисы обращаются друг к другу только по уникальным
+#   алиасам *-internal: backend и frontend подключены ещё и к dokploy-network, где
+#   короткие имена (postgres, redis, backend, qdrant) общие для всех стеков Dokploy.
 # - Все секреты — только из env (Dokploy Environment). Файл .env в репозиторий не коммитится.
 # - Миграции применяет отдельный сервис migrate до старта backend.
 #
@@ -15,8 +18,10 @@ x-backend-env: &backend-env
   APP_ENV: production
   SECRET_KEY: ${SECRET_KEY:?SECRET_KEY обязателен}
   ENCRYPTION_KEY: ${ENCRYPTION_KEY:?ENCRYPTION_KEY обязателен}
-  DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-assistent}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD обязателен}@postgres:5432/${POSTGRES_DB:-assistent}
-  REDIS_URL: redis://redis:6379/0
+  # Адреса — по уникальным алиасам в сети internal: короткое имя может принадлежать
+  # контейнеру другого стека в dokploy-network.
+  DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-assistent}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD обязателен}@postgres-internal:5432/${POSTGRES_DB:-assistent}
+  REDIS_URL: redis://redis-internal:6379/0
   # Имя `qdrant-internal` уникально в сети internal: backend подключён ещё и к
   # dokploy-network, где имя `qdrant` может принадлежать контейнеру другого стека.
   QDRANT_URL: http://qdrant-internal:6333
@@ -104,7 +109,9 @@ services:
       timeout: 5s
       retries: 10
     networks:
-      - internal
+      internal:
+        aliases:
+          - postgres-internal
 
   redis:
     image: redis:7-alpine
@@ -119,7 +126,9 @@ services:
       timeout: 5s
       retries: 10
     networks:
-      - internal
+      internal:
+        aliases:
+          - redis-internal
 
   qdrant:
     image: qdrant/qdrant:v1.19.2
@@ -189,8 +198,10 @@ services:
       retries: 3
       start_period: 40s
     networks:
-      - internal
-      - dokploy-network
+      internal:
+        aliases:
+          - backend-internal
+      dokploy-network:
     labels:
       - "traefik.docker.network=dokploy-network"
 

@@ -103,23 +103,28 @@ frontend — это nginx из `frontend/Dockerfile`, который прокс�
   добавляет Dokploy; в compose остаются только базовые метки
   `traefik.enable=true` и `traefik.docker.network=dokploy-network`.
 - nginx в образе frontend отдаёт SPA и проксирует `/api/` и `/media/` на
-  `backend:8000` (`frontend/nginx.conf`), поэтому вебхук Telegram приходит на тот же
+  `backend-internal:8000` (`frontend/nginx.conf`), поэтому вебхук Telegram приходит на тот же
   домен: `TELEGRAM_WEBHOOK_BASE_URL` обычно равен `https://<домен>`.
-- `qdrant` объявлен в сети `internal` с алиасом `qdrant-internal`, и backend обращается к
-  нему по `QDRANT_URL=http://qdrant-internal:6333`. Короткое имя `qdrant` не используется:
-  `backend` подключён ещё и к `dokploy-network`, где это имя может принадлежать
-  контейнеру другого стека на том же сервере — тогда запросы уходят в чужой Qdrant и
-  отвечают `401` (`Invalid API key` / `Must provide an API key`).
+- Все внутренние обращения идут по уникальным алиасам `*-internal` в сети `internal`:
+  `postgres-internal`, `redis-internal`, `backend-internal`, `qdrant-internal`. Короткие
+  имена (`postgres`, `redis`, `backend`, `qdrant`) не используются, потому что `backend`
+  и `frontend` подключены ещё и к `dokploy-network`, а там имена общие для всех стеков на
+  том же сервере: Docker DNS между сетями порядок не гарантирует, и запрос может уйти в
+  чужой контейнер другого стека Dokploy. Так уже случалось с `qdrant` — ответ `401`
+  (`Invalid API key` / `Must provide an API key`) от чужого Qdrant. Поэтому
+  `DATABASE_URL` указывает на `postgres-internal:5432`, `REDIS_URL` — на
+  `redis-internal:6379`, `QDRANT_URL` — на `qdrant-internal:6333`, а nginx фронтенда
+  проксирует на `backend-internal:8000`.
 
 ### Сервисы
 
 | Сервис | Роль | Особенности |
 |---|---|---|
-| `postgres` | PostgreSQL 16 | том `postgres_data`, healthcheck `pg_isready` |
-| `redis` | Redis 7 | `--appendonly yes`, том `redis_data`, healthcheck `redis-cli ping` |
+| `postgres` | PostgreSQL 16 | том `postgres_data`, healthcheck `pg_isready`, в сети `internal` алиас `postgres-internal` (backend ходит по `@postgres-internal:5432`) |
+| `redis` | Redis 7 | `--appendonly yes`, том `redis_data`, healthcheck `redis-cli ping`, в сети `internal` алиас `redis-internal` (`REDIS_URL=redis://redis-internal:6379/0`) |
 | `qdrant` | Qdrant `v1.19.2` | без авторизации (`environment` не задан), том `qdrant_data`, healthcheck — проверка TCP-порта (в образе нет curl), в сети `internal` алиас `qdrant-internal` (backend ходит по `QDRANT_URL=http://qdrant-internal:6333`) |
 | `migrate` | one-shot миграции | `alembic upgrade head`, `restart: "no"`, ждёт healthy postgres |
-| `backend` | FastAPI | `uvicorn app.main:app --host 0.0.0.0 --port 8000 --proxy-headers`, том `media_data` |
+| `backend` | FastAPI | `uvicorn app.main:app --host 0.0.0.0 --port 8000 --proxy-headers`, том `media_data`, в сети `internal` алиас `backend-internal` (nginx фронтенда ходит на `backend-internal:8000`) |
 | `worker` | arq | `arq app.workers.main.WorkerSettings`, том `media_data` |
 | `frontend` | nginx + SPA | healthcheck `wget --spider`, подключён к `dokploy-network` |
 | `seed-superadmin` | one-shot сид супер-админа | `python -m app.cli seed-superadmin`, профиль `seed`, `restart: "no"`, при обычном деплое не стартует |
