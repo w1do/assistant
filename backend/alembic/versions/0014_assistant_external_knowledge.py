@@ -3,7 +3,7 @@
 Адрес rag-search, идентификатор проекта и зашифрованный API-ключ хранятся
 на ассистенте; тумблер включает одновременный поиск с файловой базой знаний.
 
-Revision ID: 0014_assistant_external_knowledge
+Revision ID: 0014_external_knowledge
 Revises: 0013_messages_tool_context
 Create Date: 2026-12-15 00:00:00
 """
@@ -13,7 +13,7 @@ from collections.abc import Sequence
 import sqlalchemy as sa
 from alembic import op
 
-revision: str = "0014_assistant_external_knowledge"
+revision: str = "0014_external_knowledge"
 down_revision: str | None = "0013_messages_tool_context"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
