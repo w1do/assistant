@@ -1,5 +1,6 @@
 """HTTP-клиент OpenCode Go (OpenAI-совместимые /embeddings и /chat/completions)."""
 
+import asyncio
 import base64
 import json
 import logging
@@ -12,6 +13,10 @@ from app.core.errors import LLMNotConfiguredError, LLMProviderError
 from app.shared.llm.base import ChatResult, Embedder, ImagePart, LLMMessage, ToolCall
 
 logger = logging.getLogger(__name__)
+
+MAX_ATTEMPTS = 3
+DEFAULT_RETRY_DELAYS = (1.0, 3.0)
+MAX_RETRY_SECONDS = 30.0
 
 
 class OpenCodeGoClient:
@@ -38,28 +43,37 @@ class OpenCodeGoClient:
 
     async def _post(self, path: str, payload: dict) -> dict:
         self._ensure_configured()
-        try:
-            if self._http_client is not None:
-                response = await self._http_client.post(
-                    f"{self._base_url}{path}",
-                    json=payload,
-                    headers=self._headers,
-                    timeout=self._timeout,
-                )
-            else:
-                async with httpx.AsyncClient(timeout=self._timeout) as client:
-                    response = await client.post(
-                        f"{self._base_url}{path}",
+        url = f"{self._base_url}{path}"
+        for attempt in range(1, MAX_ATTEMPTS + 1):
+            try:
+                if self._http_client is not None:
+                    response = await self._http_client.post(
+                        url,
                         json=payload,
                         headers=self._headers,
+                        timeout=self._timeout,
                     )
-        except httpx.HTTPError as exc:
-            raise LLMProviderError("LLM-провайдер недоступен, попробуйте позже") from exc
-        if response.status_code >= 400:
-            raise LLMProviderError(
-                f"LLM-провайдер вернул ошибку {response.status_code}, попробуйте позже"
-            )
-        return response.json()
+                else:
+                    async with httpx.AsyncClient(timeout=self._timeout) as client:
+                        response = await client.post(
+                            url,
+                            json=payload,
+                            headers=self._headers,
+                        )
+            except httpx.HTTPError as exc:
+                if attempt == MAX_ATTEMPTS:
+                    raise LLMProviderError("LLM-провайдер недоступен, попробуйте позже") from exc
+                await asyncio.sleep(_retry_delay(attempt, None))
+                continue
+            if response.status_code < 400:
+                return response.json()
+            retryable = response.status_code == 429 or response.status_code >= 500
+            if not retryable or attempt == MAX_ATTEMPTS:
+                raise LLMProviderError(
+                    f"LLM-провайдер вернул ошибку {response.status_code}, попробуйте позже"
+                )
+            await asyncio.sleep(_retry_delay(attempt, response))
+        raise LLMProviderError("LLM-провайдер недоступен, попробуйте позже")
 
     async def embeddings(self, texts: list[str], *, model: str) -> list[list[float]]:
         data = await self._post("/embeddings", {"model": model, "input": texts})
@@ -141,6 +155,34 @@ class OpenCodeGoClient:
             # Пустой content — брак модели, а не ответ: вызывающий код не должен его разбирать.
             raise LLMProviderError("LLM-провайдер вернул пустой ответ")
         return answer
+
+
+def _retry_delay(attempt: int, response: httpx.Response | None) -> float:
+    default = DEFAULT_RETRY_DELAYS[min(attempt - 1, len(DEFAULT_RETRY_DELAYS) - 1)]
+    if response is None:
+        return default
+    raw = _retry_after_value(response)
+    if raw is None:
+        return default
+    try:
+        delay = float(raw)
+    except (TypeError, ValueError):
+        return default
+    return max(0.0, min(delay, MAX_RETRY_SECONDS))
+
+
+def _retry_after_value(response: httpx.Response) -> Any:
+    try:
+        data = response.json()
+    except ValueError:
+        data = None
+    if isinstance(data, dict):
+        raw = data.get("retry_after")
+        if raw is None and isinstance(data.get("error"), dict):
+            raw = data["error"].get("retry_after")
+        if raw is not None:
+            return raw
+    return response.headers.get("Retry-After")
 
 
 def _data_url(image: ImagePart) -> str:
