@@ -291,7 +291,7 @@ Super-admin платформы получает эффективную роль 
 строка). Ошибки сервиса приходят как
 `{"detail": {"code", "message"}}`, `401` — `unauthorized`. Используется `/search` (хиты с
 источниками), а не `/context`. Таймаут запроса — `RAG_SEARCH_TIMEOUT_SECONDS` (по умолчанию
-5 секунд). Как источники попадают в ответ ассистента — в [architecture.md](architecture.md)
+15 секунд). Как источники попадают в ответ ассистента — в [architecture.md](architecture.md)
 (раздел 6, шаг 9).
 
 ## 11. Telegram

@@ -158,7 +158,7 @@ Cron-задачи: `cleanup_expired_tokens` каждый час в минуту 
 `assistant_id`. Клиент сервиса — протокол `ExternalKnowledgeClient` и реализация
 `RagSearchClient` на `httpx` (зависимость `RagSearchClientDep`) в
 `backend/app/shared/rag_search/`; таймаут запроса задаёт `RAG_SEARCH_TIMEOUT_SECONDS`
-(по умолчанию 5 секунд).
+(по умолчанию 15 секунд).
 
 ## 5. Ключи LLM
 
@@ -248,7 +248,7 @@ Cron-задачи: `cleanup_expired_tokens` каждый час в минуту 
    - внешний — `POST {external_kb_url}/search` с заголовком `X-Api-Key` и телом
      `{"project_id", "query", "limit": rag_top_k}`; ответ содержит `hits` (`source_id`,
      `title`, `version`, `text`, `score`, `locator`) и `warning`. Таймаут запроса —
-     `RAG_SEARCH_TIMEOUT_SECONDS` (по умолчанию 5 секунд).
+     `RAG_SEARCH_TIMEOUT_SECONDS` (по умолчанию 15 секунд).
    При включённой внешней базе источники строятся из объединённых фрагментов: локальные
    релевантные (или локальный fallback), затем внешние; если релевантные локальные есть,
    результаты ниже порога в источники не попадают. Прежний путь — источники по всем

@@ -23,9 +23,9 @@
   Клиент внешней базы — протокол `ExternalKnowledgeClient` и `RagSearchClient` на `httpx` в
   `backend/app/shared/rag_search/` (зависимость `RagSearchClientDep`):
   `POST {base}/search` с `X-Api-Key` и телом
-  `{"project_id", "query", "limit"}`, проверка `GET {base}/projects/{project_id}`; таймаут —
-  `RAG_SEARCH_TIMEOUT_SECONDS` (по умолчанию 5 секунд). Используется `/search`, а не
-  `/context`.
+  `{"project_id", "query", "limit"}`, проверка `GET {base}/projects/{project_id}`; таймаут
+  задаёт переменная окружения `RAG_SEARCH_TIMEOUT_SECONDS` (по умолчанию 15 секунд).
+  Используется `/search`, а не `/context`.
 - **Одновременный поиск по файловой и внешней базе знаний.** `ChatPipeline.answer`
   (`backend/app/modules/chat/pipeline.py`) при включённой и настроенной внешней базе
   конкурентно выполняет локальный поиск (эмбеддинг вопроса, Qdrant по документам

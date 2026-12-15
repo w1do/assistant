@@ -19,7 +19,7 @@ rag-search, и дублировать их загрузкой файлов не�
   `backend/app/shared/rag_search/` (зависимость `RagSearchClientDep`); `POST {base}/search`
   с `X-Api-Key` и телом
   `{"project_id", "query", "limit"}`, проверка `GET {base}/projects/{project_id}`, таймаут
-  `RAG_SEARCH_TIMEOUT_SECONDS` (по умолчанию 5 секунд). Используется `/search`, не `/context`.
+  `RAG_SEARCH_TIMEOUT_SECONDS` (по умолчанию 15 секунд). Используется `/search`, не `/context`.
 - API модуля `knowledge` (маршруты документов не меняются):
   `GET .../external-knowledge` (участник), `PUT .../external-knowledge` (админ),
   `POST .../external-knowledge/check` (участник, всегда `200` с `{ok, status, message}`).

@@ -18,7 +18,7 @@
 - [x] 3.1 Добавить пакет `backend/app/shared/rag_search/`: протокол `ExternalKnowledgeClient`, клиент `RagSearchClient` на `httpx` и зависимость `RagSearchClientDep`.
 - [x] 3.2 Реализовать `POST {base}/search` с заголовком `X-Api-Key` и телом `{"project_id", "query", "limit"}` (клиент обрезает `query` до 2000 символов и ограничивает `limit` 1–50), разбор ответа `{hits, warning}` и ошибок `{"detail": {"code", "message"}}`, включая `401 unauthorized`.
 - [x] 3.3 Реализовать проверку `GET {base}/projects/{project_id}` с `X-Api-Key` и маппингом статусов проверки.
-- [x] 3.4 Добавить настройку `RAG_SEARCH_TIMEOUT_SECONDS` (по умолчанию 5 секунд) и передать таймаут в клиент.
+- [x] 3.4 Добавить настройку `RAG_SEARCH_TIMEOUT_SECONDS` (по умолчанию 15 секунд) и передать таймаут в клиент.
 - [x] 3.5 Подключить клиент к `ChatPipeline` во всех путях: тест-чат, Telegram, публичный API; закрытие клиента — в lifespan backend и воркера.
 
 ## 4. Поиск в пайплайне

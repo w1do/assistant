@@ -97,7 +97,7 @@ api_key?}` (непереданные или пустые значения бер
 `{hits: [{source_id, title, version, text, score, locator}], warning: null|string}`.
 Ошибки сервиса приходят как
 `{"detail": {"code", "message"}}`, `401` — `unauthorized`. Используется `/search`, а не
-`/context`. Таймаут запроса задаёт `RAG_SEARCH_TIMEOUT_SECONDS` (по умолчанию 5 секунд).
+`/context`. Таймаут запроса задаёт `RAG_SEARCH_TIMEOUT_SECONDS` (по умолчанию 15 секунд).
 
 #### Scenario: Поисковый запрос
 - **WHEN** пайплайн обращается к внешней базе

@@ -59,6 +59,7 @@ cp .env.example .env
 | `PUBLIC_API_RATE_LIMIT_PER_MINUTE` | лимит запросов одного ключа публичного API в минуту (по умолчанию 60) |
 | `SCENARIO_LIMIT`, `SCENARIO_NODES_LIMIT`, `SCENARIO_GENERATION_LIMIT`, `SCENARIO_GENERATION_RETRIES`, `SCENARIO_INTENT_TIMEOUT_SECONDS`, `SCENARIO_INTENT_CACHE_TTL_SECONDS`, `SCENARIO_INTENT_MIN_CONFIDENCE` | лимиты конструктора сценариев и настройки классификатора интентов; значения по умолчанию — из `backend/app/core/config.py` |
 | `BROADCAST_STALE_MINUTES` | порог, после которого зависшая рассылка ставится заново (по умолчанию 15). Проброшена в сервисы backend и worker в `docker-compose.yml`; в `docker-compose.prod.yml` — через общий env-блок `x-backend-env` (backend, worker, migrate). Задаётся через `.env` |
+| `RAG_SEARCH_TIMEOUT_SECONDS` | таймаут запроса к внешней базе знаний rag-search (по умолчанию 15 секунд): при превышении внешняя сторона поиска пропускается, диалог отвечает по локальной базе. Необязательная; в `docker-compose.prod.yml` проброшена через общий env-блок `x-backend-env` (backend, worker, migrate). Задаётся через `.env` |
 
 Секреты генерируются так: `SECRET_KEY` — `openssl rand -hex 32`; `ENCRYPTION_KEY` —
 Fernet-ключ либо произвольная строка, из которой он выводится через sha256. Порядок
