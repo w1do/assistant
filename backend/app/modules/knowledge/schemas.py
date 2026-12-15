@@ -20,3 +20,35 @@ class DocumentRead(APIModel):
     chunks_count: int
     progress: int
     created_at: datetime
+
+
+class ExternalKnowledgeSettingsRead(APIModel):
+    """Настройки внешней базы знаний ассистента; секрет отдаётся только маской."""
+
+    enabled: bool
+    url: str | None = None
+    project_id: str | None = None
+    api_key_masked: str | None = None
+
+
+class ExternalKnowledgeSettingsUpdate(APIModel):
+    enabled: bool
+    url: str | None = None
+    project_id: str | None = None
+    # Пустой или отсутствующий ключ сохраняет прежний; clear_api_key его очищает.
+    api_key: str | None = None
+    clear_api_key: bool = False
+
+
+class ExternalKnowledgeCheckRequest(APIModel):
+    """Проверка подключения: переданные поля важнее сохранённых."""
+
+    url: str | None = None
+    project_id: str | None = None
+    api_key: str | None = None
+
+
+class ExternalKnowledgeCheckResult(APIModel):
+    ok: bool
+    status: str
+    message: str

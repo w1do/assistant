@@ -493,6 +493,7 @@ export function CreateAssistantWizard({
                   workspaceId={workspaceId}
                   assistantId={assistant.id}
                   canManage
+                  canManageExternalKnowledge
                 />
               </div>
             ) : null}

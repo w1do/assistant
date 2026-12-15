@@ -29,6 +29,7 @@ class ChatSourceRead(APIModel):
     filename: str
     page: int | None = None
     score: float
+    origin: str = "local"
 
 
 class TestChatResponse(APIModel):

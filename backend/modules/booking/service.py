@@ -273,9 +273,17 @@ async def enabled_assistant_ids(session: AsyncSession) -> list[UUID]:
 # --- слоты -------------------------------------------------------------------
 
 
-async def get_slot(session: AsyncSession, assistant_id: UUID, slot_id: UUID) -> BookingSlot:
+async def slot_by_id(
+    session: AsyncSession, assistant_id: UUID, slot_id: UUID
+) -> BookingSlot | None:
+    """Слот по идентификатору; чужой слот другого ассистента не возвращается."""
     slot = await session.get(BookingSlot, slot_id)
-    if slot is None or slot.assistant_id != assistant_id:
+    return slot if slot is not None and slot.assistant_id == assistant_id else None
+
+
+async def get_slot(session: AsyncSession, assistant_id: UUID, slot_id: UUID) -> BookingSlot:
+    slot = await slot_by_id(session, assistant_id, slot_id)
+    if slot is None:
         raise NotFoundError("Слот не найден", code="slot_not_found")
     return slot
 
@@ -379,8 +387,8 @@ async def free_days(
     moment = ensure_utc(now or utcnow())
     tz = grid.zone(settings)
     today = moment.astimezone(tz).date()
-    horizon_end = today + timedelta(days=max(settings.horizon_days, 1) - 1)
-    slots = await free_slots(session, assistant_id, settings, today, horizon_end, now=moment)
+    last_day = horizon_end(settings, today)
+    slots = await free_slots(session, assistant_id, settings, today, last_day, now=moment)
     days: list[date] = []
     for slot in slots:
         day = slot.starts_at.astimezone(tz).date()
@@ -390,6 +398,11 @@ async def free_days(
         if len(days) >= limit:
             break
     return days
+
+
+def horizon_end(settings: Settings, day: date) -> date:
+    """Последний день горизонта записи: `horizon_days` локальных дней начиная с `day`."""
+    return day + timedelta(days=max(settings.horizon_days, 1) - 1)
 
 
 async def free_slots_of_day(

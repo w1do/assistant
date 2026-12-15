@@ -16,11 +16,11 @@
   (`multipart/form-data`).
 - Файлы и аватары раздаются статикой по `/media` (`StaticFiles` в `backend/app/main.py`).
 
-**Сколько маршрутов.** В модулях, описанных в этом документе, объявлено **65** маршрутов:
-**63** через декораторы `@router.*` и **2** через второй роутер `invites_router` в
+**Сколько маршрутов.** В модулях, описанных в этом документе, объявлено **70** маршрутов:
+**68** через декораторы `@router.*` и **2** через второй роутер `invites_router` в
 `backend/app/modules/workspaces/router.py` (приглашения по адресу `/api/v1/invites`).
 Общий `grep -rhnE "@router\.(get|post|patch|put|delete)" backend/app/modules/*/router.py |
-wc -l` вернёт больше (**70**): в документе пока не описаны маршруты модулей `billing`
+wc -l` вернёт больше (**74**): в документе пока не описаны маршруты модулей `billing`
 (`billing/router.py`, 3) и `public_api` (`public_api/router.py`, 3; выпуск и отзыв ключей —
 `public_api/panel_router.py`, 4). Дополнительно есть служебный `GET /api/v1/health`,
 объявленный в `backend/app/main.py` декоратором `@app.get`; он не входит ни в одно из этих
@@ -199,7 +199,7 @@ Super-admin платформы получает эффективную роль 
 
 | Метод | Путь | Назначение | Роль | Тело запроса | Ответ |
 |---|---|---|---|---|---|
-| POST | `/{workspace_id}/assistants/{assistant_id}/test-chat` | Ответ ассистента по базе знаний без Telegram | участник | `message` (до 8000), `history[]` (`role`, `content`) | `answer`, `sources[]` (`filename`, `page`, `score`), `fallback`, `escalated`, `lead_id`, `lead_delivery_status` |
+| POST | `/{workspace_id}/assistants/{assistant_id}/test-chat` | Ответ ассистента по базе знаний без Telegram | участник | `message` (до 8000), `history[]` (`role`, `content`) | `answer`, `sources[]` (`filename`, `page`, `score`, `origin` — `local` или `external`), `fallback`, `escalated`, `lead_id`, `lead_delivery_status` |
 | POST | `/{workspace_id}/assistants/{assistant_id}/test-telegram` | Отправить тестовое сообщение администраторам бота и показать диагностику webhook | админ | — | `ok`, `delivered_to[]`, `failed[]` (`chat_id`, `error`), `webhook_url`, `pending_update_count`, `last_error_message`, `webhook_status` |
 
 Тест-чат идёт тем же пайплайном, что и Telegram: если ключ LLM не задан или пайплайн
@@ -245,6 +245,54 @@ Super-admin платформы получает эффективную роль 
 При загрузке проверяются расширение, сигнатура файла (для pdf и docx) и читаемость
 парсером; лимит — 20 документов на ассистента и 20 МБ на файл. Индексация выполняется
 фоновой задачей, поэтому сразу после загрузки статус `uploaded` или `processing`.
+
+### Внешняя база знаний
+
+Настройки внешней базы знаний rag-search хранятся на ассистенте, а не на Workspace.
+
+| Метод | Путь | Назначение | Роль | Тело запроса | Ответ |
+|---|---|---|---|---|---|
+| GET | `/{workspace_id}/assistants/{assistant_id}/external-knowledge` | Настройки внешней базы знаний | участник | — | `enabled`, `url`, `project_id`, `api_key_masked` |
+| PUT | `/{workspace_id}/assistants/{assistant_id}/external-knowledge` | Сохранить настройки | админ | `enabled`, `url`, `project_id`, `api_key?`, `clear_api_key?` | `enabled`, `url`, `project_id`, `api_key_masked` |
+| POST | `/{workspace_id}/assistants/{assistant_id}/external-knowledge/check` | Проверить подключение | участник | опционально `url`, `project_id`, `api_key` | `ok`, `status`, `message` |
+
+`ExternalKnowledgeSettingsRead`: `enabled` (`bool`, по умолчанию `false`), `url` (`string | null`),
+`project_id` (`string | null`), `api_key_masked` (`string | null`). API возвращает ключ только
+маской (`SecretCipher.masked`), сам ключ не отдаётся и не пишется в логи.
+
+Правила `PUT`:
+
+- непустой `api_key` заменяет ключ и шифруется; отсутствующий или пустой `api_key`
+  сохраняет прежний ключ;
+- `clear_api_key = true` очищает сохранённый ключ; одновременно передать непустой `api_key`
+  и `clear_api_key = true` нельзя — `422 validation_failed`;
+- пустые `url` и `project_id` сохраняются как `null`; непустой `url` должен быть `http` или
+  `https` с хостом (проверяется и при `enabled = false`);
+- длины полей: `url` — до 512 символов, `project_id` — до 128, `api_key` — до 512;
+- при `enabled = true` обязательны `url`, `project_id` и ключ — новый или уже сохранённый;
+  иначе доменная ошибка валидации (`validation_failed`).
+
+`POST .../external-knowledge/check` отвечает `200` с `{ok, status, message}`; `message` на
+русском. Непереданные или пустые `url`, `project_id`, `api_key` в теле берутся из сохранённых
+настроек. Статусы: `ok` — подключение работает; `unauthorized` — ключ отклонён (`401`/`403`);
+`not_found` — проект не найден (`404`); `invalid_url` — некорректная ссылка; `unavailable` —
+сервис недоступен (сетевая ошибка или `5xx`); `timeout` — истёк таймаут; `not_configured` —
+не хватает настроек для проверки; `error` — прочий HTTP-статус или неожиданный сбой
+(реальный клиент сам возвращает `error` с сообщением «Не удалось проверить подключение»).
+Если исключение выброшено наружу другой реализацией клиента, сервис отвечает `200` с
+`ok = false`, `status = unavailable` и тем же сообщением. Редактор может читать настройки и
+проверять подключение, но не изменять их; чужой ассистент — `404 not_found`.
+
+Сервис rag-search (базовый URL вида `https://rag.w1do.ru/api/v1`) проверяется запросом
+`GET {base}/projects/{project_id}` с заголовком `X-Api-Key`. Поиск идёт через
+`POST {base}/search` с заголовком `X-Api-Key` и телом `{"project_id", "query", "limit"}`
+(клиент обрезает `query` до 2000 символов и ограничивает `limit` диапазоном 1–50); ответ —
+`hits` (`source_id`, `title`, `version`, `text`, `score`, `locator`) и `warning` (`null` или
+строка). Ошибки сервиса приходят как
+`{"detail": {"code", "message"}}`, `401` — `unauthorized`. Используется `/search` (хиты с
+источниками), а не `/context`. Таймаут запроса — `RAG_SEARCH_TIMEOUT_SECONDS` (по умолчанию
+5 секунд). Как источники попадают в ответ ассистента — в [architecture.md](architecture.md)
+(раздел 6, шаг 9).
 
 ## 11. Telegram
 
@@ -508,7 +556,7 @@ activation_order_mismatch`. Порядок (`position`, от 0) решает, к
 |---|---|---|---|---|
 | GET | `/api/v1/health` | Проверка живости и доступности базы | без токена | `{"status": "ok", "db": "ok"}` или `503` `{"status": "degraded", "db": "error"}` |
 
-Маршрут объявлен в `backend/app/main.py`, а не в модуле, поэтому в счёт 63
+Маршрут объявлен в `backend/app/main.py`, а не в модуле, поэтому в счёт 68
 маршрутов `@router.*` не входит. Его используют healthcheck'и backend, а подробности
 диагностики — в [operations.md](operations.md).
 
@@ -520,14 +568,14 @@ activation_order_mismatch`. Порядок (`position`, от 0) решает, к
 | Workspace | `backend/app/modules/workspaces/router.py` (`router`) | 9 |
 | Приглашения | `backend/app/modules/workspaces/router.py` (`invites_router`) | 2 |
 | Ассистенты | `backend/app/modules/assistants/router.py` | 11 |
-| Чат и проверка доставки | `backend/app/modules/chat/router.py` | 3 |
-| База знаний | `backend/app/modules/knowledge/router.py` | 5 |
+| Чат и проверка доставки | `backend/app/modules/chat/router.py` | 4 |
+| База знаний | `backend/app/modules/knowledge/router.py` | 8 |
 | Telegram | `backend/app/modules/telegram/router.py` | 1 |
 | Вовлечение | `backend/app/modules/engagement/router.py` | 9 |
 | Конструктор сценариев | `backend/app/modules/scenarios/router.py` | 15 |
 | Заявки | `backend/app/modules/leads/router.py` | 4 |
-| **Итого** | | **65** |
+| **Итого** | | **70** |
 
-Из 65 маршрутов 63 объявлены декоратором `@router.*`, 2 — через `invites_router`.
+Из 70 маршрутов 68 объявлены декоратором `@router.*`, 2 — через `invites_router`.
 Маршруты модулей `billing` и `public_api` в эту таблицу не входят — см. раздел 1. Плюс
 служебный `GET /api/v1/health` в `backend/app/main.py`.

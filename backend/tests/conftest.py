@@ -26,6 +26,12 @@ from app.modules.workspaces.models import Invite, Membership, Workspace  # noqa:
 from app.shared.cache import get_cache
 from app.shared.llm.base import ChatResult, ImagePart, ToolCall
 from app.shared.llm.deps import get_chat_client_factory, get_embedder_factory
+from app.shared.rag_search.base import (
+    ExternalCheckResult,
+    ExternalKnowledgeHit,
+    ExternalSearchResult,
+)
+from app.shared.rag_search.deps import get_rag_search_client
 from app.shared.vector.base import ChunkPoint
 from app.shared.vector.deps import get_vector_store
 from app.workers.context import WorkerDeps
@@ -47,9 +53,12 @@ class FakeEmbedder:
     def __init__(self, dim: int = 8) -> None:
         self.dim = dim
         self.calls: list[list[str]] = []
+        self.error: Exception | None = None
 
     async def embed_texts(self, texts: list[str]) -> list[list[float]]:
         self.calls.append(list(texts))
+        if self.error is not None:
+            raise self.error
         return [
             [
                 float((sum(ord(char) for char in text) + position) % 7 + 1)
@@ -133,6 +142,7 @@ class FakeVectorStore:
         self.deleted_documents: list[tuple[str, str]] = []
         self.deleted_assistants: list[tuple[str, str]] = []
         self.deleted_collections: list[str] = []
+        self.error: Exception | None = None
 
     async def ensure_collection(self, workspace_id, dim: int) -> None:
         self.collections[str(workspace_id)] = dim
@@ -158,7 +168,66 @@ class FakeVectorStore:
 
     async def search(self, workspace_id, *, assistant_id, vector, limit: int = 5):
         del workspace_id, vector, limit
+        if self.error is not None:
+            raise self.error
         return list(self.search_results)
+
+
+class FakeExternalKnowledgeClient:
+    """Фейк rag-search: настраиваемые хиты, предупреждение, ошибка и результат проверки."""
+
+    def __init__(self) -> None:
+        self.hits: list[ExternalKnowledgeHit] = []
+        self.warning: str | None = None
+        self.error: Exception | None = None
+        self.check_error: Exception | None = None
+        self.check_result = ExternalCheckResult(
+            ok=True,
+            status="ok",
+            message="Подключение установлено",
+        )
+        self.search_calls: list[dict[str, Any]] = []
+        self.check_calls: list[dict[str, Any]] = []
+
+    async def search(
+        self,
+        *,
+        base_url: str,
+        api_key: str,
+        project_id: str,
+        query: str,
+        limit: int,
+    ) -> ExternalSearchResult:
+        self.search_calls.append(
+            {
+                "base_url": base_url,
+                "api_key": api_key,
+                "project_id": project_id,
+                "query": query,
+                "limit": limit,
+            }
+        )
+        if self.error is not None:
+            raise self.error
+        return ExternalSearchResult(hits=list(self.hits), warning=self.warning)
+
+    async def check_connection(
+        self,
+        *,
+        base_url: str,
+        api_key: str,
+        project_id: str,
+    ) -> ExternalCheckResult:
+        self.check_calls.append(
+            {
+                "base_url": base_url,
+                "api_key": api_key,
+                "project_id": project_id,
+            }
+        )
+        if self.check_error is not None:
+            raise self.check_error
+        return self.check_result
 
 
 class FakeEmailSender:
@@ -463,6 +532,11 @@ def vector_store() -> FakeVectorStore:
 
 
 @pytest.fixture
+def external_knowledge_client() -> FakeExternalKnowledgeClient:
+    return FakeExternalKnowledgeClient()
+
+
+@pytest.fixture
 def email_outbox() -> FakeEmailSender:
     return FakeEmailSender()
 
@@ -490,6 +564,7 @@ async def worker_deps(
     email_outbox: FakeEmailSender,
     telegram: TelegramMock,
     cache: FakeCache,
+    external_knowledge_client: FakeExternalKnowledgeClient,
 ) -> WorkerDeps:
     return WorkerDeps(
         session_factory=session_factory,
@@ -501,6 +576,7 @@ async def worker_deps(
         telegram_factory=telegram.factory,
         cache=cache,
         job_queue=None,
+        external_knowledge_client=external_knowledge_client,
     )
 
 
@@ -533,6 +609,7 @@ async def app(
     cache: FakeCache,
     embedder: FakeEmbedder,
     chat: FakeChat,
+    external_knowledge_client: FakeExternalKnowledgeClient,
 ) -> AsyncIterator[FastAPI]:
     application = create_app()
 
@@ -547,6 +624,7 @@ async def app(
     application.dependency_overrides[get_cache] = lambda: cache
     application.dependency_overrides[get_embedder_factory] = lambda: lambda api_key: embedder
     application.dependency_overrides[get_chat_client_factory] = lambda: lambda credentials: chat
+    application.dependency_overrides[get_rag_search_client] = lambda: external_knowledge_client
     yield application
 
 

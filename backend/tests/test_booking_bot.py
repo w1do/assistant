@@ -2,6 +2,7 @@
 
 import importlib
 import json
+from datetime import datetime
 from types import SimpleNamespace
 from uuid import UUID, uuid4
 
@@ -27,8 +28,8 @@ from tests.booking_support import (  # noqa: F401 - фикстуры импор�
     auth,
     cards_to,
     panel_url,
-    parse,
     prepayment_body,
+    public_slots,
     put_settings,
     receipt_chat_fixture,
     receipt_json,
@@ -244,25 +245,26 @@ async def test_engine_returns_dates_buttons_with_title(
 
 
 async def _pick_time(handler_deps, assistant_id, telegram, target, *, update_id: int = 2) -> str:
-    """Нажатие даты и времени: возвращает epoch выбранного слота."""
+    """Нажатие даты и времени: возвращает `slot_id` из payload кнопки."""
     await telegram_handler.handle_update(
         handler_deps,
         assistant_id,
         callback_update(f"mod:booking:dt:{target:%Y%m%d}", update_id=update_id, message_id=40),
     )
     keyboard = cards_to(telegram, CLIENT_TG_ID)[-1]["reply_markup"]["inline_keyboard"]
-    epoch = keyboard[0][0]["callback_data"].split(":")[-1]
+    slot_id = keyboard[0][0]["callback_data"].split(":")[-1]
+    assert UUID(slot_id)  # в кнопке идентификатор слота, а не пересобранное время
     await telegram_handler.handle_update(
         handler_deps,
         assistant_id,
-        callback_update(f"mod:booking:t:{epoch}", update_id=update_id + 1, message_id=41),
+        callback_update(f"mod:booking:t:{slot_id}", update_id=update_id + 1, message_id=41),
     )
-    return epoch
+    return slot_id
 
 
 async def _book_from_dialog(handler_deps, assistant_id, telegram, target, *, update_id: int = 2):
     """Диалог целиком: дата → время → имя → телефон → без пожелания."""
-    epoch = await _pick_time(handler_deps, assistant_id, telegram, target, update_id=update_id)
+    slot_id = await _pick_time(handler_deps, assistant_id, telegram, target, update_id=update_id)
     await telegram_handler.handle_update(
         handler_deps, assistant_id, message_update("Иван", update_id=update_id + 10)
     )
@@ -274,7 +276,7 @@ async def _book_from_dialog(handler_deps, assistant_id, telegram, target, *, upd
         assistant_id,
         callback_update("mod:booking:sk:0", update_id=update_id + 12, message_id=42),
     )
-    return epoch
+    return slot_id
 
 
 async def test_bot_dialog_requires_name_phone_and_comment(
@@ -294,7 +296,7 @@ async def test_bot_dialog_requires_name_phone_and_comment(
     )
     cache = FakeCache()
     handler_deps = deps(modules_db, telegram_booking, cache)
-    epoch = await _pick_time(handler_deps, assistant_id, telegram_booking, target)
+    slot_id = await _pick_time(handler_deps, assistant_id, telegram_booking, target)
     assert any("Как вас зовут" in text for text in texts_to(telegram_booking, CLIENT_TG_ID))
 
     await telegram_handler.handle_update(
@@ -323,10 +325,48 @@ async def test_bot_dialog_requires_name_phone_and_comment(
     assert items[0]["client_name"] == "Иван"
     assert items[0]["client_contact"] == "+79990001122"
     assert items[0]["comment"] is None
-    assert parse(items[0]["slot"]["starts_at"]).timestamp() == int(epoch)
+    assert items[0]["slot"]["id"] == slot_id
     success = cards_to(telegram_booking, CLIENT_TG_ID)[-1]
     assert "Вы записаны" in success["text"]
     assert "mod:booking:rec:0" in str(success.get("reply_markup"))
+
+
+async def test_bot_accepts_legacy_epoch_time_button_and_reports_stale_one(
+    modules_client, modules_db, telegram_booking
+) -> None:
+    owner = await owner_session(modules_client)
+    workspace_id, assistant_id, api_key = await seed_booking(modules_db)
+    target = today(1)
+    await put_settings(
+        modules_client,
+        owner["token"],
+        workspace_id,
+        assistant_id,
+        work_days=[target.weekday()],
+        work_start="09:00",
+        work_end="10:00",
+    )
+    slots = await public_slots(modules_client, api_key, target)
+    epoch = int(datetime.fromisoformat(slots["items"][0]["starts_at"]).timestamp())
+    handler_deps = deps(modules_db, telegram_booking, FakeCache())
+
+    await telegram_handler.handle_update(
+        handler_deps,
+        assistant_id,
+        callback_update("mod:booking:t:not-a-slot", update_id=2, message_id=40),
+    )
+    stale = texts_to(telegram_booking, CLIENT_TG_ID)
+    assert any("Кнопка устарела" in text for text in stale)
+    assert f"mod:booking:dt:{target:%Y%m%d}" in str(
+        cards_to(telegram_booking, CLIENT_TG_ID)[-1].get("reply_markup")
+    )
+
+    await telegram_handler.handle_update(
+        handler_deps,
+        assistant_id,
+        callback_update(f"mod:booking:t:{epoch}", update_id=3, message_id=41),
+    )
+    assert "Как вас зовут" in texts_to(telegram_booking, CLIENT_TG_ID)[-1]
 
 
 async def test_booking_without_admin_card_does_not_promise_sending(

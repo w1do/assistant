@@ -91,3 +91,10 @@ class Assistant(TimestampMixin, Base):
     topic_scope: Mapped[str | None] = mapped_column(String(500), nullable=True)
     # Свои запретные темы; пустой список означает дефолтный набор (chat/guard_in.py).
     blocked_topics: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
+    # Внешняя база знаний (rag-search): настройки живут на ассистенте.
+    external_kb_enabled: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="false"
+    )
+    external_kb_url: Mapped[str | None] = mapped_column(Text, nullable=True)
+    external_kb_project_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    external_kb_api_key_encrypted: Mapped[str | None] = mapped_column(Text, nullable=True)

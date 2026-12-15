@@ -33,6 +33,7 @@ from app.modules.public_api.schemas import (
 from app.shared.cache import Cache
 from app.shared.enums import Channel, RequestStatus
 from app.shared.llm.deps import ChatClientFactory, EmbedderFactory
+from app.shared.rag_search.base import ExternalKnowledgeClient
 from app.shared.time import utcnow
 from app.shared.vector.base import VectorStore
 
@@ -46,6 +47,7 @@ async def run_query(
     chat_factory: ChatClientFactory,
     embedder_factory: EmbedderFactory,
     vector_store: VectorStore,
+    external_knowledge_client: ExternalKnowledgeClient | None = None,
     request_log: RequestLog | None = None,
 ) -> AssistantReply:
     """Синхронный и асинхронный путь: оркестратор сам проверяет баланс и списывает цену."""
@@ -63,6 +65,7 @@ async def run_query(
             vector_store=vector_store,
             settings=get_settings(),
             api_key_id=identity.api_key.id,
+            external_knowledge_client=external_knowledge_client,
         )
     )
     return await orchestrator.answer(payload.message, request_log=request_log)

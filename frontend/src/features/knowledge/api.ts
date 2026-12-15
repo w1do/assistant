@@ -3,6 +3,14 @@ import type { KnowledgeDocument } from '@/entities/document'
 import { endpoints } from '@/shared/api/endpoints'
 import { request } from '@/shared/api/http-client'
 
+import type {
+  ExternalKnowledgeCheckPayload,
+  ExternalKnowledgeCheckResult,
+  ExternalKnowledgeSettings,
+  ExternalKnowledgeSettingsDto,
+  ExternalKnowledgeUpdatePayload,
+} from './types'
+
 export async function listDocuments(
   workspaceId: string,
   assistantId: string,
@@ -48,4 +56,50 @@ export async function reindexDocument(
   await request<unknown>(endpoints.documents.reindex(workspaceId, assistantId, documentId), {
     method: 'POST',
   })
+}
+
+function mapExternalKnowledgeSettings(
+  dto: ExternalKnowledgeSettingsDto,
+): ExternalKnowledgeSettings {
+  return {
+    enabled: dto.enabled,
+    url: dto.url,
+    projectId: dto.project_id,
+    apiKeyMasked: dto.api_key_masked,
+  }
+}
+
+export async function getExternalKnowledgeSettings(
+  workspaceId: string,
+  assistantId: string,
+): Promise<ExternalKnowledgeSettings> {
+  const data = await request<ExternalKnowledgeSettingsDto>(
+    endpoints.externalKnowledge.settings(workspaceId, assistantId),
+  )
+
+  return mapExternalKnowledgeSettings(data)
+}
+
+export async function updateExternalKnowledgeSettings(
+  workspaceId: string,
+  assistantId: string,
+  payload: ExternalKnowledgeUpdatePayload,
+): Promise<ExternalKnowledgeSettings> {
+  const data = await request<ExternalKnowledgeSettingsDto>(
+    endpoints.externalKnowledge.settings(workspaceId, assistantId),
+    { method: 'PUT', body: payload },
+  )
+
+  return mapExternalKnowledgeSettings(data)
+}
+
+export async function checkExternalKnowledge(
+  workspaceId: string,
+  assistantId: string,
+  payload: ExternalKnowledgeCheckPayload,
+): Promise<ExternalKnowledgeCheckResult> {
+  return request<ExternalKnowledgeCheckResult>(
+    endpoints.externalKnowledge.check(workspaceId, assistantId),
+    { method: 'POST', body: payload },
+  )
 }

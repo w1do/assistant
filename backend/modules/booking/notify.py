@@ -139,14 +139,15 @@ def date_buttons(days: list[date], *, appointment_id: UUID | None = None) -> lis
 def time_buttons(
     slots: list[BookingSlot], tz: ZoneInfo, *, appointment_id: UUID | None = None
 ) -> list[tuple[str, str]]:
-    """Кнопки времени: `t:` для новой записи, `mtt:` для переноса."""
+    """Кнопки времени: `t:` с `slot_id` для новой записи, `mtt:` с временем для переноса."""
     buttons: list[tuple[str, str]] = []
     for slot in slots:
         epoch = int(slot.starts_at.timestamp())
         label = slot.starts_at.astimezone(tz).strftime(TIME_LABEL)
         if appointment_id is None:
-            data = f"{CALLBACK_PREFIX}:t:{epoch}"
+            data = f"{CALLBACK_PREFIX}:t:{slot.id}"
         else:
+            # Два UUID в callback_data не влезают в лимит Telegram в 64 байта.
             data = f"{CALLBACK_PREFIX}:mtt:{appointment_id}:{epoch}"
         buttons.append((label, data))
     return buttons

@@ -1,13 +1,35 @@
-"""Сериализация документа для ответов API."""
+"""Сериализация документа и сервисы чтения базы знаний."""
 
+import logging
 from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.errors import NotFoundError
+from app.core.crypto import SecretCipher, get_cipher
+from app.core.errors import NotFoundError, ValidationFailedError
+from app.modules.assistants.models import Assistant
 from app.modules.knowledge import repository
 from app.modules.knowledge.models import Document
-from app.modules.knowledge.schemas import DocumentRead
+from app.modules.knowledge.schemas import (
+    DocumentRead,
+    ExternalKnowledgeCheckRequest,
+    ExternalKnowledgeCheckResult,
+    ExternalKnowledgeSettingsRead,
+)
+from app.shared.rag_search.base import (
+    ExternalKnowledgeClient,
+    clean_base_url,
+    is_valid_base_url,
+)
+
+logger = logging.getLogger(__name__)
+
+MAX_EXTERNAL_URL_LENGTH = 512
+MAX_EXTERNAL_PROJECT_ID_LENGTH = 128
+MAX_EXTERNAL_API_KEY_LENGTH = 512
+
+INVALID_URL_MESSAGE = "Некорректный адрес сервиса rag-search"
+NOT_CONFIGURED_MESSAGE = "Внешняя база знаний не настроена: заполните адрес, проект и API-ключ"
 
 
 def document_read(document: Document) -> DocumentRead:
@@ -43,3 +65,129 @@ async def get_document_or_404(
     if document is None:
         raise NotFoundError("Документ не найден")
     return document
+
+
+def external_knowledge_settings_read(
+    assistant: Assistant, cipher: SecretCipher | None = None
+) -> ExternalKnowledgeSettingsRead:
+    """Настройки внешней БЗ: ключ расшифровывается только для маски."""
+    secret_cipher = cipher or get_cipher()
+    return ExternalKnowledgeSettingsRead(
+        enabled=bool(assistant.external_kb_enabled),
+        url=assistant.external_kb_url,
+        project_id=assistant.external_kb_project_id,
+        api_key_masked=secret_cipher.masked(assistant.external_kb_api_key_encrypted),
+    )
+
+
+def normalize_external_url(value: str | None) -> str | None:
+    """Адрес внешней БЗ: пустое значение → None, иначе проверенный http/https."""
+    if value is None:
+        return None
+    cleaned = value.strip()
+    if not cleaned:
+        return None
+    if len(cleaned) > MAX_EXTERNAL_URL_LENGTH:
+        raise ValidationFailedError(
+            f"Адрес внешней базы знаний длиннее {MAX_EXTERNAL_URL_LENGTH} символов",
+            details={"field": "url"},
+        )
+    if not is_valid_base_url(cleaned):
+        raise ValidationFailedError(
+            "Адрес внешней базы знаний должен быть http/https с доменом",
+            details={"field": "url"},
+        )
+    return cleaned
+
+
+def normalize_external_project_id(value: str | None) -> str | None:
+    """Идентификатор проекта rag-search: пустое значение → None."""
+    if value is None:
+        return None
+    cleaned = value.strip()
+    if not cleaned:
+        return None
+    if len(cleaned) > MAX_EXTERNAL_PROJECT_ID_LENGTH:
+        raise ValidationFailedError(
+            f"Идентификатор проекта длиннее {MAX_EXTERNAL_PROJECT_ID_LENGTH} символов",
+            details={"field": "project_id"},
+        )
+    return cleaned
+
+
+def normalize_external_api_key(value: str | None) -> str | None:
+    """API-ключ rag-search: пустая строка считается отсутствием нового ключа."""
+    if value is None:
+        return None
+    cleaned = value.strip()
+    if not cleaned:
+        return None
+    if len(cleaned) > MAX_EXTERNAL_API_KEY_LENGTH:
+        raise ValidationFailedError(
+            f"API-ключ длиннее {MAX_EXTERNAL_API_KEY_LENGTH} символов",
+            details={"field": "api_key"},
+        )
+    return cleaned
+
+
+async def check_external_knowledge(
+    assistant: Assistant,
+    payload: ExternalKnowledgeCheckRequest | None,
+    *,
+    client: ExternalKnowledgeClient,
+    cipher: SecretCipher | None = None,
+) -> ExternalKnowledgeCheckResult:
+    """Проверка подключения: переданные значения важнее сохранённых."""
+    secret_cipher = cipher or get_cipher()
+    request = payload or ExternalKnowledgeCheckRequest()
+    url = (
+        request.url.strip()
+        if request.url is not None and request.url.strip()
+        else (assistant.external_kb_url or "").strip()
+    )
+    url = url or None
+    if url is not None and (len(url) > MAX_EXTERNAL_URL_LENGTH or not is_valid_base_url(url)):
+        return ExternalKnowledgeCheckResult(
+            ok=False,
+            status="invalid_url",
+            message=INVALID_URL_MESSAGE,
+        )
+    project_id = (
+        request.project_id.strip()
+        if request.project_id is not None and request.project_id.strip()
+        else (assistant.external_kb_project_id or "").strip()
+    )
+    project_id = project_id or None
+    api_key = (
+        request.api_key.strip() if request.api_key is not None and request.api_key.strip() else None
+    )
+    if api_key is None:
+        api_key = secret_cipher.decrypt_or_none(assistant.external_kb_api_key_encrypted)
+    if url is None or project_id is None or not api_key:
+        return ExternalKnowledgeCheckResult(
+            ok=False,
+            status="not_configured",
+            message=NOT_CONFIGURED_MESSAGE,
+        )
+    try:
+        result = await client.check_connection(
+            base_url=clean_base_url(url) or url,
+            api_key=api_key,
+            project_id=project_id,
+        )
+    except Exception as exc:  # проверка не должна ронять HTTP-ответ
+        logger.warning(
+            "Проверка внешней базы знаний ассистента %s: сбой клиента (%s)",
+            assistant.id,
+            type(exc).__name__,
+        )
+        return ExternalKnowledgeCheckResult(
+            ok=False,
+            status="unavailable",
+            message="Не удалось проверить подключение",
+        )
+    return ExternalKnowledgeCheckResult(
+        ok=result.ok,
+        status=result.status,
+        message=result.message,
+    )

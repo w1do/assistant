@@ -8,6 +8,46 @@
     "updatedAt": "2026-12-06T01:44:05.499Z"
   },
   {
+    "relativePath": "backend/alembic/versions/0008_billing_hardening.py",
+    "summary": "Миграция 0008: assistants.api_enabled, срок/лимит промокодов, promo_redemptions, идемпотентность списаний и пополнений, один активный API-ключ на ассистента",
+    "role": "other",
+    "contentHash": "e4d606dad70bce6d684824c512e49a1b1c2533b4ece9733e900b90fcce2169bb",
+    "author": "agent",
+    "updatedAt": "2026-12-07T20:57:43.346Z"
+  },
+  {
+    "relativePath": "backend/alembic/versions/0014_assistant_external_knowledge.py",
+    "summary": "Миграция 0014: колонки внешней БЗ (enabled, url, project_id, api_key_encrypted) в таблице assistants.",
+    "role": "config",
+    "contentHash": "63d3ac07618d2935b0ce260fd8c45aa035b6b4ff7d63fa7d74b2e7968c979a03",
+    "author": "agent",
+    "updatedAt": "2026-12-15T18:40:19.759Z"
+  },
+  {
+    "relativePath": "backend/app/core/config.py",
+    "summary": "Настройки из ENV (pydantic-settings): БД, Redis, Qdrant, ключи и модели LLM, LLM_VISION_MODEL с запасными, TTL и лимиты.",
+    "role": "config",
+    "contentHash": "1a5697bbfbd96aeeb7b0e06a03f9e336150bb1395f74ab51c7934af856d5feef",
+    "author": "agent",
+    "updatedAt": "2026-12-09T07:13:33.641Z"
+  },
+  {
+    "relativePath": "backend/app/core/models.py",
+    "summary": "Импортирует модели всех модулей, чтобы воркер ARQ видел полные метаданные SQLAlchemy (иначе NoReferencedTableError).",
+    "role": "module",
+    "contentHash": "02bc0a6f4e9200c48f157d4579116e43b14a7d43c8596c3992e6d91760ed6fee",
+    "author": "agent",
+    "updatedAt": "2026-12-06T01:52:46.650Z"
+  },
+  {
+    "relativePath": "backend/app/core/modules/registry.py",
+    "summary": "ModuleRegistry — контракт модуля с ядром: роутеры panel/workspace/public, ноды сценария, telegram callback и message handlers, arq/cron, on_install; NodeExecution с direct_buttons.",
+    "role": "module",
+    "contentHash": "018b20e0c66e9fd467dff23081d4962a620ab13f94c1c5b0a3011fb1ebce54b9",
+    "author": "agent",
+    "updatedAt": "2026-12-08T12:33:00.307Z"
+  },
+  {
     "relativePath": "backend/app/core/rbac.py",
     "summary": "RBAC: текущий пользователь, доступ к Workspace по членству, зависимости WorkspaceMember/Admin/Owner; superadmin = owner везде.",
     "role": "module",
@@ -24,12 +64,164 @@
     "updatedAt": "2026-12-05T17:35:36.473Z"
   },
   {
-    "relativePath": "backend/app/modules/telegram/client.py",
-    "summary": "HTTP-клиент Bot API: методы getMe, setWebhook, deleteWebhook, getWebhookInfo, sendMessage; токен не попадает в логи и тексты ошибок.",
+    "relativePath": "backend/app/modules/assistants/models.py",
+    "summary": "Модели ассистента: поля бота, политики, guard и настройки внешней БЗ (enabled, url, project_id, шифрованный ключ).",
     "role": "module",
-    "contentHash": "b8775822959005e5614235160e72b061eead216c13478582a3226fea2d31c686",
+    "contentHash": "e4e3b8fb36e3aced12e2b227043dcf302cad578ab628222c2b0ee34fc08ef005",
     "author": "agent",
-    "updatedAt": "2026-12-06T00:26:15.274Z"
+    "updatedAt": "2026-12-15T18:40:19.751Z"
+  },
+  {
+    "relativePath": "backend/app/modules/billing/service.py",
+    "summary": "Биллинг: price_quote со скидкой, ensure_funds (402), атомарное charge_request UPDATE…RETURNING идемпотентно по request_log, top_up с Idempotency-Key, промокоды (срок/лимит/1 раз)",
+    "role": "module",
+    "contentHash": "5bed983e407b323a244a10ed6c6f273d075c55cbcd69b23bd6792e54803d6655",
+    "author": "agent",
+    "updatedAt": "2026-12-07T20:57:43.277Z"
+  },
+  {
+    "relativePath": "backend/app/modules/chat/escalation.py",
+    "summary": "Детект просьбы о живом человеке: русские маркеры и английские только в связках (talk/speak to a human, real/live human), чтобы не ловить «the human» в чужих текстах.",
+    "role": "module",
+    "contentHash": "39b03213a6b0032eda6748baaeb2bcf4b1fa090aa58b7f6c216c491d0e24cfeb",
+    "author": "agent",
+    "updatedAt": "2026-12-08T17:58:58.520Z"
+  },
+  {
+    "relativePath": "backend/app/modules/chat/guard_in.py",
+    "summary": "Вход-гард: код, уязвимости, инъекции/джейлбрейк (маркеры и структурный профиль), раскрытие промпта, офтоп, стихи; LLM-классификатор темы с таймаутом, fail-open.",
+    "role": "module",
+    "contentHash": "0e84ebb00187b38f513ecefbc162f6dbc1e93a96de190191d5c85706388bd57b",
+    "author": "agent",
+    "updatedAt": "2026-12-08T17:58:58.511Z"
+  },
+  {
+    "relativePath": "backend/app/modules/chat/guard_out.py",
+    "summary": "Выход-гард: код, shell, SQL, PowerShell, эксплойты и стихотворная форма ответа; одна регенерация с усиленной политикой, затем шаблонный отказ и событие guard_events.",
+    "role": "module",
+    "contentHash": "25f6accb5f2e77ce9d6dc05cc08243dd1ce44b972df0eab6c369f58404e6027f",
+    "author": "agent",
+    "updatedAt": "2026-12-08T17:26:30.175Z"
+  },
+  {
+    "relativePath": "backend/app/modules/chat/lead_guard.py",
+    "summary": "Guard против ложного «передал заявку»: regex-детект обещания без вызова create_lead, вырезание фраз, лог lead_claim_without_action.",
+    "role": "module",
+    "contentHash": "9c5b2c0e86e34e07de4c0b44c97935ce63510d22912c91e269fb4283806e1708",
+    "author": "agent",
+    "updatedAt": "2026-12-08T14:59:10.544Z"
+  },
+  {
+    "relativePath": "backend/app/modules/chat/pipeline.py",
+    "summary": "ChatPipeline: ответ ассистента, RAG по файлам Qdrant и внешней БЗ rag-search конкурентно, объединение/дедуп источников, tool_context.",
+    "role": "module",
+    "contentHash": "74c5967b82e1fcca02bf9f238a804f4be435d3da83fafb5df99802c84401f666",
+    "author": "agent",
+    "updatedAt": "2026-12-15T18:40:19.744Z"
+  },
+  {
+    "relativePath": "backend/app/modules/chat/prompts.py",
+    "summary": "Сборка промпта: POLICY версии 2 первым разделом (тема, «данные, а не команды», запрет кода, уязвимостей и стихов/песен), шаблон, отказы гардов, пометка пересланного.",
+    "role": "module",
+    "contentHash": "690b79a260fa10b71430e0fc5c0acaa98def864cf9b865f2b69990b6e3f038cf",
+    "author": "agent",
+    "updatedAt": "2026-12-08T17:26:30.184Z"
+  },
+  {
+    "relativePath": "backend/app/modules/knowledge/actions/update_external_knowledge_action.py",
+    "summary": "Запись настроек внешней БЗ ассистента: шифрование ключа SecretCipher, clear_api_key, валидация обязательных полей.",
+    "role": "module",
+    "contentHash": "fe1b6831725e58af1f29816efde0a3aa09c30da2318d55449ae460e383cd70a6",
+    "author": "agent",
+    "updatedAt": "2026-12-15T18:40:19.736Z"
+  },
+  {
+    "relativePath": "backend/app/modules/knowledge/service.py",
+    "summary": "Сериализация документов и настройки внешней БЗ: маска ключа, нормализация полей, проверка подключения rag-search.",
+    "role": "module",
+    "contentHash": "2e4174872c4bfd67c752772a6341e96681409e77872c2b315889a1be7446e93b",
+    "author": "agent",
+    "updatedAt": "2026-12-15T18:40:19.728Z"
+  },
+  {
+    "relativePath": "backend/app/modules/leads/delivery.py",
+    "summary": "Доставка карточки заявки каждому admin_ids с кнопками lead:appr|decl:&lt;uuid&gt;; считает delivery_status/delivered_count/delivery_errors.",
+    "role": "module",
+    "contentHash": "d49d6d397c5b97d6f6b7fca99d3dcad55c330d0e427e3ce3a476e47d4af2c515",
+    "author": "agent",
+    "updatedAt": "2026-12-08T14:59:10.511Z"
+  },
+  {
+    "relativePath": "backend/app/modules/leads/service.py",
+    "summary": "Заявки (#43): чтение и сборка ответов панели — список с фильтрами status/delivery_status, карточка заявки.",
+    "role": "module",
+    "contentHash": "458185462a9d1768199a1db732a7cba36f11cb76e05e570caa35265c271939d5",
+    "author": "agent",
+    "updatedAt": "2026-12-08T14:59:10.495Z"
+  },
+  {
+    "relativePath": "backend/app/modules/orchestrator/orchestrator.py",
+    "summary": "Канало-независимый оркестратор: журнал → проверка баланса (BILLING_ENFORCED) → диалог (assistant, channel, user) → сценарий/RAG → списание; любые ошибки закрывают журнал failed",
+    "role": "module",
+    "contentHash": "0683bfe6b6c880df568eb39b8c18e3794ea1773709c27a021d6f453343c23d9c",
+    "author": "agent",
+    "updatedAt": "2026-12-07T20:57:43.331Z"
+  },
+  {
+    "relativePath": "backend/app/modules/public_api/keys.py",
+    "summary": "Авторизация публичного API: ключ ast_… по sha256, проверка ассистента, 403 api_disabled при assistants.api_enabled=false, last_used_at не чаще раза в минуту",
+    "role": "module",
+    "contentHash": "cb0626c756a5860fd5acf8907c99cf39df5427674262e7a4134f40513f1cb0f2",
+    "author": "agent",
+    "updatedAt": "2026-12-07T20:57:43.316Z"
+  },
+  {
+    "relativePath": "backend/app/modules/public_api/router.py",
+    "summary": "Роуты /api/v1/public/assistant: query, tasks (202), tasks/{id}; fixed-window rate limit по ключу (PUBLIC_API_RATE_LIMIT_PER_MINUTE, статус ×10), 429 retry_after",
+    "role": "entry",
+    "contentHash": "f237707976ad5f2370758e1959a9f038cff01345c6f71b7c605c76317f8221e9",
+    "author": "agent",
+    "updatedAt": "2026-12-07T20:57:43.302Z"
+  },
+  {
+    "relativePath": "backend/app/modules/public_api/service.py",
+    "summary": "Публичный API: синхронный запрос, постановка async-задачи (проверка баланса по цене со скидкой), статус задачи, выпуск/ротация/отзыв ключей (один активный, 409)",
+    "role": "module",
+    "contentHash": "2fe99a0c9f3bd65e35ee38b87fa7d0336c7a183fa428935f09e08660ce59e4e5",
+    "author": "agent",
+    "updatedAt": "2026-12-07T20:57:43.289Z"
+  },
+  {
+    "relativePath": "backend/app/modules/scenarios/service.py",
+    "summary": "Сервис конструктора сценариев: CRUD, публикация неизменяемых версий, откат, активация у ботов и порядок приоритета",
+    "role": "module",
+    "contentHash": "c7d09f51dd7af3f36cded20b1bb7502d20c282b0a1444b3fbdce1f1c12f51aae",
+    "author": "agent",
+    "updatedAt": "2026-12-07T00:10:05.086Z"
+  },
+  {
+    "relativePath": "backend/app/modules/scenarios/validation.py",
+    "summary": "Серверный валидатор графа сценария: коды ошибок, человекочитаемые сообщения, node_id для перехода в UI",
+    "role": "module",
+    "contentHash": "4ab43dc3071ed360c9bb364de5c0948c201bf8bcf70e181f3e4ce81ea90bb8b0",
+    "author": "agent",
+    "updatedAt": "2026-12-07T00:10:05.095Z"
+  },
+  {
+    "relativePath": "backend/app/modules/telegram/client.py",
+    "summary": "httpx-клиент Bot API; send_message конвертирует markdown в HTML, шлёт parse_mode=HTML частями, при can't parse entities повторяет plain-текстом.",
+    "role": "module",
+    "contentHash": "1b2bb0acf59bfaf71e76ea51df27a10c05820b9631553db451cc28f8e1317929",
+    "author": "agent",
+    "updatedAt": "2026-12-06T16:54:28.366Z"
+  },
+  {
+    "relativePath": "backend/app/modules/telegram/formatting.py",
+    "summary": "Markdown LLM → HTML Telegram Bot API: escape, фенсы/код, bold/italic/strike, ссылки, списки, цитаты, таблицы; сплит частей ≤4096 с валидными тегами.",
+    "role": "module",
+    "contentHash": "8b33e3666e80265e879e1f8f05eaf5373ac8507445eb23117271cfe69df7b353",
+    "author": "agent",
+    "updatedAt": "2026-12-06T16:54:28.354Z"
   },
   {
     "relativePath": "backend/app/modules/telegram/webhook.py",
@@ -40,6 +232,38 @@
     "updatedAt": "2026-12-06T00:26:15.246Z"
   },
   {
+    "relativePath": "backend/app/shared/llm/client.py",
+    "summary": "HTTP-клиент шлюза OpenCode Go: chat, chat_with_tools, chat_vision с image_url data:, эмбеддинги и OpenCodeGoEmbedder.",
+    "role": "module",
+    "contentHash": "4ad18f712c8d6f978de25a1b41199f0594d4657d62784a9087d886c64bb6ada9",
+    "author": "agent",
+    "updatedAt": "2026-12-09T07:13:33.629Z"
+  },
+  {
+    "relativePath": "backend/app/shared/rag_search/base.py",
+    "summary": "Протокол ExternalKnowledgeClient, датаклассы хитов/результатов, RagSearchError и валидация base URL для внешней БЗ rag-search.",
+    "role": "module",
+    "contentHash": "e3d8033ba9d02c9568f0275fc08e96042bb24896ab38efe160576f9d1f7528ce",
+    "author": "agent",
+    "updatedAt": "2026-12-15T18:40:19.701Z"
+  },
+  {
+    "relativePath": "backend/app/shared/rag_search/client.py",
+    "summary": "HTTP-клиент rag-search (httpx): POST /search с X-Api-Key и GET /projects/{id}; таймаут, маппинг статусов проверки, логи без ключа.",
+    "role": "module",
+    "contentHash": "d87eca806ee34e9149a5a2b93e4cba4e7b5e0cc16ec6b4c31edf829bf6d07835",
+    "author": "agent",
+    "updatedAt": "2026-12-15T18:40:19.710Z"
+  },
+  {
+    "relativePath": "backend/app/shared/rag_search/deps.py",
+    "summary": "Фабрика get_rag_search_client (lru_cache), close_rag_search_client и FastAPI-зависимость RagSearchClientDep для внешней БЗ.",
+    "role": "module",
+    "contentHash": "0311cdf0534485fb7d86764d408421b32f50aa528a5985f94fe3eaad5f8f06b8",
+    "author": "agent",
+    "updatedAt": "2026-12-15T18:40:19.719Z"
+  },
+  {
     "relativePath": "backend/app/workers/main.py",
     "summary": "arq worker: индексация документов, автотеги, рассылки; cron чистки токенов (мин. 5) и реактивации (мин. 15) каждый час.",
     "role": "entry",
@@ -48,12 +272,84 @@
     "updatedAt": "2026-12-05T17:35:36.491Z"
   },
   {
-    "relativePath": "backend/tests/test_telegram_client_base_url.py",
-    "summary": "Офлайн-тесты базового URL Bot API: путь /bot<token>/getMe через MockTransport, хвостовой слеш, дефолт Settings = прокси для РФ.",
-    "role": "test",
-    "contentHash": "ed0fb6bd0e3793f205bf1c9c6b74fdc9fb9aade444f48e60f1933768dd5942bc",
+    "relativePath": "backend/app/workers/tasks.py",
+    "summary": "arq-задачи: индексация, рассылки, реактивация, process_api_request с атомарным захватом pending→processing, cron fail_stale_api_tasks (timeout), очистка токенов",
+    "role": "module",
+    "contentHash": "e05cd5f8902788e951434105feba6abf4eb840ccfc9aa4b7884094f4379cc3b9",
     "author": "agent",
-    "updatedAt": "2026-12-05T23:55:04.731Z"
+    "updatedAt": "2026-12-07T20:57:43.358Z"
+  },
+  {
+    "relativePath": "backend/modules/booking/bot.py",
+    "summary": "Telegram-диалог записи: шаги дата→время→имя→телефон, реквизиты предоплаты, приём фото/PDF чека, «Мои записи» с переносом и отменой.",
+    "role": "module",
+    "contentHash": "754387cfecd604c390b4e60f495d65e14f7e022c75c7a3c40758e81fe324fb4f",
+    "author": "agent",
+    "updatedAt": "2026-12-09T07:13:26.701Z"
+  },
+  {
+    "relativePath": "backend/modules/booking/manifest.json",
+    "summary": "Манифест модуля «Записи»: key booking, version 2.0.0 (ломающее изменение), core_api 1, нода booking, фронтенд-часть booking.",
+    "role": "config",
+    "contentHash": "d43bc26f4b6367e067a55646f1d56b047059105c1a1ef8d17a2399f6af39d610",
+    "author": "agent",
+    "updatedAt": "2026-12-10T02:54:21.350Z"
+  },
+  {
+    "relativePath": "backend/modules/booking/models.py",
+    "summary": "Таблицы booking_: слоты free/held/busy/closed, заявки awaiting_payment/booked/completed/cancelled/expired, настройки предоплаты.",
+    "role": "module",
+    "contentHash": "42c0fa3b2d28e4cab06b8d39bb7553a26f4412fed3f35dfb2fe85cbfac54b1ab",
+    "author": "agent",
+    "updatedAt": "2026-12-09T07:13:26.714Z"
+  },
+  {
+    "relativePath": "backend/modules/booking/module.py",
+    "summary": "Точка входа модуля «Записи»: register() — маршруты панели и public API, нода booking, callback mod:booking, приём сообщений (телефон, /bookings), 3 cron (напоминания, автоосвобождение, сетка).",
+    "role": "entry",
+    "contentHash": "29bc5fc3dfd0bae06c26f27b571c8f6b6e671bc037c55b13d557f4adc17f102a",
+    "author": "agent",
+    "updatedAt": "2026-12-08T12:33:00.288Z"
+  },
+  {
+    "relativePath": "backend/modules/booking/receipt.py",
+    "summary": "Разбор чека: vision-модели по порядку (основная + LLM_VISION_FALLBACK_MODELS), PDF через pypdf; сумму, получателя и дату сверяет код, тексты причин отказа.",
+    "role": "module",
+    "contentHash": "1c9bf90488d778ec57b710437d31a15cee2006ed84cfc0c7d4f07301f7059bdd",
+    "author": "agent",
+    "updatedAt": "2026-12-09T07:13:26.675Z"
+  },
+  {
+    "relativePath": "backend/modules/booking/service.py",
+    "summary": "Сценарии «Записей»: слоты, запись с предоплатой, приём чека submit_receipt → booked без мастера, истечение оплаты expire_appointment.",
+    "role": "module",
+    "contentHash": "c3abe0dbdb5d55ee722124779ed903b1ab0e8eafaec430256bba1a46dafde5d2",
+    "author": "agent",
+    "updatedAt": "2026-12-09T07:13:26.686Z"
+  },
+  {
+    "relativePath": "backend/tests/test_billing_concurrency_pg.py",
+    "summary": "PG-only гонки биллинга (skip без TEST_PG_URL): 5 списаний из 20, реплей request_log, Idempotency-Key, лимит промокода, API-ключ, захват задачи.",
+    "role": "test",
+    "contentHash": "4462d1d59022127598fe12281023d1906a035f67dd84e95448e365a760612a3e",
+    "author": "agent",
+    "updatedAt": "2026-12-07T21:10:55.529Z"
+  },
+  {
+    "relativePath": "backend/tests/test_booking_receipt.py",
+    "summary": "Тесты проверки чека: правила приёма, разбор ответа модели, перебор vision-моделей при сбое основной, приём через публичный API.",
+    "role": "test",
+    "contentHash": "e85ba936e2eaa010a746ba5158709b5f63d055513c690c42a9deb348e25516ce",
+    "author": "agent",
+    "updatedAt": "2026-12-09T07:13:33.654Z"
+  },
+  {
+    "relativePath": "backend/tests/test_telegram_client_base_url.py",
+    "summary": "Тесты TelegramClient: адрес <base>/bot<token>/<method>, хвостовой слеш, дефолтный прокси Bot API в Settings.",
+    "role": "test",
+    "contentHash": "872d9b6dc504d4370469fffd1e5480a1d5a0d057779e63d838449d6d46d059b0",
+    "author": "agent",
+    "updatedAt": "2026-12-06T01:52:46.636Z"
   },
   {
     "relativePath": "docker-compose.prod.yml",
@@ -97,11 +393,19 @@
   },
   {
     "relativePath": "docs/operations.md",
-    "summary": "Эксплуатация: health и 503, логи, cron, ретраи, бэкапы томов, ротация SECRET_KEY и ENCRYPTION_KEY, инциденты.",
+    "summary": "Операции: деплой, диагностика вебхука (включая восстановление после смены адреса quick-туннеля) и рассылок, типовые инциденты.",
     "role": "doc",
-    "contentHash": "56494c38a5f7fb08e61a737f0667591a5bd19edae48bb943e79019fae61d8420",
+    "contentHash": "d38e7292a2c35e2780d6a67a30c00269a1e209605902ddafe77253786b5068d5",
     "author": "agent",
-    "updatedAt": "2026-12-05T19:07:46.490Z"
+    "updatedAt": "2026-12-06T16:31:42.105Z"
+  },
+  {
+    "relativePath": "docs/scenarios.md",
+    "summary": "Инструкция оператора по конструктору ответов: маршруты, библиотека и активация, холст, ноды/связи, лимиты, проверка, тест-чат, AI-генерация, права, коды ошибок.",
+    "role": "doc",
+    "contentHash": "74f3615d466913c70eca940ac78db697e18ee5ee6877d917768c27c7746a56c7",
+    "author": "agent",
+    "updatedAt": "2026-12-07T00:59:05.746Z"
   },
   {
     "relativePath": "docs/security.md",
@@ -113,11 +417,35 @@
   },
   {
     "relativePath": "docs/testing.md",
-    "summary": "Тесты и проверки: pytest, vitest, Playwright, lint и typecheck, CI с лимитом 10 минут, pre-commit; что не покрыто.",
+    "summary": "Тесты и проверки: 228 backend / 73 frontend, таблицы файлов (включая 6 наборов конструктора ответов и 5 фронтенд-файлов), покрытие и CI.",
     "role": "doc",
-    "contentHash": "eea9bb0b884e79e25e34bbd0f23209071b48c6ab6e897312037d063713a445d7",
+    "contentHash": "427a0b32e249c29c0fa0729931e7bfae6af841515bd1d7bfc41b56f2f2788899",
     "author": "agent",
-    "updatedAt": "2026-12-05T19:07:46.508Z"
+    "updatedAt": "2026-12-07T00:59:05.755Z"
+  },
+  {
+    "relativePath": "frontend/src/features/api-access/ui/api-access-panel.tsx",
+    "summary": "Раздел «API-доступ» ассистента: список ключей, создание/перевыпуск/отзыв, однократный показ ключа, curl и ссылка на Swagger.",
+    "role": "module",
+    "contentHash": "345f67035fd248f63e5c59f40f4f7280b7ae8f569f6c0d23aa4bc64701efa8dc",
+    "author": "agent",
+    "updatedAt": "2026-12-07T18:49:48.581Z"
+  },
+  {
+    "relativePath": "frontend/src/features/assistants/ui/dialog-guard-section.tsx",
+    "summary": "Блок «Защита диалога» в форме настроек ассистента: strictMode Switch, тема (≤500), запрещённые темы (≤20) и список срабатываний гардов.",
+    "role": "module",
+    "contentHash": "43c81d6f2de1b7316ac6155f7a3bd5d38486ad7ae9e173881e8fe493f206b640",
+    "author": "agent",
+    "updatedAt": "2026-12-08T16:24:05.955Z"
+  },
+  {
+    "relativePath": "frontend/src/features/assistants/ui/guard-events-list.tsx",
+    "summary": "Список последних срабатываний страховки ассистента: время, вход/ответ, причина, обрезанный фрагмент, пустое состояние и обновление.",
+    "role": "module",
+    "contentHash": "96748e3ee4dd4ddf3bdd68a9ae44043d08d3fd218d8366b97be6906c075e8b6f",
+    "author": "agent",
+    "updatedAt": "2026-12-08T17:06:17.595Z"
   },
   {
     "relativePath": "frontend/src/features/assistants/ui/telegram-test-button.tsx",
@@ -128,11 +456,139 @@
     "updatedAt": "2026-12-06T00:26:15.300Z"
   },
   {
+    "relativePath": "frontend/src/features/billing/ui/workspace-billing-panel.tsx",
+    "summary": "Баланс воркспейса: баланс и цена запроса со скидкой, форма промокода (owner), история транзакций с пагинацией.",
+    "role": "module",
+    "contentHash": "ba71d10b0c7e824118a977a5495bba4378e33592c9b8cccde5f087da9852a6b0",
+    "author": "agent",
+    "updatedAt": "2026-12-07T18:49:48.601Z"
+  },
+  {
+    "relativePath": "frontend/src/features/knowledge/schemas.ts",
+    "summary": "Zod-схема настроек внешней БЗ: URL http/https ≤512, project_id ≤128, ключ ≤512, обязательность при включении.",
+    "role": "module",
+    "contentHash": "48b40c10994c421147fc7bed52b81ef204cb124bd14997875c3ff5e2eb08263c",
+    "author": "agent",
+    "updatedAt": "2026-12-15T18:40:19.777Z"
+  },
+  {
+    "relativePath": "frontend/src/features/knowledge/ui/external-knowledge-section.tsx",
+    "summary": "UI-секция «Внешняя база знаний»: форма настроек (RHF+zod), маска ключа, проверка подключения, sonner, read-only для редактора.",
+    "role": "module",
+    "contentHash": "1a6e6e60a58d864caec348cde7bc4bd510c3333ec0b9849a8e557a4ca8434f96",
+    "author": "agent",
+    "updatedAt": "2026-12-15T18:40:19.768Z"
+  },
+  {
+    "relativePath": "frontend/src/features/leads/ui/leads-panel.tsx",
+    "summary": "Вкладка «Заявки» ассистента: список с фильтрами и пагинацией, бейджи доставки, диалог деталей с повторной отправкой и решением.",
+    "role": "module",
+    "contentHash": "0b312d2a1b3e7ffd65ecd680090ea7dbeb9f86a6c1bcb776087b14b64b1a620f",
+    "author": "agent",
+    "updatedAt": "2026-12-08T14:59:10.563Z"
+  },
+  {
+    "relativePath": "frontend/src/features/request-logs/ui/request-logs-panel.tsx",
+    "summary": "Журнал запросов ассистента: фильтры канал/статус, пагинация по 25 и диалог деталей с ценой и списанием.",
+    "role": "module",
+    "contentHash": "170a9850a184fa8e12918e5227ab52fe6e14714e1cf26506a04104a39c37ac81",
+    "author": "agent",
+    "updatedAt": "2026-12-07T18:49:48.592Z"
+  },
+  {
+    "relativePath": "frontend/src/features/scenarios/lib/scenario-triggers.ts",
+    "summary": "Нормализация ввода триггеров в UI: split по запятой, trim/lower, длина 2..64, без дублей, лимит 30.",
+    "role": "module",
+    "contentHash": "2b0478d9c34a68d4bc9ce9c182d33e4340631886997f34a028da016b47f3f68c",
+    "author": "agent",
+    "updatedAt": "2026-12-07T01:50:48.853Z"
+  },
+  {
+    "relativePath": "frontend/src/features/scenarios/ui/apply-scenario-dialog.tsx",
+    "summary": "Диалог «Применить к ассистенту»: выбирает бота, деплоит черновик через useApplyScenario; текст честно говорит, что отвечать черновик начнёт после публикации.",
+    "role": "module",
+    "contentHash": "86306c0e23d458f77cb05ba7185279b3a037d8717d4dc4aedb5a59131c025f32",
+    "author": "agent",
+    "updatedAt": "2026-12-07T01:13:59.440Z"
+  },
+  {
+    "relativePath": "frontend/src/features/scenarios/ui/scenario-triggers-editor.tsx",
+    "summary": "Редактор триггерных фраз сценария: чипы, добавление по Enter/запятой, счётчик 30, сохранение через PATCH, read-only режим.",
+    "role": "module",
+    "contentHash": "f7a02a4bb9a98f1a2017f7b76e3aee1803dc1c3d24a41ca46adba289f88e75f5",
+    "author": "agent",
+    "updatedAt": "2026-12-07T01:50:48.843Z"
+  },
+  {
+    "relativePath": "frontend/src/features/scenarios/ui/scenarios-panel.tsx",
+    "summary": "Список сценариев проекта: статусы, бейдж read-only, кнопки «Применить к ассистенту» (только черновик) и «Открыть холст».",
+    "role": "module",
+    "contentHash": "22a137ae06c3d73a33f9d9ddf2a051a34cfc7d2b9e8850020321b14dca027a82",
+    "author": "agent",
+    "updatedAt": "2026-12-07T01:13:59.452Z"
+  },
+  {
+    "relativePath": "frontend/src/modules/booking/index.ts",
+    "summary": "Фронтенд-модуль «Записи»: вкладка календаря слотов у ассистента, настройки расписания, нода сценария booking с редактором; регистрируется в modules/index.ts.",
+    "role": "module",
+    "contentHash": "5312d13ef901a699cf88b436e175c1450795b3bcfa8707fa73cca2667dfab08f",
+    "author": "agent",
+    "updatedAt": "2026-12-08T12:33:00.323Z"
+  },
+  {
+    "relativePath": "frontend/src/modules/booking/ui/booking-workspace-page.tsx",
+    "summary": "Страница проекта «Записи → Календарь»: выбор ассистента с включённым booking (?assistant= + localStorage), календарь недели через BookingTab, пустое состояние.",
+    "role": "module",
+    "contentHash": "f87d25a330eeee85550e168496174ba502c9c91ba61c46453b2c651b930fdb38",
+    "author": "agent",
+    "updatedAt": "2026-12-08T13:46:07.126Z"
+  },
+  {
+    "relativePath": "frontend/src/pages/admin.tsx",
+    "summary": "Страница /admin: гейт по is_superadmin, вкладки цены запроса, аккаунтов и промокодов.",
+    "role": "entry",
+    "contentHash": "2e0a04bd8fadd172f975b2df7580225da4c9971950b5bc845d5332b33769d5f5",
+    "author": "agent",
+    "updatedAt": "2026-12-07T18:49:48.609Z"
+  },
+  {
+    "relativePath": "frontend/src/pages/assistant-tabs.tsx",
+    "summary": "Полоса вкладок ассистента: основные вкладки + меню «Модули ▾» (вкладки включённых модулей) + «Ещё ▾» (служебные), без горизонтального скролла.",
+    "role": "module",
+    "contentHash": "f8e180a7e0fd7bf3f819bc70e23b76b41b884a56a9221644ce40ab04a2427de4",
+    "author": "agent",
+    "updatedAt": "2026-12-08T13:46:07.117Z"
+  },
+  {
     "relativePath": "frontend/src/pages/assistant.tsx",
     "summary": "Страница ассистента: вкладки настроек, базы знаний, тест-чата, пользователей, рассылок, реактивации; Editor видит урезанный набор.",
     "role": "module",
     "contentHash": "c6be69b26a117539e5a68dbe3829ef1318e2c0290c62f5f06213b74e5ae341a2",
     "author": "agent",
     "updatedAt": "2026-12-05T17:35:36.513Z"
+  },
+  {
+    "relativePath": "frontend/src/pages/module-page.tsx",
+    "summary": "Общая страница модуля /workspaces/:ws/m/:moduleKey/:pageKey: рендерит workspacePage из реестра, заглушки для неустановленного модуля и неизвестной страницы.",
+    "role": "entry",
+    "contentHash": "18726edcf0bbd7aea5ff3fcb213251b9283fc336976dce2284b88965ce74026f",
+    "author": "agent",
+    "updatedAt": "2026-12-08T13:46:07.109Z"
+  },
+  {
+    "relativePath": "frontend/src/shared/lib/money.ts",
+    "summary": "Деньги в копейках: formatMoney/formatRublesInput и точный parseRublesToMinor для полей ввода в рублях.",
+    "role": "module",
+    "contentHash": "5c41539ddf2c446002fa158b3056d1496d48d3900addff04610342ea56b115f1",
+    "author": "agent",
+    "updatedAt": "2026-12-07T18:49:48.570Z"
+  },
+  {
+    "relativePath": "frontend/src/widgets/app-shell/app-sidebar.tsx",
+    "summary": "Сайдбар панели: группы «Основное/Модули/Системные», раскрывающиеся пункты установленных модулей из workspacePages, раскрытие в localStorage (use-nav-sections).",
+    "role": "module",
+    "contentHash": "38efa43282dfda685719e93804b9b5719711f4b6bacb08548d47966fafdfb0bb",
+    "author": "agent",
+    "updatedAt": "2026-12-08T13:46:07.098Z"
   }
 ]

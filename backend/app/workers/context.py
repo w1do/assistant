@@ -20,6 +20,8 @@ from app.shared.llm.deps import (
     build_embedder_factory,
     build_tagging_client_factory,
 )
+from app.shared.rag_search.base import ExternalKnowledgeClient
+from app.shared.rag_search.deps import get_rag_search_client
 from app.shared.vector.base import VectorStore
 from app.shared.vector.qdrant_store import QdrantVectorStore
 
@@ -37,6 +39,7 @@ class WorkerDeps:
     telegram_factory: TelegramClientFactory
     cache: Cache
     job_queue: JobQueue | None
+    external_knowledge_client: ExternalKnowledgeClient | None = None
 
 
 def build_telegram_factory(settings: Settings) -> TelegramClientFactory:
@@ -64,4 +67,5 @@ def build_worker_deps(settings: Settings | None = None, redis_client=None) -> Wo
         telegram_factory=build_telegram_factory(config),
         cache=cache,
         job_queue=job_queue,
+        external_knowledge_client=get_rag_search_client(),
     )

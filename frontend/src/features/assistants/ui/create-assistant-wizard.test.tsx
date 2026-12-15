@@ -40,6 +40,14 @@ const server = setupServer(
     return HttpResponse.json(assistantDto, { status: 201 })
   }),
   http.get(`${API}/workspaces/w-1/assistants/a-1/documents`, () => HttpResponse.json([])),
+  http.get(`${API}/workspaces/w-1/assistants/a-1/external-knowledge`, () =>
+    HttpResponse.json({
+      enabled: false,
+      url: null,
+      project_id: null,
+      api_key_masked: null,
+    }),
+  ),
 )
 
 beforeAll(() => server.listen({ onUnhandledFrame: 'error' }))

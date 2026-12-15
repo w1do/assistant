@@ -334,6 +334,7 @@ export function AssistantPage() {
               workspaceId={workspaceId}
               assistantId={assistant.id}
               canManage={canManageKnowledge}
+              canManageExternalKnowledge={canManage}
             />
           </GlassCard>
         </TabsContent>

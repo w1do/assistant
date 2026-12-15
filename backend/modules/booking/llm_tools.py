@@ -10,14 +10,18 @@
 (идентификаторы, ISO-время, реквизиты) нужны модели для следующего шага и клиенту
 как есть не пересказываются.
 
-Ошибки типизированы: `no_slots` — свободных окон нет, `slot_unavailable` — время
-заняли, `payment_not_configured` — реквизиты не заполнены, `tool_failed` — сбой
-внутри модуля. Ошибка не подтверждает запись и не обещает брони.
+Ошибки типизированы: `no_slots` — свободных окон нет, `day_outside_horizon` — день
+вне горизонта записи, `day_off` — нерабочий день, `slot_argument_invalid` — не
+передан или не разобран `slot_id`/`starts_at`, `slot_not_found` — такого слота нет
+в расписании, `slot_unavailable` — время заняли или оно прошло,
+`payment_not_configured` — реквизиты не заполнены, `tool_failed` — сбой внутри
+модуля. Ошибка не подтверждает запись и не обещает брони.
 """
 
 import logging
 from datetime import date, datetime
 from typing import Any
+from uuid import UUID
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import select
@@ -25,6 +29,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from app.core.errors import AppError
 from app.core.modules.runtime import LLMToolContext
+from app.shared.time import ensure_utc, utcnow
 
 from . import grid, notify, service
 from .models import ACTIVE_STATUSES, AppointmentStatus, BookingAppointment, BookingSlot, SlotStatus
@@ -57,7 +62,13 @@ MONTH_LABELS = (
 )
 
 NO_SLOTS_REPLY = "Свободных окон на ближайшие дни нет — расписание обновляется каждый день."
+PAST_DAY_REPLY = "Этот день уже прошёл — свободное время ищем начиная с {today}."
+HORIZON_REPLY = "На этот день запись ещё не открыта: расписание видно до {last}."
+DAY_OFF_REPLY = "{day} — нерабочий день, приёма нет. Выберите другую дату."
 SLOT_UNAVAILABLE_REPLY = "Это время уже заняли. Давайте выберем другое."
+SLOT_PAST_REPLY = "Это время уже прошло. Давайте выберем другое."
+SLOT_ARGUMENT_INVALID_REPLY = "Не понял, какое время вы выбрали. Назовите дату и время ещё раз."
+SLOT_NOT_FOUND_REPLY = "Не нашёл это время в расписании. Назовите, пожалуйста, другое время."
 PAYMENT_NOT_CONFIGURED_REPLY = (
     "Оплата онлайн сейчас недоступна: реквизиты ещё не заполнены. "
     "Мы уже сообщили об этом — загляните чуть позже."
@@ -72,8 +83,8 @@ FREE_SLOTS_SPEC: dict[str, Any] = {
         "description": (
             "Показывает свободные даты и время записи из календаря ассистента. Вызывай, "
             "когда клиент хочет записаться или спрашивает свободное время. В ответе только "
-            "реальные свободные слоты: называй клиенту время из ответа инструмента и не "
-            "придумывай окна сам."
+            "реальные свободные слоты: называй клиенту время из ответа инструмента, не "
+            "придумывай окна сам и запоминай `slot_id` — его передаёт booking_hold."
         ),
         "parameters": {
             "type": "object",
@@ -97,18 +108,26 @@ HOLD_SPEC: dict[str, Any] = {
         "description": (
             "Занимает выбранное клиентом время в календаре до оплаты предоплаты. Вызывай "
             "только после того, как клиент согласился на конкретное время из ответа "
-            "booking_free_slots, и передай начало слота в starts_at как есть. В ответе "
-            "сумма, реквизиты, получатель и срок оплаты — назови их клиенту целиком и "
-            "попроси прислать чек. Если инструмент вернул ошибку, время не занято: "
-            "предложи другое окно, не обещая брони."
+            "booking_free_slots, и передай `slot_id` этого окна — это тот же слот, дату и "
+            "время сам не пересчитывай. В ответе сумма, реквизиты, получатель и срок "
+            "оплаты — назови их клиенту целиком и попроси прислать чек. Если инструмент "
+            "вернул ошибку, время не занято: предложи другое окно, не обещая брони."
         ),
         "parameters": {
             "type": "object",
             "properties": {
+                "slot_id": {
+                    "type": "string",
+                    "description": (
+                        "Идентификатор слота `slot_id` из ответа booking_free_slots — "
+                        "предпочтительный аргумент"
+                    ),
+                },
                 "starts_at": {
                     "type": "string",
                     "description": (
-                        "Начало выбранного слота в ISO-8601, как в ответе свободных окон"
+                        "Начало выбранного слота в ISO-8601 со смещением, как в ответе "
+                        "свободных окон; нужен, только если `slot_id` не передан"
                     ),
                 },
                 "client_name": {
@@ -124,7 +143,7 @@ HOLD_SPEC: dict[str, Any] = {
                     "description": "Пожелание клиента к записи, если он его назвал",
                 },
             },
-            "required": ["starts_at", "client_name", "client_contact"],
+            "required": ["client_name", "client_contact"],
         },
     },
 }
@@ -153,8 +172,9 @@ def tool_error(code: str, message: str, reply: str | None = None) -> dict[str, A
 
 
 def day_label(day: date) -> str:
-    """«пн, 12 января»: подписи для текста клиенту, без локали системы."""
-    return f"{WEEKDAY_LABELS[day.weekday()]}, {day.day} {MONTH_LABELS[day.month - 1]}"
+    """«пн, 12 января 2026»: подписи с годом, чтобы модель не угадывала дату."""
+    month = MONTH_LABELS[day.month - 1]
+    return f"{WEEKDAY_LABELS[day.weekday()]}, {day.day} {month} {day.year}"
 
 
 def moment_label(moment: datetime, tz: ZoneInfo) -> str:
@@ -163,10 +183,11 @@ def moment_label(moment: datetime, tz: ZoneInfo) -> str:
 
 
 def slot_payload(slot: BookingSlot, tz: ZoneInfo) -> dict[str, Any]:
-    """Слот для модели: ISO-время для аргумента удержания и время в таймзоне."""
+    """Слот для модели: идентификатор для удержания, ISO-время и время в таймзоне."""
     local = slot.starts_at.astimezone(tz)
     return {
-        "starts_at": slot.starts_at.isoformat(),
+        "slot_id": str(slot.id),
+        "starts_at": ensure_utc(slot.starts_at).isoformat(),
         "date": local.date().isoformat(),
         "label": day_label(local.date()),
         "time": local.strftime(notify.TIME_LABEL),
@@ -237,6 +258,32 @@ def _parse_day(value: Any) -> date | None:
         return None
     try:
         return date.fromisoformat(value.strip())
+    except ValueError:
+        return None
+
+
+def _reject_day(settings: Settings, day: date) -> dict[str, Any] | None:
+    """Ответ вместо окон, если день вне горизонта записи или нерабочий."""
+    current = utcnow().astimezone(grid.zone(settings)).date()
+    if day < current:
+        reply = PAST_DAY_REPLY.format(today=day_label(current))
+        return tool_error("day_outside_horizon", reply, reply)
+    last_day = service.horizon_end(settings, current)
+    if day > last_day:
+        reply = HORIZON_REPLY.format(last=day_label(last_day))
+        return tool_error("day_outside_horizon", reply, reply)
+    if day.weekday() not in settings.work_days:
+        reply = DAY_OFF_REPLY.format(day=day_label(day))
+        return tool_error("day_off", reply, reply)
+    return None
+
+
+def _parse_slot_id(value: Any) -> UUID | None:
+    """Идентификатор слота из аргумента модели; мусор и пустое значение — «не назван»."""
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        return UUID(value.strip())
     except ValueError:
         return None
 
@@ -321,12 +368,39 @@ def _held_payload(
     }
 
 
+async def _chosen_slot(
+    context: LLMToolContext, arguments: dict[str, Any], settings: Settings
+) -> tuple[BookingSlot | None, str | None]:
+    """Слот по `slot_id` или `starts_at` и причина, если его найти не удалось."""
+    raw_slot_id = arguments.get("slot_id")
+    raw_starts_at = arguments.get("starts_at")
+    slot_id = _parse_slot_id(raw_slot_id)
+    starts_at = (
+        _parse_moment(raw_starts_at, grid.zone(settings))
+        if isinstance(raw_starts_at, str) and raw_starts_at.strip()
+        else None
+    )
+    if slot_id is None and starts_at is None:
+        return None, "invalid"
+    slot = None
+    if slot_id is not None:
+        slot = await service.slot_by_id(context.session, context.assistant.id, slot_id)
+    if slot is None and starts_at is not None:
+        slot = await service.slot_by_start(context.session, context.assistant.id, starts_at)
+    if slot is None:
+        return None, "not_found"
+    return slot, None
+
+
 async def free_slots(context: LLMToolContext, arguments: dict[str, Any]) -> dict[str, Any]:
     """Свободные даты и время по настройкам: только статус `free` и горизонт."""
     try:
         settings = await service.load_settings(context.session, context.assistant.id)
         requested = _parse_day(arguments.get("date"))
         if requested is not None:
+            rejected = _reject_day(settings, requested)
+            if rejected is not None:
+                return rejected
             slots = await service.free_slots_of_day(
                 context.session, context.assistant.id, settings, requested
             )
@@ -356,22 +430,15 @@ async def free_slots(context: LLMToolContext, arguments: dict[str, Any]) -> dict
 async def hold(context: LLMToolContext, arguments: dict[str, Any]) -> dict[str, Any]:
     """Удерживает слот до оплаты и отдаёт сумму, реквизиты, получателя и срок.
 
+    Слот берётся по `slot_id` из ответа свободных окон, а по `starts_at` — только
+    для совместимости с прежними вызовами.
     Повтор с тем же слотом для того же клиента идемпотентен: возвращается та же
     запись, тот же срок, вторая запись не создаётся. Если у клиента уже есть
     неоплаченная запись, второй слот не занимается — возвращается она же.
     """
     try:
         settings = await service.load_settings(context.session, context.assistant.id)
-        starts_at = _parse_moment(arguments.get("starts_at"), grid.zone(settings))
-        if starts_at is None:
-            return tool_error(
-                "slot_unavailable",
-                "Не передано время слота в ISO-8601",
-                SLOT_UNAVAILABLE_REPLY,
-            )
-        slot = await service.slot_by_start(context.session, context.assistant.id, starts_at)
-        if slot is None:
-            return tool_error("slot_unavailable", SLOT_UNAVAILABLE_REPLY, SLOT_UNAVAILABLE_REPLY)
+        slot, problem = await _chosen_slot(context, arguments, settings)
         # Идемпотентность проверяется до статуса слота: повтор с тем же временем видит
         # уже `held` слот и должен вернуть ту же запись, а не ошибку.
         existing = await service.awaiting_payment_appointment(
@@ -382,8 +449,22 @@ async def hold(context: LLMToolContext, arguments: dict[str, Any]) -> dict[str, 
         )
         if existing is not None:
             existing_slot = await _slot_of(context, existing)
-            repeated = existing.slot_id == slot.id
+            repeated = slot is not None and existing.slot_id == slot.id
             return _held_payload(existing, existing_slot, settings, repeated=repeated)
+        if slot is None:
+            if problem == "invalid":
+                return tool_error(
+                    "slot_argument_invalid",
+                    "Слот не разобран: передайте `slot_id` из ответа booking_free_slots",
+                    SLOT_ARGUMENT_INVALID_REPLY,
+                )
+            return tool_error(
+                "slot_not_found",
+                "Слот не найден в расписании по переданному `slot_id`/`starts_at`",
+                SLOT_NOT_FOUND_REPLY,
+            )
+        if ensure_utc(slot.starts_at) <= utcnow():
+            return tool_error("slot_unavailable", "Слот уже прошёл", SLOT_PAST_REPLY)
         if slot.status is not SlotStatus.FREE:
             return tool_error("slot_unavailable", SLOT_UNAVAILABLE_REPLY, SLOT_UNAVAILABLE_REPLY)
         appointment = await service.create_appointment(
@@ -405,7 +486,8 @@ async def hold(context: LLMToolContext, arguments: dict[str, Any]) -> dict[str, 
                 PAYMENT_NOT_CONFIGURED_REPLY,
             )
         if exc.code == "slot_unavailable":
-            return tool_error("slot_unavailable", exc.message, SLOT_UNAVAILABLE_REPLY)
+            reply = SLOT_PAST_REPLY if "прошёл" in exc.message else SLOT_UNAVAILABLE_REPLY
+            return tool_error("slot_unavailable", exc.message, reply)
         logger.warning("Записи: удержание слота не выполнено: %s", exc.message)
         return tool_error("tool_failed", TOOL_FAILED_REPLY, TOOL_FAILED_REPLY)
     except SQLAlchemyError:

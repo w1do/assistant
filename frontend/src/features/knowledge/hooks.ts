@@ -3,12 +3,30 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { hasPendingDocuments } from '@/entities/document'
 import type { KnowledgeDocument } from '@/entities/document'
 
-import { deleteDocument, listDocuments, reindexDocument, uploadDocuments } from './api'
+import {
+  checkExternalKnowledge,
+  deleteDocument,
+  getExternalKnowledgeSettings,
+  listDocuments,
+  reindexDocument,
+  updateExternalKnowledgeSettings,
+  uploadDocuments,
+} from './api'
+import type {
+  ExternalKnowledgeCheckPayload,
+  ExternalKnowledgeUpdatePayload,
+} from './types'
 
 export const documentKeys = {
   all: ['documents'] as const,
   list: (workspaceId: string, assistantId: string) =>
     [...documentKeys.all, workspaceId, assistantId] as const,
+}
+
+export const externalKnowledgeKeys = {
+  all: ['external-knowledge'] as const,
+  settings: (workspaceId: string, assistantId: string) =>
+    [...externalKnowledgeKeys.all, workspaceId, assistantId] as const,
 }
 
 export function useDocuments(workspaceId: string, assistantId: string) {
@@ -58,5 +76,33 @@ export function useReindexDocument(workspaceId: string, assistantId: string) {
         queryKey: documentKeys.list(workspaceId, assistantId),
       })
     },
+  })
+}
+
+export function useExternalKnowledgeSettings(workspaceId: string, assistantId: string) {
+  return useQuery({
+    queryKey: externalKnowledgeKeys.settings(workspaceId, assistantId),
+    queryFn: () => getExternalKnowledgeSettings(workspaceId, assistantId),
+  })
+}
+
+export function useUpdateExternalKnowledge(workspaceId: string, assistantId: string) {
+  const queryClient = useQueryClient()
+
+  return useMutation({
+    mutationFn: (payload: ExternalKnowledgeUpdatePayload) =>
+      updateExternalKnowledgeSettings(workspaceId, assistantId, payload),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({
+        queryKey: externalKnowledgeKeys.settings(workspaceId, assistantId),
+      })
+    },
+  })
+}
+
+export function useCheckExternalKnowledge(workspaceId: string, assistantId: string) {
+  return useMutation({
+    mutationFn: (payload: ExternalKnowledgeCheckPayload) =>
+      checkExternalKnowledge(workspaceId, assistantId, payload),
   })
 }

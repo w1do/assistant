@@ -11,6 +11,7 @@ from app.core.db import dispose_engine
 from app.core.logging import configure_logging
 from app.core.modules import loader as modules_loader
 from app.core.modules.registry import module_store
+from app.shared.rag_search.deps import close_rag_search_client
 from app.shared.vector.qdrant_store import QdrantVectorStore
 from app.workers.context import build_worker_deps
 from app.workers.tasks import (
@@ -43,6 +44,7 @@ async def shutdown(ctx: dict) -> None:
     deps = ctx.get("deps")
     if deps is not None and isinstance(deps.vector_store, QdrantVectorStore):
         await deps.vector_store.close()
+    await close_rag_search_client()
     await dispose_engine()
     logger.info("arq worker остановлен")
 

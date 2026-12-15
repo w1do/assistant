@@ -122,6 +122,7 @@ async def process_api_request(ctx: dict, request_log_id: str) -> None:
                 settings=settings,
                 api_key_id=log.api_key_id,
                 telegram_factory=deps.telegram_factory,
+                external_knowledge_client=deps.external_knowledge_client,
             )
         )
         try:

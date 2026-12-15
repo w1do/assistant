@@ -4,6 +4,7 @@ import logging
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
+from typing import Any
 from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -27,6 +28,7 @@ from app.modules.workspaces.models import Workspace
 from app.shared.cache import Cache
 from app.shared.enums import Channel, MessageRole, RequestStatus
 from app.shared.llm.deps import ChatClientFactory, EmbedderFactory
+from app.shared.rag_search.base import ExternalKnowledgeClient
 from app.shared.vector.base import VectorStore
 
 logger = logging.getLogger(__name__)
@@ -51,6 +53,8 @@ class OrchestratorDeps:
     api_key_id: UUID | None = None
     # Клиент бота для карточек заявок и эскалации; в тестах подменяется.
     telegram_factory: TelegramClientFactory | None = None
+    # Клиент внешней базы знаний rag-search; без него внешняя БЗ не используется.
+    external_knowledge_client: ExternalKnowledgeClient | None = None
 
 
 class AssistantOrchestrator:
@@ -181,7 +185,7 @@ class AssistantOrchestrator:
         self,
         *,
         message: str,
-        history: list[dict[str, str]],
+        history: list[dict[str, Any]],
         conversation_id: UUID,
         on_thinking: Callable[[], Awaitable[None]] | None,
         forwarded: bool = False,
@@ -218,6 +222,7 @@ class AssistantOrchestrator:
             vector_store=deps.vector_store,
             session=deps.session,
             telegram_factory=deps.telegram_factory,
+            external_knowledge_client=deps.external_knowledge_client,
         )
         result = await pipeline.answer(
             assistant=deps.assistant,
@@ -289,6 +294,7 @@ def _reply_from_chat(
         escalation_reason=result.escalation_reason,
         lead_id=result.lead_id,
         lead_delivery_status=result.lead_delivery_status,
+        tool_context=result.tool_context,
     )
 
 
@@ -306,10 +312,20 @@ async def save_reply_history(session: AsyncSession, reply: AssistantReply) -> No
             external_user_id=reply.external_user_id,
             sources=(
                 [
-                    {"filename": source.filename, "page": source.page, "score": source.score}
+                    {
+                        "filename": source.filename,
+                        "page": source.page,
+                        "score": source.score,
+                        "origin": source.origin,
+                    }
                     for source in reply.sources
                 ]
                 if is_last
+                else None
+            ),
+            tool_context=(
+                [dict(item) for item in reply.tool_context]
+                if is_last and reply.tool_context
                 else None
             ),
             is_fallback=reply.fallback if is_last else False,

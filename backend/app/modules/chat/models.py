@@ -79,6 +79,8 @@ class Message(Base):
     )
     content: Mapped[str] = mapped_column(Text, nullable=False)
     sources: Mapped[list[dict]] = mapped_column(JSON, nullable=False, default=list)
+    # Результаты инструментов хода: модели нужны на следующем сообщении, клиенту — нет.
+    tool_context: Mapped[list[dict] | None] = mapped_column(JSON, nullable=True)
     is_fallback: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default="false"
     )

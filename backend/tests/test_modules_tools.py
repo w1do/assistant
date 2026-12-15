@@ -23,7 +23,7 @@ from app.modules.assistants.models import Assistant
 from app.modules.chat import pipeline as chat_pipeline
 from app.modules.chat.booking_guard import HONEST_RETRY_REPLY
 from app.modules.chat.escalation import TOOL_FAILURE_REASON
-from app.modules.chat.pipeline import NEUTRAL_EMPTY_ANSWER, TOOL_MAX_STEPS, ChatAnswer, ChatPipeline
+from app.modules.chat.pipeline import TOOL_MAX_STEPS, ChatAnswer, ChatPipeline
 from app.modules.workspaces.models import Workspace
 from app.shared.llm.base import ToolCall
 from app.shared.llm.client import OpenCodeGoClient
@@ -241,7 +241,8 @@ async def test_tool_steps_stop_at_limit(
     answer = await ask(modules_db, workspace_id, assistant_id, chat)
 
     assert len(chat.messages) == TOOL_MAX_STEPS
-    assert answer.answer == NEUTRAL_EMPTY_ANSWER
+    # Инструмент успел ответить: его готовая фраза честнее пустого «не нашёл ответа».
+    assert answer.answer == TOOL_REPLY
 
 
 async def test_failed_tool_returns_structured_error_and_keeps_pipeline(

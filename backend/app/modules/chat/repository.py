@@ -2,6 +2,7 @@
 
 import logging
 import time
+from typing import Any
 from uuid import UUID
 
 from sqlalchemy import Select, select
@@ -89,6 +90,7 @@ async def create_message(
     channel: Channel,
     external_user_id: str,
     sources: list[dict] | None = None,
+    tool_context: list[dict] | None = None,
     is_fallback: bool = False,
     is_escalation: bool = False,
 ) -> Message:
@@ -97,6 +99,7 @@ async def create_message(
         role=role,
         content=content,
         sources=sources or [],
+        tool_context=tool_context or None,
         is_fallback=is_fallback,
         is_escalation=is_escalation,
         channel=channel,
@@ -126,13 +129,17 @@ async def messages_for_bot_user(
 
 async def history_dicts(
     session: AsyncSession, conversation_id: UUID, limit: int
-) -> list[dict[str, str]]:
+) -> list[dict[str, Any]]:
     messages = await recent_messages(session, conversation_id, limit)
-    return [
-        {"role": message.role.value, "content": message.content}
-        for message in messages
-        if message.role in (MessageRole.USER, MessageRole.ASSISTANT)
-    ]
+    history: list[dict[str, Any]] = []
+    for message in messages:
+        if message.role not in (MessageRole.USER, MessageRole.ASSISTANT):
+            continue
+        item: dict[str, Any] = {"role": message.role.value, "content": message.content}
+        if message.role is MessageRole.ASSISTANT and message.tool_context:
+            item["tool_context"] = message.tool_context
+        history.append(item)
+    return history
 
 
 async def create_request_log(session: AsyncSession, **fields) -> RequestLog:

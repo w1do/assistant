@@ -39,6 +39,7 @@ from app.modules.telegram.router import router as telegram_router
 from app.modules.workspaces.router import invites_router
 from app.modules.workspaces.router import router as workspaces_router
 from app.shared.cache import NullCache, create_cache
+from app.shared.rag_search.deps import close_rag_search_client
 from app.shared.vector.deps import close_vector_store
 
 logger = logging.getLogger(__name__)
@@ -107,6 +108,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     if redis_client is not None:
         await redis_client.aclose()
     await close_vector_store()
+    await close_rag_search_client()
     await dispose_engine()
 
 

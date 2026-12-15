@@ -9,7 +9,7 @@
 import importlib
 from datetime import datetime, timedelta
 from types import SimpleNamespace
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import pytest
 from sqlalchemy import select
@@ -20,6 +20,7 @@ from app.core.modules import runtime as module_runtime
 from app.core.modules.models import AssistantModule
 from app.modules.assistants.models import Assistant
 from app.modules.chat.pipeline import ChatPipeline
+from app.modules.orchestrator.orchestrator import AssistantOrchestrator, OrchestratorDeps
 from app.modules.workspaces.models import Workspace
 from app.shared.enums import Channel
 from app.shared.llm.base import ToolCall
@@ -41,7 +42,7 @@ from tests.booking_support import (  # noqa: F401 - фикстуры импор�
     telegram_booking_fixture,
     today,
 )
-from tests.conftest import FakeChat, FakeEmbedder, FakeVectorStore
+from tests.conftest import FakeCache, FakeChat, FakeEmbedder, FakeVectorStore
 from tests.modules_support import (  # noqa: F401 - фикстуры импортируются в тест
     assistant_module_row,
     install_module_row,
@@ -101,6 +102,17 @@ async def held_at(context, starts_at: str, **overrides) -> dict:
     """Вызов удержания с обязательными аргументами и переопределениями."""
     arguments = {
         "starts_at": starts_at,
+        "client_name": "Анна",
+        "client_contact": "+7 999 000-00-00",
+    }
+    arguments.update(overrides)
+    return await tools_module().hold(context, arguments)
+
+
+async def held_by_slot(context, slot_id: str, **overrides) -> dict:
+    """Вызов удержания по `slot_id` из ответа свободных окон."""
+    arguments = {
+        "slot_id": slot_id,
         "client_name": "Анна",
         "client_contact": "+7 999 000-00-00",
     }
@@ -173,23 +185,70 @@ async def test_free_slots_are_real_and_lose_taken_time(
     assert str(slots["items"][0]["id"]) not in result["reply"]
 
 
-async def test_free_slots_for_named_day_and_no_slots_error(
+async def test_free_slots_for_named_day_and_empty_days_have_own_answers(
     modules_client, modules_db, telegram_booking
 ) -> None:
     owner = await owner_session(modules_client)
-    workspace_id, assistant_id, _ = await seed_booking(modules_db)
+    workspace_id, assistant_id, api_key = await seed_booking(modules_db)
     target = today(2)
-    await schedule(modules_client, owner, workspace_id, assistant_id, target, **prepayment_body())
+    busy_day = today(3)
+    await schedule(
+        modules_client,
+        owner,
+        workspace_id,
+        assistant_id,
+        target,
+        work_days=[target.weekday(), busy_day.weekday()],
+        **prepayment_body(),
+    )
+    # Окна второго рабочего дня занимает другой клиент: свободных не остаётся.
+    for index, slot in enumerate((await public_slots(modules_client, api_key, busy_day))["items"]):
+        taken = await modules_client.post(
+            public_url("/appointments"),
+            json={
+                "slot_id": slot["id"],
+                "channel": "telegram",
+                "external_user_id": f"{OTHER_CLIENT}-{index}",
+                "client_name": "Борис",
+                "client_contact": "@boris",
+            },
+            headers=auth(api_key),
+        )
+        assert taken.status_code == 200, taken.text
 
     async with modules_db() as session:
         context = await context_for(session, workspace_id, assistant_id)
         tools = tools_module()
         named = await tools.free_slots(context, {"date": target.isoformat()})
-        empty = await tools.free_slots(context, {"date": today(3).isoformat()})
+        empty = await tools.free_slots(context, {"date": busy_day.isoformat()})
+        day_off = await tools.free_slots(context, {"date": today(4).isoformat()})
 
     assert [slot["time"] for slot in named["days"][0]["slots"]] == ["09:00", "10:00"]
     assert empty["error"]["code"] == "no_slots"
     assert "Свободных окон" in empty["reply"]
+    # Нерабочий день — отдельный ответ, а не «окон нет».
+    assert day_off["error"]["code"] == "day_off"
+    assert "нерабочий день" in day_off["reply"]
+
+
+async def test_free_slots_day_outside_horizon_has_its_own_answer(
+    modules_client, modules_db, telegram_booking
+) -> None:
+    owner = await owner_session(modules_client)
+    workspace_id, assistant_id, _ = await seed_booking(modules_db)
+    target = today(1)
+    await schedule(modules_client, owner, workspace_id, assistant_id, target)
+
+    async with modules_db() as session:
+        context = await context_for(session, workspace_id, assistant_id)
+        tools = tools_module()
+        far = await tools.free_slots(context, {"date": today(30).isoformat()})
+        past = await tools.free_slots(context, {"date": today(-1).isoformat()})
+
+    assert far["error"]["code"] == "day_outside_horizon"
+    assert "запись ещё не открыта" in far["reply"]
+    assert past["error"]["code"] == "day_outside_horizon"
+    assert "уже прошёл" in past["reply"]
 
 
 async def test_hold_claims_slot_and_returns_payment_details(
@@ -231,6 +290,68 @@ async def test_hold_claims_slot_and_returns_payment_details(
     )
     assert statuses[slots["items"][0]["id"]] == "held"
     assert statuses[slots["items"][1]["id"]] == "free"
+
+
+async def test_hold_by_offered_slot_id_claims_the_same_slot(
+    modules_client, modules_db, telegram_booking
+) -> None:
+    owner = await owner_session(modules_client)
+    workspace_id, assistant_id, _ = await seed_booking(modules_db)
+    target = today(1)
+    await schedule(modules_client, owner, workspace_id, assistant_id, target, **prepayment_body())
+
+    async with modules_db() as session:
+        context = await context_for(session, workspace_id, assistant_id)
+        offered = await tools_module().free_slots(context, {"date": target.isoformat()})
+    day = offered["days"][0]
+    # В тексте дата с годом, в ISO — смещение: модели не нужно восстанавливать момент.
+    assert str(target.year) in offered["reply"]
+    assert day["slots"][0]["label"].endswith(str(target.year))
+    assert day["slots"][0]["starts_at"].endswith("+00:00")
+    slot_id = day["slots"][0]["slot_id"]
+
+    async with modules_db() as session:
+        context = await context_for(session, workspace_id, assistant_id)
+        result = await held_by_slot(context, slot_id)
+
+    assert result["status"] == "awaiting_payment"
+    items = await appointments(modules_client, owner["token"], workspace_id, assistant_id)
+    assert items[0]["slot"]["id"] == slot_id
+    statuses = await slot_statuses(
+        modules_client, owner["token"], workspace_id, assistant_id, target
+    )
+    assert statuses[slot_id] == "held"
+
+
+async def test_hold_by_slot_id_of_taken_slot_is_unavailable(
+    modules_client, modules_db, telegram_booking
+) -> None:
+    owner = await owner_session(modules_client)
+    workspace_id, assistant_id, api_key = await seed_booking(modules_db)
+    target = today(1)
+    await schedule(modules_client, owner, workspace_id, assistant_id, target, **prepayment_body())
+    slots = await public_slots(modules_client, api_key, target)
+    taken = await modules_client.post(
+        public_url("/appointments"),
+        json={
+            "slot_id": slots["items"][0]["id"],
+            "channel": "telegram",
+            "external_user_id": OTHER_CLIENT,
+            "client_name": "Борис",
+            "client_contact": "@boris",
+        },
+        headers=auth(api_key),
+    )
+    assert taken.status_code == 200, taken.text
+
+    async with modules_db() as session:
+        context = await context_for(session, workspace_id, assistant_id)
+        result = await held_by_slot(context, slots["items"][0]["id"])
+
+    assert result["error"]["code"] == "slot_unavailable"
+    assert "заняли" in result["reply"]
+    items = await appointments(modules_client, owner["token"], workspace_id, assistant_id)
+    assert [item["client_name"] for item in items] == ["Борис"]
 
 
 async def test_hold_repeat_returns_same_appointment_without_new_hold(
@@ -295,6 +416,50 @@ async def test_hold_of_taken_slot_creates_nothing(
     assert "заняли" in result["reply"]
     items = await appointments(modules_client, owner["token"], workspace_id, assistant_id)
     assert [item["client_name"] for item in items] == ["Борис"]
+
+
+async def test_hold_with_unparsed_argument_asks_to_repeat(
+    modules_client, modules_db, telegram_booking
+) -> None:
+    owner = await owner_session(modules_client)
+    workspace_id, assistant_id, _ = await seed_booking(modules_db)
+    target = today(1)
+    await schedule(modules_client, owner, workspace_id, assistant_id, target, **prepayment_body())
+
+    async with modules_db() as session:
+        context = await context_for(session, workspace_id, assistant_id)
+        tools = tools_module()
+        missing = await tools.hold(
+            context, {"client_name": "Анна", "client_contact": "+7 999 000-00-00"}
+        )
+        bad_id = await held_by_slot(context, "не-идентификатор")
+        bad_time = await held_at(context, "завтра в девять")
+
+    for result in (missing, bad_id, bad_time):
+        assert result["error"]["code"] == "slot_argument_invalid"
+        assert "Не понял" in result["reply"]
+        assert "заняли" not in result["reply"]
+    assert await appointments(modules_client, owner["token"], workspace_id, assistant_id) == []
+
+
+async def test_hold_with_unknown_slot_is_not_occupied_reply(
+    modules_client, modules_db, telegram_booking
+) -> None:
+    owner = await owner_session(modules_client)
+    workspace_id, assistant_id, _ = await seed_booking(modules_db)
+    target = today(1)
+    await schedule(modules_client, owner, workspace_id, assistant_id, target, **prepayment_body())
+
+    async with modules_db() as session:
+        context = await context_for(session, workspace_id, assistant_id)
+        unknown_id = await held_by_slot(context, str(uuid4()))
+        unknown_time = await held_at(context, "2030-01-01T10:00:00+00:00")
+
+    for result in (unknown_id, unknown_time):
+        assert result["error"]["code"] == "slot_not_found"
+        assert "Не нашёл это время" in result["reply"]
+        assert "заняли" not in result["reply"]
+    assert await appointments(modules_client, owner["token"], workspace_id, assistant_id) == []
 
 
 async def test_hold_without_payment_details_is_typed_error_and_admin_card(
@@ -549,3 +714,134 @@ async def test_pipeline_dispatches_booking_tool_to_module(
     assert parse(slots["items"][0]["starts_at"]).isoformat() in tool_message["content"]
     # Клиенту уходит текст модели, а не сырой ответ инструмента.
     assert answer.answer == "Свободно завтра в 09:00."
+
+
+async def test_pipeline_empty_model_text_uses_tool_reply(
+    modules_client, modules_db, telegram_booking, llm_env
+) -> None:
+    owner = await owner_session(modules_client)
+    workspace_id, assistant_id, _ = await seed_booking(modules_db)
+    target = today(1)
+    await schedule(modules_client, owner, workspace_id, assistant_id, target, **prepayment_body())
+    chat = FakeChat()
+    chat.answers = ["", ""]
+    chat.tool_call_queue = [
+        [ToolCall(name="booking_free_slots", arguments={"date": target.isoformat()}, id="call_1")]
+    ]
+
+    async with modules_db() as session:
+        assistant = await session.get(Assistant, assistant_id)
+        workspace = await session.get(Workspace, workspace_id)
+        pipeline = ChatPipeline(
+            settings=get_settings(),
+            embedder_factory=lambda key: FakeEmbedder(),
+            chat_factory=lambda credentials: chat,
+            vector_store=FakeVectorStore(),
+            session=session,
+        )
+        answer = await pipeline.answer(
+            assistant=assistant,
+            workspace=workspace,
+            question="Хочу записаться на консультацию",
+            external_user_id=str(CLIENT_TG_ID),
+        )
+        await session.commit()
+
+    assert answer.answer.startswith("Свободное время:")
+    assert "Не нашёл подходящего ответа" not in answer.answer
+
+
+async def test_pipeline_carries_slot_id_to_next_turn_and_holds_it(
+    modules_client, modules_db, telegram_booking, llm_env
+) -> None:
+    owner = await owner_session(modules_client)
+    workspace_id, assistant_id, api_key = await seed_booking(modules_db)
+    target = today(1)
+    await schedule(
+        modules_client,
+        owner,
+        workspace_id,
+        assistant_id,
+        target,
+        **prepayment_body(prepayment_amount=1900),
+    )
+    slots = await public_slots(modules_client, api_key, target)
+    offered_id = slots["items"][0]["id"]
+    starts_at = slots["items"][0]["starts_at"]
+    chat = FakeChat()
+    chat.answers = ["", f"Свободное время: {target:%d.%m} — 09:00, 10:00."]
+    chat.tool_call_queue = [
+        [ToolCall(name="booking_free_slots", arguments={"date": target.isoformat()}, id="call_1")]
+    ]
+
+    async with modules_db() as session:
+        assistant = await session.get(Assistant, assistant_id)
+        workspace = await session.get(Workspace, workspace_id)
+        orchestrator = AssistantOrchestrator(
+            OrchestratorDeps(
+                session=session,
+                assistant=assistant,
+                workspace=workspace,
+                channel=Channel.TELEGRAM,
+                external_user_id=str(CLIENT_TG_ID),
+                cache=FakeCache(),
+                chat_factory=lambda credentials: chat,
+                embedder_factory=lambda key: FakeEmbedder(),
+                vector_store=FakeVectorStore(),
+                settings=get_settings(),
+            )
+        )
+        first = await orchestrator.answer("Хочу записаться на консультацию")
+
+    assert "Свободное время" in first.parts[-1].text
+    chat.answers = [
+        "",
+        "Время удержано за вами. Предоплата — 1 900 ₽, реквизиты: "
+        "Сбербанк, карта 2202 2000 0000 1234.",
+    ]
+    chat.tool_call_queue = [
+        [
+            ToolCall(
+                name="booking_hold",
+                arguments={
+                    "slot_id": offered_id,
+                    "client_name": "Анна",
+                    "client_contact": "+7 999 000-00-00",
+                },
+                id="call_2",
+            )
+        ]
+    ]
+
+    async with modules_db() as session:
+        assistant = await session.get(Assistant, assistant_id)
+        workspace = await session.get(Workspace, workspace_id)
+        orchestrator = AssistantOrchestrator(
+            OrchestratorDeps(
+                session=session,
+                assistant=assistant,
+                workspace=workspace,
+                channel=Channel.TELEGRAM,
+                external_user_id=str(CLIENT_TG_ID),
+                cache=FakeCache(),
+                chat_factory=lambda credentials: chat,
+                embedder_factory=lambda key: FakeEmbedder(),
+                vector_store=FakeVectorStore(),
+                settings=get_settings(),
+            )
+        )
+        second = await orchestrator.answer(f"Ср, {target:%d.%m}, 09:00")
+
+    system_prompt = chat.messages[-1][0]["content"]
+    assert offered_id in system_prompt
+    assert parse(starts_at).isoformat() in system_prompt
+    assert "booking_free_slots" in system_prompt
+    assert "1 900 ₽" in second.parts[-1].text
+    assert "2202 2000 0000 1234" in second.parts[-1].text
+    items = await appointments(modules_client, owner["token"], workspace_id, assistant_id)
+    assert [item["status"] for item in items] == ["awaiting_payment"]
+    assert items[0]["slot"]["id"] == offered_id
+    statuses = await slot_statuses(
+        modules_client, owner["token"], workspace_id, assistant_id, target
+    )
+    assert statuses[offered_id] == "held"

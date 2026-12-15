@@ -40,6 +40,8 @@ from app.shared.llm.deps import (
     get_embedder_factory,
 )
 from app.shared.pagination import PageParams, page_params, paginate
+from app.shared.rag_search.base import ExternalKnowledgeClient
+from app.shared.rag_search.deps import RagSearchClientDep
 from app.shared.vector.base import VectorStore
 from app.shared.vector.deps import get_vector_store
 
@@ -61,6 +63,7 @@ def build_pipeline(
     session: AsyncSession | None = None,
     telegram_factory: TelegramClientFactory | None = None,
     deliver_leads: bool = True,
+    external_knowledge_client: ExternalKnowledgeClient | None = None,
 ) -> ChatPipeline:
     return ChatPipeline(
         settings=get_settings(),
@@ -70,6 +73,7 @@ def build_pipeline(
         session=session,
         telegram_factory=telegram_factory,
         deliver_leads=deliver_leads,
+        external_knowledge_client=external_knowledge_client,
     )
 
 
@@ -85,6 +89,7 @@ async def test_chat(
     chat_factory: ChatClientFactoryDep,
     telegram_factory: TelegramFactoryDep,
     vector_store: VectorStoreDep,
+    external_knowledge_client: RagSearchClientDep,
     assistant_id: UUID,
 ) -> TestChatResponse:
     assistant = await get_assistant_or_404(
@@ -96,6 +101,7 @@ async def test_chat(
         vector_store=vector_store,
         session=session,
         telegram_factory=telegram_factory,
+        external_knowledge_client=external_knowledge_client,
         # Тест-чат панели не тревожит администраторов: заявка сохраняется для панели.
         deliver_leads=False,
     )
@@ -169,7 +175,12 @@ async def test_chat(
     return TestChatResponse(
         answer=result.answer,
         sources=[
-            ChatSourceRead(filename=source.filename, page=source.page, score=source.score)
+            ChatSourceRead(
+                filename=source.filename,
+                page=source.page,
+                score=source.score,
+                origin=source.origin,
+            )
             for source in result.sources
         ],
         fallback=result.fallback,

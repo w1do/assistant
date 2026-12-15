@@ -7,17 +7,20 @@ import { useDocuments } from '../hooks'
 import { MAX_DOCUMENTS } from '../lib/validate-files'
 import { DocumentList } from './document-list'
 import { DocumentUploader } from './document-uploader'
+import { ExternalKnowledgeSection } from './external-knowledge-section'
 
 interface AssistantKnowledgePanelProps {
   workspaceId: string
   assistantId: string
   canManage: boolean
+  canManageExternalKnowledge: boolean
 }
 
 export function AssistantKnowledgePanel({
   workspaceId,
   assistantId,
   canManage,
+  canManageExternalKnowledge,
 }: AssistantKnowledgePanelProps) {
   const documentsQuery = useDocuments(workspaceId, assistantId)
   const documents = documentsQuery.data ?? []
@@ -78,6 +81,12 @@ export function AssistantKnowledgePanel({
         isFetching={documentsQuery.isFetching}
         onRetry={() => void documentsQuery.refetch()}
         canManage={canManage}
+      />
+
+      <ExternalKnowledgeSection
+        workspaceId={workspaceId}
+        assistantId={assistantId}
+        canManage={canManageExternalKnowledge}
       />
     </div>
   )

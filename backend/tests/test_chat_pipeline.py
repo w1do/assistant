@@ -89,7 +89,9 @@ async def test_relevant_answer_with_sources(
     assert body["answer"] == "Доставка занимает 2–5 дней."
     assert body["fallback"] is False
     assert body["escalated"] is False
-    assert body["sources"] == [{"filename": "delivery.txt", "page": 2, "score": 0.91}]
+    assert body["sources"] == [
+        {"filename": "delivery.txt", "page": 2, "score": 0.91, "origin": "local"}
+    ]
     system_prompt = chat.messages[-1][0]["content"]
     assert "Помощник" in system_prompt
     assert "Доставка занимает 2–5 дней." in system_prompt

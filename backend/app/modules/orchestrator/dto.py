@@ -35,6 +35,7 @@ class ReplySourceDTO(APIModel):
     filename: str
     page: int | None = None
     score: float
+    origin: str = "local"
 
 
 class AssistantReplyDTO(APIModel):
@@ -93,6 +94,7 @@ class AssistantReply:
     lead_id: UUID | None = None
     lead_delivery_status: LeadDeliveryStatus | None = None
     request_log_id: UUID | None = None
+    tool_context: tuple[dict, ...] = ()
 
 
 def build_reply_dto(reply: AssistantReply) -> AssistantReplyDTO:
@@ -132,7 +134,12 @@ def build_reply_dto(reply: AssistantReply) -> AssistantReplyDTO:
         scenario_id=reply.scenario_id,
         node_id=reply.awaiting_node_id or (parts[-1].node_id if parts else None),
         sources=[
-            ReplySourceDTO(filename=source.filename, page=source.page, score=source.score)
+            ReplySourceDTO(
+                filename=source.filename,
+                page=source.page,
+                score=source.score,
+                origin=source.origin,
+            )
             for source in reply.sources
         ],
         fallback=reply.fallback,

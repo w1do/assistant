@@ -80,6 +80,12 @@ export const endpoints = {
     reindex: (workspaceId: string, assistantId: string, documentId: string) =>
       `/workspaces/${workspaceId}/assistants/${assistantId}/documents/${documentId}/reindex`,
   },
+  externalKnowledge: {
+    settings: (workspaceId: string, assistantId: string) =>
+      `/workspaces/${workspaceId}/assistants/${assistantId}/external-knowledge`,
+    check: (workspaceId: string, assistantId: string) =>
+      `/workspaces/${workspaceId}/assistants/${assistantId}/external-knowledge/check`,
+  },
   engagement: {
     // Бэкенд отдаёт теги по /users/tags; при переезде на /tags меняется только эта строка.
     users: (workspaceId: string, assistantId: string) =>

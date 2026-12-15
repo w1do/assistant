@@ -68,6 +68,7 @@ class HandlerDeps(Protocol):
     embedder_factory: Any
     chat_client_factory: Any
     vector_store: VectorStore
+    external_knowledge_client: Any
     cache: Cache
     job_queue: JobQueue
 
@@ -157,6 +158,7 @@ async def handle_update(deps: HandlerDeps, assistant_id: UUID, update: dict) -> 
                 bot_user_id=bot_user.id,
                 chat_id=chat_id,
                 telegram_factory=deps.telegram_factory,
+                external_knowledge_client=getattr(deps, "external_knowledge_client", None),
             )
         )
         try:

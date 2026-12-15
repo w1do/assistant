@@ -6,15 +6,30 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, File, Response, UploadFile, status
 
 from app.core.queue import JobQueue, get_job_queue
-from app.core.rbac import SessionDep, WorkspaceMember
+from app.core.rbac import SessionDep, WorkspaceAdmin, WorkspaceMember
 from app.modules.assistants.service import get_assistant_or_404
 from app.modules.knowledge import repository
 from app.modules.knowledge.actions.delete_document_action import DeleteDocumentAction
 from app.modules.knowledge.actions.reindex_document_action import ReindexDocumentAction
+from app.modules.knowledge.actions.update_external_knowledge_action import (
+    UpdateExternalKnowledgeAction,
+)
 from app.modules.knowledge.actions.upload_documents_action import UploadDocumentsAction
-from app.modules.knowledge.schemas import DocumentRead
-from app.modules.knowledge.service import document_read, get_document_or_404
+from app.modules.knowledge.schemas import (
+    DocumentRead,
+    ExternalKnowledgeCheckRequest,
+    ExternalKnowledgeCheckResult,
+    ExternalKnowledgeSettingsRead,
+    ExternalKnowledgeSettingsUpdate,
+)
+from app.modules.knowledge.service import (
+    check_external_knowledge,
+    document_read,
+    external_knowledge_settings_read,
+    get_document_or_404,
+)
 from app.shared.pagination import PageParams, page_params, paginate
+from app.shared.rag_search.deps import RagSearchClientDep
 from app.shared.vector.base import VectorStore
 from app.shared.vector.deps import get_vector_store
 
@@ -22,6 +37,58 @@ router = APIRouter(prefix="/api/v1/workspaces", tags=["knowledge"])
 
 VectorStoreDep = Annotated[VectorStore, Depends(get_vector_store)]
 JobQueueDep = Annotated[JobQueue, Depends(get_job_queue)]
+
+
+@router.get(
+    "/{workspace_id}/assistants/{assistant_id}/external-knowledge",
+    response_model=ExternalKnowledgeSettingsRead,
+)
+async def get_external_knowledge(
+    access: WorkspaceMember,
+    session: SessionDep,
+    assistant_id: UUID,
+) -> ExternalKnowledgeSettingsRead:
+    assistant = await get_assistant_or_404(
+        session, workspace_id=access.workspace.id, assistant_id=assistant_id
+    )
+    return external_knowledge_settings_read(assistant)
+
+
+@router.put(
+    "/{workspace_id}/assistants/{assistant_id}/external-knowledge",
+    response_model=ExternalKnowledgeSettingsRead,
+)
+async def update_external_knowledge(
+    payload: ExternalKnowledgeSettingsUpdate,
+    access: WorkspaceAdmin,
+    session: SessionDep,
+    assistant_id: UUID,
+) -> ExternalKnowledgeSettingsRead:
+    assistant = await get_assistant_or_404(
+        session, workspace_id=access.workspace.id, assistant_id=assistant_id
+    )
+    assistant = await UpdateExternalKnowledgeAction(session).handle(
+        assistant=assistant,
+        payload=payload,
+    )
+    return external_knowledge_settings_read(assistant)
+
+
+@router.post(
+    "/{workspace_id}/assistants/{assistant_id}/external-knowledge/check",
+    response_model=ExternalKnowledgeCheckResult,
+)
+async def check_external_knowledge_connection(
+    access: WorkspaceMember,
+    session: SessionDep,
+    client: RagSearchClientDep,
+    assistant_id: UUID,
+    payload: ExternalKnowledgeCheckRequest | None = None,
+) -> ExternalKnowledgeCheckResult:
+    assistant = await get_assistant_or_404(
+        session, workspace_id=access.workspace.id, assistant_id=assistant_id
+    )
+    return await check_external_knowledge(assistant, payload, client=client)
 
 
 @router.get(

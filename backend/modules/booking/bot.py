@@ -72,6 +72,7 @@ RESCHEDULE_DONE_TEXT = "Запись перенесена на {moment} ({timezo
 RESCHEDULE_SAVED_TEXT = "Запись перенесена, администратор увидит новое время в панели."
 STALE_BUTTON_TEXT = "Кнопка больше не действует"
 SLOT_TAKEN_TEXT = "Это время уже заняли. Выберите другое, пожалуйста."
+SLOT_BUTTON_STALE_TEXT = "Кнопка устарела — выберите время заново."
 DIALOG_CANCELLED_TEXT = "Запись отменена. Если передумаете — начните заново."
 CANCEL_WORDS = {"отмена", "cancel", "/cancel", "/отмена"}
 BOOKING_COMMANDS = {"/bookings", "/записи", "/мои_записи"}
@@ -247,11 +248,19 @@ async def _choose_date(context, arg: str) -> None:
 
 
 async def _choose_time(context, arg: str) -> None:
+    slot = None
     try:
-        starts_at = _slot_at_epoch(int(arg))
+        slot_id = UUID(arg)
     except ValueError:
-        return
-    slot = await service.slot_by_start(context.session, context.assistant.id, starts_at)
+        try:
+            starts_at = _slot_at_epoch(int(arg))
+        except ValueError:
+            await context.client.send_message(context.chat_id, SLOT_BUTTON_STALE_TEXT)
+            await _send_dates(context)
+            return
+        slot = await service.slot_by_start(context.session, context.assistant.id, starts_at)
+    else:
+        slot = await service.slot_by_id(context.session, context.assistant.id, slot_id)
     if slot is None or slot.status is not SlotStatus.FREE:
         await context.client.send_message(context.chat_id, SLOT_TAKEN_TEXT)
         await _send_dates(context)

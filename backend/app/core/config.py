@@ -48,6 +48,8 @@ class Settings(BaseSettings):
     llm_tagging_model: str = "deepseek-v4.1-flash"
     embedding_dim: int = 1536
     llm_timeout_seconds: float = 60.0
+    # Таймаут запросов к внешней базе знаний rag-search.
+    rag_search_timeout_seconds: float = 5.0
     telegram_webhook_base_url: str = ""
     telegram_api_base_url: str = "https://agents-flow-telegram.wotdenike.workers.dev"
 

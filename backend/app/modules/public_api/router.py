@@ -26,6 +26,7 @@ from app.modules.public_api.schemas import (
 from app.shared.cache import Cache, CacheDep
 from app.shared.enums import RequestStatus
 from app.shared.llm.deps import ChatClientFactoryDep, EmbedderFactoryDep
+from app.shared.rag_search.deps import RagSearchClientDep
 from app.shared.responses import ErrorResponse
 from app.shared.vector.base import VectorStore
 from app.shared.vector.deps import get_vector_store
@@ -81,6 +82,7 @@ async def query_assistant(
     chat_factory: ChatClientFactoryDep,
     embedder_factory: EmbedderFactoryDep,
     vector_store: VectorStoreDep,
+    external_knowledge_client: RagSearchClientDep,
 ) -> AssistantReplyDTO:
     """Синхронный запрос с assistant_id и вопросом.
 
@@ -101,6 +103,7 @@ async def query_assistant(
         chat_factory=chat_factory,
         embedder_factory=embedder_factory,
         vector_store=vector_store,
+        external_knowledge_client=external_knowledge_client,
     )
     await session.commit()
     return build_reply_dto(reply)
