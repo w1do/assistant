@@ -1,6 +1,6 @@
 """Индекс created_at у обработанных вебхуков: ускорение очистки по сроку хранения.
 
-Revision ID: 0017_processed_updates_created_idx
+Revision ID: 0017_processed_updates_idx
 Revises: 0016_api_key_scopes
 Create Date: 2026-12-18 00:00:00
 """
@@ -9,7 +9,7 @@ from collections.abc import Sequence
 
 from alembic import op
 
-revision: str = "0017_processed_updates_created_idx"
+revision: str = "0017_processed_updates_idx"
 down_revision: str | None = "0016_api_key_scopes"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None

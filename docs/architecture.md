@@ -106,7 +106,7 @@ backend/
                              0009_modules, 0010_leads, 0011_assistant_guard_policy,
                              0012_leads_without_confirmation, 0013_messages_tool_context,
                              0014_assistant_external_knowledge, 0015_audit_log,
-                             0016_api_key_scopes, 0017_processed_updates_created_idx
+                             0016_api_key_scopes, 0017_processed_updates_idx
   tests/                     pytest, SQLite в памяти, фейки внешних сервисов
 ```
 
@@ -282,7 +282,7 @@ False`, `3xx` — ошибка). Для разработки и тестов т�
    возвращается сразу. Если постановка не удалась (Redis недоступен или `NullJobQueue`),
    запись `processed_updates` удаляется, ответ — `503 queue_unavailable`, и Telegram
    повторит доставку. Записи `processed_updates` хранятся `PROCESSED_UPDATE_RETENTION_DAYS`
-   (7 дней) и чистятся по индексу `created_at` (миграция `0017_processed_updates_created_idx`).
+   (7 дней) и чистятся по индексу `created_at` (миграция `0017_processed_updates_idx`).
 6. **Разбор обновления в воркере** (`backend/app/modules/telegram/handler.py`):
    `my_chat_member` отмечает блокировку бота; не-текстовое сообщение получает подсказку
    «понимаю только текст»; `/start` — приветствие; иначе пользователь бота создаётся или

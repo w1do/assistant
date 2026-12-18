@@ -28,7 +28,7 @@
   «key»: …»; таймаут блокировки — статус `503` с просьбой повторить установку позже.
   Установка переводит строку `installed_modules` в `failed`, сохраняет понятный текст в
   `error` (до 500 символов), повторная установка после `failed` допустима.
-- **Индекс `processed_updates.created_at`.** Миграция `0017_processed_updates_created_idx`
+- **Индекс `processed_updates.created_at`.** Миграция `0017_processed_updates_idx`
   добавляет индекс `ix_processed_updates_created_at` для очистки `processed_updates` по
   `PROCESSED_UPDATE_RETENTION_DAYS` (7 дней).
 - **Границы FSD в ESLint.** `frontend/eslint.config.js` проверяет слои встроенным
@@ -568,7 +568,7 @@ email_not_confirmed`, «Подтвердите email, чтобы продолж�
   queue_unavailable` вебхука, фильтр `tag` в Python и окно записей; `docs/architecture.md`
   — откат `UnitOfWork` при ошибке `commit()`, `TelegramClientProtocol`, backoff/`retry_after`
   30 с и маскировка токена, сериализация миграций модулей, `503` вебхука и миграция
-  `0017_processed_updates_created_idx`; `docs/modules.md` — блокировки миграций,
+  `0017_processed_updates_idx`; `docs/modules.md` — блокировки миграций,
   `module_migration_failed`, статус `failed` и повтор установки, пагинация каталога и
   модулей ассистента; `docs/modules/booking.md` — окно записей −30…+90 дней и отсутствие
   `page`/`page_size`; `docs/operations.md` — `503` вебхука, `retry_after` 30 с, backoff;

@@ -38,7 +38,7 @@
 ## Сделано (Пакет 5)
 
 - **UnitOfWork.** В `backend/app/shared/unit_of_work.py` ошибка `commit()` на выходе из контекста вызывает `rollback()` и пробрасывается дальше; тест — `backend/tests/test_unit_of_work.py`.
-- **Вебхук Telegram.** В `backend/app/modules/telegram/router.py` при неудачном `safe_enqueue` запись `processed_updates` удаляется отдельной транзакцией, ответ — `503 queue_unavailable`, Telegram повторит доставку. Индекс `processed_updates.created_at` — миграция `0017_processed_updates_created_idx` (`ix_processed_updates_created_at`).
+- **Вебхук Telegram.** В `backend/app/modules/telegram/router.py` при неудачном `safe_enqueue` запись `processed_updates` удаляется отдельной транзакцией, ответ — `503 queue_unavailable`, Telegram повторит доставку. Индекс `processed_updates.created_at` — миграция `0017_processed_updates_idx` (`ix_processed_updates_created_at`).
 - **Клиент Telegram.** `TelegramClientProtocol` в `backend/app/modules/telegram/client.py`; сетевые ошибки и ответы `429`/`500`/`502`/`503`/`504` повторяются до трёх попыток с экспоненциальным backoff и jitter (от 1 с, потолок 30 с); `retry_after` учитывается до 30 с, больше — ошибка сразу; токен маскируется в текстах исключений.
 - **Миграции модулей.** `apply_module_migrations_async` сериализует применение по `module_key`: на SQLite — `asyncio.Lock` процесса, на PostgreSQL — `pg_advisory_lock` на отдельном соединении с `lock_timeout` 30 с. Ошибка — `ModuleMigrationError` (`module_migration_failed`, 500; таймаут блокировки — 503) с понятным текстом; установка переводит строку в `failed` с текстом в `error`, повторная установка допустима.
 - **Пагинация.** `page`/`page_size` (по умолчанию 100, максимум 200, формы ответов-массивов сохранены) добавлены пользователям бота (`tag` фильтруется в Python после SQL-выборки), тегам, рассылкам, версиям сценария, сценариям ассистента, API-ключам, каталогу модулей, модулям ассистента, промокодам. Записи «Записей» без дат ограничены окном −30…+90 дней в таймзоне ассистента.
@@ -56,7 +56,7 @@
 - Конфигурация: `docker-compose.yml`, `docker-compose.prod.yml`, `.env.example`.
 - Наблюдаемость и CI (Пакет 3): `backend/app/core/logging.py`, `backend/app/core/config.py`, `backend/app/main.py`; `backend/tests/test_observability.py`; `backend/Dockerfile`, `docker-compose.yml`, `docker-compose.prod.yml`; `backend/pyproject.toml`, `backend/uv.lock`; `Makefile`; `.github/workflows/ci.yml`.
 - Frontend (Пакет 4): `frontend/eslint.config.js`, `frontend/package.json`, `frontend/scripts/`, `frontend/src/shared/ui/error-boundary.tsx`, `frontend/src/shared/api/errors.ts`, `http-client.ts`, `frontend/src/shared/api/generated/`, `frontend/src/app/App.tsx`, `routes.tsx`, `frontend/src/entities/assistant/`, `frontend/src/entities/workspace/keys.ts`, `frontend/src/features/assistants/`, `frontend/src/widgets/assistants-panel/`, `frontend/src/shared/lib/workspace-role.ts`.
-- Backend (Пакет 5): `backend/app/shared/unit_of_work.py`, `pagination.py`; `backend/app/modules/telegram/` (`router.py`, `client.py`, `models.py`, `repository.py`, `webhook.py`); `backend/app/core/modules/` (`migrate.py`, `service.py`, `router.py`); `backend/app/modules/engagement/` (`router.py`, `repository.py`); `backend/app/modules/scenarios/` (`router.py`, `service.py`, `repository.py`); `backend/app/modules/public_api/panel_router.py`; `backend/app/modules/billing/admin_router.py`; `backend/modules/booking/routes.py`; `backend/alembic/versions/0017_processed_updates_created_idx.py`; `backend/tests/test_unit_of_work.py` и обновлённые тесты.
+- Backend (Пакет 5): `backend/app/shared/unit_of_work.py`, `pagination.py`; `backend/app/modules/telegram/` (`router.py`, `client.py`, `models.py`, `repository.py`, `webhook.py`); `backend/app/core/modules/` (`migrate.py`, `service.py`, `router.py`); `backend/app/modules/engagement/` (`router.py`, `repository.py`); `backend/app/modules/scenarios/` (`router.py`, `service.py`, `repository.py`); `backend/app/modules/public_api/panel_router.py`; `backend/app/modules/billing/admin_router.py`; `backend/modules/booking/routes.py`; `backend/alembic/versions/0017_processed_updates_idx.py`; `backend/tests/test_unit_of_work.py` и обновлённые тесты.
 - Документация: `docs/`, `README.md`, `CHANGELOG.md`.
 
 ## Проверки
@@ -65,7 +65,7 @@
 - `make mypy` — зелёный (212 файлов, 33 ошибки исправлены).
 - Полный `pytest -q` (Пакет 5): **952 passed, 7 skipped** (959 тестов, 232 с).
 - Frontend (Пакет 4): 258 тестов в 52 файлах; `lint`/`typecheck`/`test`/`build` описаны в `docs/testing.md`.
-- Миграции на sqlite: `upgrade head → downgrade base → upgrade head` успешно (head `0017_processed_updates_created_idx`).
+- Миграции на sqlite: `upgrade head → downgrade base → upgrade head` успешно (head `0017_processed_updates_idx`).
 - `docker compose config` для обоих compose — успешно.
 - `git diff --check` — чисто.
 
