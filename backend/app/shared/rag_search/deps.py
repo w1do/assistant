@@ -12,7 +12,11 @@ from app.shared.rag_search.client import RagSearchClient
 
 @lru_cache
 def _rag_search_client() -> RagSearchClient:
-    return RagSearchClient(timeout=get_settings().rag_search_timeout_seconds)
+    settings = get_settings()
+    return RagSearchClient(
+        timeout=settings.rag_search_timeout_seconds,
+        allowed_hosts=settings.external_kb_allowed_hosts,
+    )
 
 
 def get_rag_search_client() -> ExternalKnowledgeClient:

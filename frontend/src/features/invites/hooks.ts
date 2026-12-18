@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 
-import { workspaceKeys } from '@/features/workspaces/hooks'
+import { workspaceKeys } from '@/entities/workspace'
 
 import { acceptInvite, fetchInvite } from './api'
 

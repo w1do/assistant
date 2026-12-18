@@ -469,6 +469,67 @@ async def test_activation_and_priority_order(client: AsyncClient, superadmin: di
     }
 
 
+async def test_versions_pagination(client: AsyncClient, superadmin: dict) -> None:
+    workspace, _ = await setup_workspace(client, superadmin)
+    scenario = await create_scenario(client, superadmin["token"], workspace["id"])
+    await patch_graph(client, superadmin["token"], workspace["id"], scenario["id"], graph_payload())
+    first = await publish(client, superadmin["token"], workspace["id"], scenario["id"])
+    assert first.status_code == 200, first.text
+
+    changed = graph_payload()
+    changed["nodes"][1]["text"] = "Цена — 2000 ₽."
+    await patch_graph(client, superadmin["token"], workspace["id"], scenario["id"], changed)
+    second = await publish(client, superadmin["token"], workspace["id"], scenario["id"])
+    assert second.status_code == 200, second.text
+
+    base = f"/api/v1/workspaces/{workspace['id']}/scenarios/{scenario['id']}/versions"
+    page = await client.get(
+        base, params={"page": 1, "page_size": 1}, headers=auth_headers(superadmin["token"])
+    )
+    assert page.status_code == 200, page.text
+    assert [item["version_number"] for item in page.json()] == [2]
+
+    next_page = await client.get(
+        base, params={"page": 2, "page_size": 1}, headers=auth_headers(superadmin["token"])
+    )
+    assert [item["version_number"] for item in next_page.json()] == [1]
+
+    too_big = await client.get(
+        base, params={"page_size": 201}, headers=auth_headers(superadmin["token"])
+    )
+    assert too_big.status_code == 422
+
+
+async def test_assistant_scenarios_pagination(client: AsyncClient, superadmin: dict) -> None:
+    workspace, assistant = await setup_workspace(client, superadmin)
+    first = await create_published_scenario(
+        client, superadmin["token"], workspace["id"], "Приветствие"
+    )
+    second = await create_published_scenario(client, superadmin["token"], workspace["id"], "Скидка")
+    base = f"/api/v1/workspaces/{workspace['id']}/assistants/{assistant['id']}/scenarios"
+    for scenario in (first, second):
+        activated = await client.post(
+            f"{base}/{scenario['id']}", headers=auth_headers(superadmin["token"])
+        )
+        assert activated.status_code == 201, activated.text
+
+    page = await client.get(
+        base, params={"page": 1, "page_size": 1}, headers=auth_headers(superadmin["token"])
+    )
+    assert page.status_code == 200, page.text
+    assert [item["scenario_id"] for item in page.json()] == [first["id"]]
+
+    next_page = await client.get(
+        base, params={"page": 2, "page_size": 1}, headers=auth_headers(superadmin["token"])
+    )
+    assert [item["scenario_id"] for item in next_page.json()] == [second["id"]]
+
+    too_big = await client.get(
+        base, params={"page_size": 201}, headers=auth_headers(superadmin["token"])
+    )
+    assert too_big.status_code == 422
+
+
 async def test_operator_reads_but_cannot_mutate(client: AsyncClient, superadmin: dict) -> None:
     editor = await register_and_login(client, email="scenarios-editor@example.com")
     workspace, assistant = await setup_workspace(client, superadmin)

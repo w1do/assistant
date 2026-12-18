@@ -63,13 +63,23 @@
 | `MODULES_GITLAB_URL` | пусто | База GitLab API, например `https://gitlab.example.com` |
 | `MODULES_GITLAB_TOKEN` | пусто | Ключ доступа (только чтение), уходит заголовком `PRIVATE-TOKEN` |
 | `MODULES_GITLAB_GROUP` | пусто | Группа, каждый проект которой — модуль |
-| `MODULES_CACHE_DIR` | `var/modules` | Кэш распакованных артефактов: `<cache>/<key>/<version>/` |
+| `MODULES_CACHE_DIR` | `var/modules` | Кэш распакованных артефактов: `<cache>/<key>/<version>/` (с маркером `.archive_sha256`) |
+| `MODULES_ARCHIVE_SHA256` | пусто | Эталонные SHA-256 архивов GitLab: CSV записей `key@version=<64 hex>`, например `booking@2.0.0=<hex>`. Обязательна для каждой устанавливаемой GitLab-версии; локальным модулям не нужна |
 
 GitLab считается подключённым, только если заданы все три `MODULES_GITLAB_*`
 (`gitlab_configured` в `sources.py`). Без них каталог содержит только локальные пакеты.
 Кэш лежит на томе `modules_data` (`/app/var/modules`), он общий у `backend` и `worker`
 в `docker-compose.yml` и `docker-compose.prod.yml`. Значения переменных в compose
-проброшены; токен в ответах API и логах не выводится.
+проброшены (`MODULES_ARCHIVE_SHA256` — в backend и worker в dev-стеке и через
+`x-backend-env` в prod-стеке); токен в ответах API и логах не выводится.
+
+`MODULES_ARCHIVE_SHA256` проверяется в `Settings` при старте
+(`backend/app/core/config.py`): ключ — `^[a-z][a-z0-9_]{1,63}$`, версия — semver,
+хэш — 64 hex-символа; хэш приводится к нижнему регистру, одинаковые дубли схлопываются,
+разные хэши для одной пары `key@version` или неверная запись дают `ValueError` и
+останавливают запуск. Для GitLab-архива без записи `key@version` установка отвечает
+`422 module_integrity_failed` ещё до скачивания; локальный источник (`source = local`)
+SHA-256 не требует.
 
 ## 4. Формат пакета
 
@@ -118,7 +128,7 @@ backend/modules/booking/
 |---|---|
 | `register_panel_router(router)` | Маршруты в карточке ассистента: `/api/v1/workspaces/{workspace_id}/assistants/{assistant_id}/modules/<key>/...` |
 | `register_workspace_router(router)` | Маршруты уровня проекта: `/api/v1/workspaces/{workspace_id}/modules/<key>/...` |
-| `register_public_router(router)` | Публичный API: `/api/v1/public/modules/<key>/...`, авторизация ключом ассистента |
+| `register_public_router(router)` | Публичный API: `/api/v1/public/modules/<key>/...`, авторизация ключом ассистента с правом (`scope`) `modules`; без него — `403 insufficient_scope` |
 | `register_scenario_node(node_type, schema=, execute=)` | Тип ноды сценария; `node_type` обязан быть объявлен в `manifest.scenario_nodes`, `message` принадлежит ядру |
 | `register_telegram_callback(prefix, handler)` | Кнопки Telegram с данными `mod:<key>:<prefix>:<payload>` (пустой `prefix` — `mod:<key>:<payload>`); `handler(context, payload)` получает остаток данных и возвращает `True`, если обработал |
 | `register_telegram_message_handler(handler)` | Входящие сообщения (текст, контакт) до RAG-пайплайна; `handler(context, message)` возвращает `True`, если модуль забрал сообщение |
@@ -200,8 +210,20 @@ backend/modules/booking/
   `app.core.modules.migrate.run_module_env()`.
 - У каждого модуля своя таблица версий `alembic_version_<key>`: откат ядра не задевает
   схемы модулей.
+- Применение через `apply_module_migrations_async` сериализуется по `module_key`: на
+  SQLite — `asyncio.Lock` процесса, на PostgreSQL — `pg_advisory_lock` на отдельном
+  соединении с `lock_timeout` 30 с (`MIGRATION_LOCK_TIMEOUT_SECONDS`). Ключ блокировки
+  выводится из `module_key` (`sha256`, первые 8 байт), поэтому параллельные установки
+  одного модуля ждут друг друга, а разные модули не блокируются.
+- Ошибка миграции поднимается как `ModuleMigrationError` с кодом
+  `module_migration_failed` (`500`) и текстом «Не удалось применить миграции модуля
+  «key»: …»; если не удалось дождаться блокировки за 30 секунд — статус `503` и текст
+  «Не удалось дождаться блокировки миграций модуля «key» за 30 с: повторите установку
+  позже».
 - Миграции применяются программно при установке и обновлении, командой
   `python -m app.core.modules.migrate` и целью `make migrate` — см. раздел 8.
+  Установка и обновление из панели идут через `apply_module_migrations_async`; CLI
+  применяет пакеты последовательно в одном процессе.
 - Каталог миграций нового пакета появляется на диске раньше, чем его версия в базе:
   `python -m app.core.modules.migrate` применяет миграции всех известных пакетов.
 
@@ -268,25 +290,40 @@ API отдаёт его в карточках каталога и ассисте
    исправить.
 2. **Установка на проект.** `POST .../modules/{key}/install`:
    `resolve_entry` (каталог и версия) → `download_artifact` (для GitLab — архив тега по
-   `PRIVATE-TOKEN`, распаковка в кэш с проверкой путей и символических ссылок) →
+   `PRIVATE-TOKEN`; обязательна запись `MODULES_ARCHIVE_SHA256` для `key@version`, sha256
+   архива сверяется до распаковки, манифест из архива — с каталогом по `key` и `version`,
+   в кэш пишется маркер `.archive_sha256`; попадание в кэш засчитывается только при
+   совпадении маркера с ожидаемым, иначе версия перекачивается и проверяется заново) →
    проверка манифеста и `core_api` → строка `installed_modules` со статусом `installing`
    → импорт пакета и `register(registry)` → миграции модуля → хук установки → статус
    `installed`, `installed_at`. Повтор той же версии идемпотентен; после `failed`
    установка повторяется.
-3. **Включение у ассистента.** `PUT .../assistants/{assistant_id}/modules/{key}` пишет
+3. **Проверка целостности.** Нарушение на шаге скачивания (нет эталонного хэша,
+   несовпадение sha256 архива, несовпадение манифеста из архива) даёт `422
+   module_integrity_failed` с `details` (`key`, `version` и при наличии
+   `expected_sha256`/`actual_sha256` или `manifest_key`/`manifest_version`). Без записи в
+   `MODULES_ARCHIVE_SHA256` скачивание не начинается; при несовпадении sha256 или манифеста
+   временный каталог и каталог версии в кэше удаляются. `source = local` проверку SHA-256
+   не требует.
+4. **Включение у ассистента.** `PUT .../assistants/{assistant_id}/modules/{key}` пишет
    строку `assistant_modules` (тумблер `enabled` и JSON `settings`). Модуль без строки
    считается выключенным. Вкладка «Модули» ассистента показывает установленные на проект
    модули, статус тумблера и — если модуль объявил `assistantSettings` — секцию настроек.
-4. **Выключение.** Тумблер в `false`: маршруты модуля у этого ассистента отдают
+5. **Выключение.** Тумблер в `false`: маршруты модуля у этого ассистента отдают
    `404 module_disabled`, ноды не исполняются, кнопки и сообщения модуля не обрабатываются.
    Строка `assistant_modules` и таблицы модуля остаются.
-5. **Удаление с проекта.** `DELETE .../modules/{key}` переводит строку в статус
+6. **Удаление с проекта.** `DELETE .../modules/{key}` переводит строку в статус
    `uninstalled`: маршруты и ноды недоступны (`409 module_not_installed`), а данные
    модуля (слоты, заявки и т. п.) сохраняются. Повторная установка данные увидит.
 
 Статусы установки (`ModuleStatus`): `installing`, `installed`, `failed`, `uninstalled`.
-При ошибке текст сохраняется в `installed_modules.error` (до 500 символов) и карточка
-каталога показывает кнопку «Повторить установку».
+Ошибка на этапе после перевода в `installing` (импорт, миграции, хук) сохраняется в
+`installed_modules.error` (до 500 символов) со статусом `failed`, а карточка каталога
+показывает кнопку «Повторить установку». Ошибка миграций приходит с кодом
+`module_migration_failed` (`500`, а при таймауте блокировки — `503`) и понятным текстом
+в `error`; повторная установка после `failed` допустима и запускает шаги заново.
+Ошибки до этой точки (каталог, скачивание, `module_integrity_failed`, несовместимый
+манифест) строку `installed_modules` не меняют.
 
 Обновление версии — та же установка с новой версией: миграции модуля применяются до
 `head`, затем вызывается хук установки с `previous_version`. Маршруты новой версии
@@ -300,16 +337,22 @@ cron-задачи доступны сразу.
 
 | Метод и путь | Доступ | Тело | Ответ |
 |---|---|---|---|
-| `GET /modules` | участник проекта | — | `list[ModuleCatalogRead]` |
+| `GET /modules` | участник проекта | — (пагинация) | `list[ModuleCatalogRead]` |
 | `POST /modules/{key}/install` | владелец, админ | `{"version": "1.0.0"}` (необязательно) | `ModuleCatalogRead` |
 | `DELETE /modules/{key}` | владелец, админ | — | `ModuleCatalogRead` со статусом `uninstalled` |
-| `GET /assistants/{assistant_id}/modules` | участник проекта | — | `list[AssistantModuleRead]` |
+| `GET /assistants/{assistant_id}/modules` | участник проекта | — (пагинация) | `list[AssistantModuleRead]` |
 | `PUT /assistants/{assistant_id}/modules/{key}` | владелец, админ | `{"enabled": true, "settings": {}}` | `AssistantModuleRead` |
 
 `ModuleCatalogRead`: `key`, `name`, `description`, `source` (`local`/`gitlab`),
 `available_version`, `core_api`, `frontend`, `scenario_nodes`, `installed` — вложенный
 `{version, status, error, installed_at, updated_at}` или `null`.
 `AssistantModuleRead`: `key`, `name`, `enabled`, `settings`, `frontend`, `scenario_nodes`.
+
+`GET /modules` и `GET .../assistants/{assistant_id}/modules` принимают `page` и
+`page_size` (по умолчанию 100, максимум 200) и отдают массив текущей страницы без общего
+числа (`backend/app/shared/pagination.py`). Каталог собирается из источников целиком и
+затем режется; список модулей ассистента фильтруется и сортируется в `assistant_modules`
+до нарезки.
 
 ```bash
 # каталог: источник, версия в каталоге и состояние установки
@@ -327,22 +370,23 @@ curl -s -X PUT \
 
 ### 6.1. Коды ошибок
 
-Ошибки в общем конверте `{"error": {"code", "message", "details"}}`
-(`app/shared/responses.py`), исключения — `app/core/errors.py`.
+Ошибки в общем конверте `{"error": {"code", "message", "details"}, "trace_id": "..."}`
+(`app/shared/responses.py`), исключения — `app/core/errors.py`; `trace_id` совпадает с
+заголовком `X-Request-ID` ответа.
 
 | `code` | HTTP | Когда |
 |---|---|---|
 | `module_not_found` | 404 | Ключа или запрошенной версии нет в каталоге источников |
 | `module_access_denied` | 403 | GitLab отклонил ключ (401/403) |
 | `module_source_unavailable` | 502 | Сеть, таймаут или 5xx GitLab |
+| `module_integrity_failed` | 422 | Архив GitLab не прошёл проверку целостности: нет записи в `MODULES_ARCHIVE_SHA256`, не совпал sha256 архива или манифест из архива не совпал с каталогом (`details` — `key`, `version` и хэши/манифест) |
+| `module_migration_failed` | 500 (503 при таймауте блокировки) | Миграции модуля не применились или не дождались блокировки: установка переводит строку в `failed` с текстом в `error`, повторная установка допустима |
 | `module_incompatible` | 422 | Манифест не прошёл проверку, требует новый `core_api`, версия не равна тегу, архив с недопустимыми путями |
 | `module_not_installed` | 409 | Модуль не установлен на проект (в том числе после удаления) |
 | `module_disabled` | 404 | Модуль выключен у ассистента — маршруты и ноды скрыты |
+| `insufficient_scope` | 403 | У ключа API нет права `modules` на публичный маршрут модуля (`details.required_scope = "modules"`) |
 | `forbidden` | 403 | Недостаточно прав (редактор пытается установить, удалить или переключить) |
 | `validation_failed` | 422 | Некорректное тело запроса |
-
-Ошибка установки возвращается клиенту и одновременно остаётся в `installed.error` со
-статусом `failed`: состояние проекта и данные модуля при неудаче не меняются.
 
 ## 7. Права
 
@@ -361,9 +405,9 @@ Super-admin получает эффективную роль `owner` в любо
 
 | Способ | Когда |
 |---|---|
-| Установка/обновление из панели | Ядро вызывает `apply_module_migrations_async` до хука установки |
+| Установка/обновление из панели | Ядро вызывает `apply_module_migrations_async` до хука установки; применение сериализуется по `module_key` (`asyncio.Lock` на SQLite, `pg_advisory_lock` с `lock_timeout` 30 с на PostgreSQL) |
 | `make migrate` | Локальная разработка: `alembic upgrade head` ядра, затем `python -m app.core.modules.migrate` |
-| `cd backend && uv run python -m app.core.modules.migrate` | Применяет миграции всех пакетов (локальных и из кэша), печатает `Модуль <key> <version>: миграции применены` |
+| `cd backend && uv run python -m app.core.modules.migrate` | Применяет миграции всех пакетов (локальных и из кэша) последовательно в одном процессе, печатает `Модуль <key> <version>: миграции применены` |
 
 В продакшене сервис `migrate` в `docker-compose.prod.yml` выполняет только
 `alembic upgrade head` — миграции ядра. Миграции модулей он не применяет: командой по
@@ -393,10 +437,20 @@ docker compose -f docker-compose.prod.yml run --rm migrate python -m app.core.mo
   `backend/Dockerfile` копирует пакеты (`COPY modules ./modules`). Обновление локального
   пакета требует пересборки образов `backend` и `worker` — иначе останется старая копия в
   образе, даже если перезапустить контейнеры.
-- **Кэш нужно чистить вручную.** `MODULES_CACHE_DIR/<key>/<version>/` переиспользуется;
-  удаление каталога версии заставит ядро скачать архив заново.
+- **Кэш и маркер `.archive_sha256`.** `MODULES_CACHE_DIR/<key>/<version>/` переиспользуется,
+  если в нём есть манифест и маркер `.archive_sha256` совпадает с записью
+  `MODULES_ARCHIVE_SHA256` для этой версии; без маркера, с неверным маркером или после
+  смены ожидаемого хэша каталог версии удаляется и архив перекачивается с проверкой.
+  Маркер — не подпись, а отметка о проверенном sha256 архива. При старте
+  `loader.discover_cached_modules` ищет версии по `manifest.json` и маркер отдельно не
+  сверяет: уже лежащий в кэше каталог загрузится без повторной проверки (известное
+  ограничение). Обновление `MODULES_ARCHIVE_SHA256` в окружении требует перезапуска
+  `backend` и `worker`, потому что `Settings` кэшируется процессом.
 - **Новая версия без рестарта.** Маршруты модуля монтируются один раз при старте; при
   обновлении кода модуля перезапустите `backend` (и `worker`, если менялись cron-задачи).
 - **Фронтенд-часть не скачивается.** Обновление панели — пересборка фронтенда проекта.
 - **Права в GitLab.** Ключ нужен только на чтение (`read_api`/`read_repository`),
   хранить его следует в секретах; в API он только маскируется.
+- **Публичные маршруты и права ключа.** Публичные маршруты модуля требуют у ключа
+  ассистента scope `modules` (без него — `403 insufficient_scope`), установленный на
+  проект и включённый у ассистента модуль и отдельный rate limit по ключу.

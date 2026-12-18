@@ -16,9 +16,11 @@ from app.core.errors import (
     LLMNotConfiguredError,
     TelegramError,
 )
+from app.core.rate_limit import rate_limit
 from app.core.rbac import SessionDep, WorkspaceAdmin, WorkspaceMember
 from app.modules.assistants.service import get_assistant_or_404
 from app.modules.chat import repository as chat_repository
+from app.modules.chat.models import RequestLog
 from app.modules.chat.pipeline import ChatPipeline
 from app.modules.chat.prompts import NEUTRAL_ERROR, NEUTRAL_NO_LLM
 from app.modules.chat.schemas import (
@@ -39,7 +41,7 @@ from app.shared.llm.deps import (
     get_chat_client_factory,
     get_embedder_factory,
 )
-from app.shared.pagination import PageParams, page_params, paginate
+from app.shared.pagination import Page, PageParams, page_params, paginate
 from app.shared.rag_search.base import ExternalKnowledgeClient
 from app.shared.rag_search.deps import RagSearchClientDep
 from app.shared.vector.base import VectorStore
@@ -80,6 +82,7 @@ def build_pipeline(
 @router.post(
     "/{workspace_id}/assistants/{assistant_id}/test-chat",
     response_model=TestChatResponse,
+    dependencies=[Depends(rate_limit("test_chat"))],
 )
 async def test_chat(
     payload: TestChatRequest,
@@ -152,19 +155,16 @@ async def test_chat(
         )
         return TestChatResponse(answer=NEUTRAL_ERROR, sources=[], fallback=False, escalated=True)
     except Exception as exc:
-        # Внешний сбой вне доменных ошибок (например, ответ Qdrant): журнал получает
-        # код и текст причины, ответ по-прежнему отдаёт глобальный обработчик.
         logger.exception(
-            "Тест-чат: необработанная ошибка для ассистента %s (%s): %s",
+            "Тест-чат: необработанная ошибка для ассистента %s (%s)",
             assistant.id,
             type(exc).__name__,
-            exc,
         )
         await chat_repository.mark_request_failed(
             session,
             log,
             error_code="internal_error",
-            error_message=f"{type(exc).__name__}: {exc}",
+            error_message="Внутренняя ошибка",
             started=started,
         )
         raise
@@ -263,7 +263,7 @@ async def get_request_logs(
     assistant = await get_assistant_or_404(
         session, workspace_id=access.workspace.id, assistant_id=assistant_id
     )
-    page = await paginate(
+    page: Page[RequestLog] = await paginate(
         session,
         chat_repository.request_logs_stmt(assistant.id, channel=channel, status=status),
         params,

@@ -6,6 +6,8 @@ GitLab (`MODULES_GITLAB_*`). Каждый проект группы — моду
 распаковывается в кэш `<key>/<version>/` с защитой от path traversal.
 """
 
+import hashlib
+import hmac
 import io
 import logging
 import re
@@ -21,6 +23,7 @@ from app.core.config import Settings, get_settings
 from app.core.errors import (
     ModuleAccessDeniedError,
     ModuleIncompatibleError,
+    ModuleIntegrityError,
     ModuleNotAvailableError,
     ModuleSourceUnavailableError,
 )
@@ -38,6 +41,7 @@ logger = logging.getLogger(__name__)
 REQUEST_TIMEOUT_SECONDS = 30.0
 TAG_PATTERN = re.compile(r"^v(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)$")
 GITLAB_PAGE_SIZE = 100
+ARCHIVE_SHA256_MARKER = ".archive_sha256"
 
 
 @dataclass(frozen=True)
@@ -296,9 +300,19 @@ async def download_artifact(
         return entry.root
     if entry.project_id is None or entry.tag is None:
         raise ModuleNotAvailableError(f"Для модуля «{entry.key}» не определена версия GitLab")
+    expected_sha256 = _expected_archive_sha256(settings, entry.key, entry.manifest.version)
+    if expected_sha256 is None:
+        raise ModuleIntegrityError(
+            f"Для модуля «{entry.key}» версии {entry.manifest.version} не задан ожидаемый "
+            "SHA-256 архива в MODULES_ARCHIVE_SHA256",
+            details={"key": entry.key, "version": entry.manifest.version},
+        )
     target = modules_cache_dir(settings) / entry.key / entry.manifest.version
     if (target / MANIFEST_FILENAME).is_file():
-        return target
+        cached_sha256 = _read_archive_sha256_marker(target)
+        if cached_sha256 is not None and hmac.compare_digest(cached_sha256, expected_sha256):
+            return target
+        _remove_tree(target)
     own_client = client is None
     client = client or build_gitlab_client(settings)
     try:
@@ -310,6 +324,18 @@ async def download_artifact(
     finally:
         if own_client:
             await client.aclose()
+    actual_sha256 = hashlib.sha256(response.content).hexdigest()
+    if not hmac.compare_digest(actual_sha256, expected_sha256):
+        raise ModuleIntegrityError(
+            f"SHA-256 архива модуля «{entry.key}» версии {entry.manifest.version} "
+            "не совпадает с ожидаемым",
+            details={
+                "key": entry.key,
+                "version": entry.manifest.version,
+                "expected_sha256": expected_sha256,
+                "actual_sha256": actual_sha256,
+            },
+        )
     target.parent.mkdir(parents=True, exist_ok=True)
     staging = target.parent / f".{entry.manifest.version}.tmp"
     if staging.exists():
@@ -325,12 +351,58 @@ async def download_artifact(
         raise ModuleIncompatibleError(
             f"В архиве модуля «{entry.key}» нет {MANIFEST_FILENAME} в корне"
         )
-    if target.exists():
-        _remove_tree(target)
-    staging.rename(target)
+    try:
+        manifest = load_manifest(staging)
+    except Exception:
+        _remove_tree(staging)
+        if target.exists():
+            _remove_tree(target)
+        raise
     # Манифест из архива обязан совпасть с тем, что отдал каталог.
-    load_manifest(target, expected_key=entry.key)
+    if manifest.key != entry.key or manifest.version != entry.manifest.version:
+        _remove_tree(staging)
+        if target.exists():
+            _remove_tree(target)
+        raise ModuleIntegrityError(
+            f"Манифест архива модуля «{entry.key}» не соответствует ожидаемому: "
+            f"«{manifest.key}» версии {manifest.version}",
+            details={
+                "key": entry.key,
+                "version": entry.manifest.version,
+                "manifest_key": manifest.key,
+                "manifest_version": manifest.version,
+            },
+        )
+    try:
+        (staging / ARCHIVE_SHA256_MARKER).write_text(expected_sha256, encoding="utf-8")
+        if target.exists():
+            _remove_tree(target)
+        staging.rename(target)
+    except Exception:
+        if staging.exists():
+            _remove_tree(staging)
+        raise
     return target
+
+
+def _expected_archive_sha256(settings: Settings, key: str, version: str) -> str | None:
+    """Ожидаемый SHA-256 архива модуля из настроек: запись key@version=<hex>."""
+    prefix = f"{key}@{version}="
+    for item in settings.modules_archive_sha256:
+        if item.startswith(prefix):
+            return item[len(prefix) :]
+    return None
+
+
+def _read_archive_sha256_marker(root: Path) -> str | None:
+    """Проверенная SHA-256 распакованного архива из служебного маркера кэша."""
+    marker = root / ARCHIVE_SHA256_MARKER
+    if not marker.is_file():
+        return None
+    try:
+        return marker.read_text(encoding="utf-8").strip().lower()
+    except (OSError, UnicodeDecodeError):
+        return None
 
 
 def _extract_archive(payload: bytes, destination: Path) -> None:

@@ -128,6 +128,22 @@ async def test_users_list_filters_tags_and_search(
     assert paginated.json()["total"] == 3
     assert len(paginated.json()["items"]) == 1
 
+    second_page = await client.get(
+        base,
+        params={"page": 2, "page_size": 1},
+        headers=auth_headers(superadmin["token"]),
+    )
+    assert second_page.json()["total"] == 3
+    assert len(second_page.json()["items"]) == 1
+    assert second_page.json()["items"] != paginated.json()["items"]
+
+    too_big = await client.get(
+        base,
+        params={"page_size": 201},
+        headers=auth_headers(superadmin["token"]),
+    )
+    assert too_big.status_code == 422
+
 
 async def test_manual_tags_normalized_and_llm_tags_kept(
     client: AsyncClient, superadmin: dict, session_factory
@@ -160,6 +176,51 @@ async def test_manual_tags_normalized_and_llm_tags_kept(
     assert tags.status_code == 200
     counters = {item["tag"]: item["count"] for item in tags.json()}
     assert counters == {"vip": 1, "оплата": 1}
+
+    tags_url = f"/api/v1/workspaces/{workspace['id']}/assistants/{assistant['id']}/users/tags"
+    tags_first = await client.get(
+        tags_url, params={"page": 1, "page_size": 1}, headers=auth_headers(superadmin["token"])
+    )
+    tags_second = await client.get(
+        tags_url, params={"page": 2, "page_size": 1}, headers=auth_headers(superadmin["token"])
+    )
+    assert tags_first.status_code == 200, tags_first.text
+    assert len(tags_first.json()) == 1
+    assert len(tags_second.json()) == 1
+    assert tags_first.json()[0]["tag"] != tags_second.json()[0]["tag"]
+
+    tags_too_big = await client.get(
+        tags_url, params={"page_size": 201}, headers=auth_headers(superadmin["token"])
+    )
+    assert tags_too_big.status_code == 422
+
+
+async def test_broadcasts_list_pagination(
+    client: AsyncClient, superadmin: dict, session_factory, telegram
+) -> None:
+    workspace, assistant = await setup(client, superadmin, with_token=True)
+    await add_bot_user(session_factory, assistant_id=assistant["id"], telegram_user_id=3001)
+    base = f"/api/v1/workspaces/{workspace['id']}/assistants/{assistant['id']}/broadcasts"
+    created = await client.post(
+        base, json={"text": "Привет"}, headers=auth_headers(superadmin["token"])
+    )
+    assert created.status_code == 201, created.text
+
+    first = await client.get(
+        base, params={"page": 1, "page_size": 1}, headers=auth_headers(superadmin["token"])
+    )
+    assert first.status_code == 200, first.text
+    assert [item["id"] for item in first.json()] == [created.json()["id"]]
+
+    second = await client.get(
+        base, params={"page": 2, "page_size": 1}, headers=auth_headers(superadmin["token"])
+    )
+    assert second.json() == []
+
+    too_big = await client.get(
+        base, params={"page_size": 201}, headers=auth_headers(superadmin["token"])
+    )
+    assert too_big.status_code == 422
 
 
 async def test_user_messages_endpoint(

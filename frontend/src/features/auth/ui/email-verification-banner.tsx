@@ -20,7 +20,7 @@ export function EmailVerificationBanner() {
 
   const handleResend = async () => {
     try {
-      await resend.mutateAsync()
+      await resend.mutateAsync(user.email)
       setSent(true)
       toast.success('Письмо отправлено', {
         description: `Проверьте почту ${user.email}`,

@@ -22,4 +22,6 @@ class ProcessedUpdate(Base):
         Uuid, ForeignKey("assistants.id", ondelete="CASCADE"), nullable=False, index=True
     )
     update_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
-    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        UTCDateTime(), default=utcnow, nullable=False, index=True
+    )

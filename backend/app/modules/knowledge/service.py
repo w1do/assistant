@@ -5,6 +5,7 @@ from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import get_settings
 from app.core.crypto import SecretCipher, get_cipher
 from app.core.errors import NotFoundError, ValidationFailedError
 from app.modules.assistants.models import Assistant
@@ -19,8 +20,8 @@ from app.modules.knowledge.schemas import (
 from app.shared.rag_search.base import (
     ExternalKnowledgeClient,
     clean_base_url,
-    is_valid_base_url,
 )
+from app.shared.ssrf import ExternalUrlBlockedError, validate_external_url
 
 logger = logging.getLogger(__name__)
 
@@ -80,8 +81,8 @@ def external_knowledge_settings_read(
     )
 
 
-def normalize_external_url(value: str | None) -> str | None:
-    """Адрес внешней БЗ: пустое значение → None, иначе проверенный http/https."""
+async def normalize_external_url(value: str | None) -> str | None:
+    """Адрес внешней БЗ: пустое значение → None, иначе проверенный https-адрес."""
     if value is None:
         return None
     cleaned = value.strip()
@@ -92,12 +93,13 @@ def normalize_external_url(value: str | None) -> str | None:
             f"Адрес внешней базы знаний длиннее {MAX_EXTERNAL_URL_LENGTH} символов",
             details={"field": "url"},
         )
-    if not is_valid_base_url(cleaned):
-        raise ValidationFailedError(
-            "Адрес внешней базы знаний должен быть http/https с доменом",
-            details={"field": "url"},
+    try:
+        return await validate_external_url(
+            cleaned,
+            allowed_hosts=get_settings().external_kb_allowed_hosts,
         )
-    return cleaned
+    except ExternalUrlBlockedError as exc:
+        raise ValidationFailedError(exc.message, details={"field": "url"}) from exc
 
 
 def normalize_external_project_id(value: str | None) -> str | None:
@@ -140,19 +142,31 @@ async def check_external_knowledge(
     """Проверка подключения: переданные значения важнее сохранённых."""
     secret_cipher = cipher or get_cipher()
     request = payload or ExternalKnowledgeCheckRequest()
-    url = (
+    url: str | None = (
         request.url.strip()
         if request.url is not None and request.url.strip()
         else (assistant.external_kb_url or "").strip()
     )
     url = url or None
-    if url is not None and (len(url) > MAX_EXTERNAL_URL_LENGTH or not is_valid_base_url(url)):
-        return ExternalKnowledgeCheckResult(
-            ok=False,
-            status="invalid_url",
-            message=INVALID_URL_MESSAGE,
-        )
-    project_id = (
+    if url is not None:
+        if len(url) > MAX_EXTERNAL_URL_LENGTH:
+            return ExternalKnowledgeCheckResult(
+                ok=False,
+                status="invalid_url",
+                message=INVALID_URL_MESSAGE,
+            )
+        try:
+            url = await validate_external_url(
+                url,
+                allowed_hosts=get_settings().external_kb_allowed_hosts,
+            )
+        except ExternalUrlBlockedError as exc:
+            return ExternalKnowledgeCheckResult(
+                ok=False,
+                status="invalid_url",
+                message=exc.message,
+            )
+    project_id: str | None = (
         request.project_id.strip()
         if request.project_id is not None and request.project_id.strip()
         else (assistant.external_kb_project_id or "").strip()

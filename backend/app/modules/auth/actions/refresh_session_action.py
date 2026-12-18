@@ -3,7 +3,7 @@
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
-from app.core.errors import UnauthenticatedError
+from app.core.errors import EmailNotConfirmedError, UnauthenticatedError
 from app.core.security import hash_token
 from app.modules.auth import repository
 from app.modules.auth.service import IssuedSession, issue_session
@@ -39,6 +39,8 @@ class RefreshSessionAction:
         user = await users_repository.get_by_id(self._session, record.user_id)
         if user is None or not user.is_active:
             raise _invalid_session("Сессия недействительна, войдите снова")
+        if not user.is_email_confirmed:
+            raise EmailNotConfirmedError()
 
         async with UnitOfWork(self._session):
             await repository.revoke(self._session, record, revoked_at=utcnow())

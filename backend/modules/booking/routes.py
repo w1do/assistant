@@ -5,7 +5,7 @@
 видит календарь, но не правит расписание и не решает по заявкам).
 """
 
-from datetime import date
+from datetime import date, timedelta
 from uuid import UUID
 
 from fastapi import APIRouter, Query
@@ -15,8 +15,9 @@ from app.core.errors import ValidationFailedError
 from app.core.rbac import SessionDep, WorkspaceAdmin, WorkspaceMember
 from app.modules.assistants.models import Assistant
 from app.modules.assistants.service import get_assistant_or_404
+from app.shared.time import utcnow
 
-from . import service
+from . import grid, service
 from .models import AppointmentStatus, EventActor
 from .schemas import (
     MAX_RANGE_DAYS,
@@ -152,6 +153,10 @@ async def read_appointments(
     if date_from is not None and date_to is not None:
         _check_range(date_from, date_to)
     settings = await service.load_settings(session, assistant.id)
+    if date_from is None and date_to is None:
+        today = utcnow().astimezone(grid.zone(settings)).date()
+        date_from = today - timedelta(days=30)
+        date_to = today + timedelta(days=90)
     return AppointmentList(
         items=await service.list_appointments(
             session,

@@ -1,19 +1,22 @@
+import { endpoints } from '@/shared/api/endpoints'
+import { request } from '@/shared/api/http-client'
+
 import {
   mapAssistant,
   mapGuardEvent,
   mapValidateBotToken,
   mapWebhookStatus,
   type AssistantDto,
-  type AssistantUpdateInput,
-  type AssistantCreateInput,
-  type GuardEvent,
   type GuardEventDto,
-  type WebhookStatus,
   type ValidateBotTokenDto,
-} from '@/entities/assistant'
-import type { Assistant } from '@/entities/assistant'
-import { endpoints } from '@/shared/api/endpoints'
-import { request } from '@/shared/api/http-client'
+} from './mappers'
+import type {
+  Assistant,
+  AssistantCreateInput,
+  AssistantUpdateInput,
+  GuardEvent,
+  WebhookStatus,
+} from './types'
 
 interface AssistantPayloadDto {
   name?: string

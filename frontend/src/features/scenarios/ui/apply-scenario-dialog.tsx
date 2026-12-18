@@ -2,8 +2,8 @@ import { Loader2 } from 'lucide-react'
 import { useState } from 'react'
 import { toast } from 'sonner'
 
+import { useAssistants } from '@/entities/assistant'
 import type { Scenario } from '@/entities/scenario'
-import { useAssistants } from '@/features/assistants/hooks'
 import { Button } from '@/shared/ui/button'
 import {
   Dialog,

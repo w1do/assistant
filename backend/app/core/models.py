@@ -8,6 +8,7 @@
 
 from app.core.modules.models import AssistantModule, InstalledModule
 from app.modules.assistants.models import Assistant
+from app.modules.audit.models import AuditLog
 from app.modules.auth.models import EmailConfirmationToken, RefreshToken
 from app.modules.billing.models import (
     BalanceTransaction,
@@ -35,6 +36,7 @@ __all__ = [
     "ApiKey",
     "Assistant",
     "AssistantModule",
+    "AuditLog",
     "BalanceTransaction",
     "BillingSetting",
     "BotUser",

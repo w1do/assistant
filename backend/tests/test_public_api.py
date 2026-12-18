@@ -441,6 +441,41 @@ async def test_async_task_is_polled_until_succeeded(
     assert body["reply"]["text"] == "Ответ из задачи."
 
 
+async def test_failed_task_status_hides_saved_error_message(
+    client: AsyncClient,
+    superadmin: dict,
+    session_factory: async_sessionmaker[AsyncSession],
+    chat,
+) -> None:
+    _, assistant, headers = await setup_api(client, superadmin)
+    chat.error = LLMProviderError("provider down: secret-token")
+
+    accepted = await client.post(
+        "/api/v1/public/assistant/tasks",
+        json=query_payload(assistant["id"]),
+        headers=headers,
+    )
+    assert accepted.status_code == 202, accepted.text
+    async with session_factory() as session:
+        log = await session.scalar(select(RequestLog))
+    assert log is not None
+    assert log.error_message == "provider down: secret-token"
+
+    status = await client.get(
+        f"/api/v1/public/assistant/tasks/{accepted.json()['task_id']}",
+        headers=headers,
+    )
+    assert status.status_code == 200, status.text
+    body = status.json()
+    assert body["status"] == "failed"
+    assert body["error"] == {
+        "code": "llm_provider_error",
+        "message": "Не удалось получить ответ",
+    }
+    assert "secret-token" not in status.text
+    assert "provider down" not in status.text
+
+
 async def test_async_task_requires_balance_for_full_price(
     client: AsyncClient,
     superadmin: dict,

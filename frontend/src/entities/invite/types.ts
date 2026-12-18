@@ -1,4 +1,4 @@
-import type { WorkspaceRole } from '@/entities/workspace/types'
+import type { WorkspaceRole } from '@/shared/lib/workspace-role'
 
 export interface InvitePreview {
   workspaceName: string

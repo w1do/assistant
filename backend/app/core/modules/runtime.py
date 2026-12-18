@@ -26,7 +26,8 @@ from app.core.modules.service import installed_or_raise
 from app.core.rbac import SessionDep
 from app.modules.assistants.models import Assistant
 from app.modules.assistants.service import get_assistant_or_404
-from app.modules.public_api.keys import ApiIdentityDep
+from app.modules.public_api.keys import ApiIdentityDep, ensure_api_scope
+from app.modules.public_api.scopes import SCOPE_MODULES
 from app.modules.workspaces.models import Workspace
 from app.shared.enums import Channel, ModuleStatus
 
@@ -89,6 +90,7 @@ def require_module_enabled_for_api(module_key: str) -> Callable[..., Awaitable[I
     """Guard публичных маршрутов модуля: ассистент ключа включил модуль."""
 
     async def dependency(identity: ApiIdentityDep, session: SessionDep) -> InstalledModule:
+        ensure_api_scope(identity, SCOPE_MODULES)
         installed = await installed_or_raise(session, identity.workspace.id, module_key)
         enabled = await session.scalar(
             select(AssistantModule).where(

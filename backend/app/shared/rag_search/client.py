@@ -1,6 +1,7 @@
 """HTTP-клиент внешней базы знаний rag-search."""
 
 import logging
+from collections.abc import Iterable
 from typing import Any
 from urllib.parse import quote
 
@@ -15,6 +16,7 @@ from app.shared.rag_search.base import (
     clean_base_url,
     is_valid_base_url,
 )
+from app.shared.ssrf import ExternalUrlBlockedError, validate_external_url
 
 logger = logging.getLogger(__name__)
 
@@ -23,6 +25,7 @@ MIN_LIMIT = 1
 MAX_LIMIT = 50
 
 INVALID_URL_MESSAGE = "Некорректный адрес сервиса rag-search"
+REDIRECT_MESSAGE = "Сервис rag-search вернул перенаправление"
 UNAUTHORIZED_MESSAGE = "Неверный API-ключ"
 NOT_FOUND_MESSAGE = "Проект не найден"
 TIMEOUT_MESSAGE = "Сервис не ответил вовремя"
@@ -41,13 +44,15 @@ class RagSearchClient(ExternalKnowledgeClient):
         *,
         timeout: float = 5.0,
         http_client: httpx.AsyncClient | None = None,
+        allowed_hosts: Iterable[str] | None = None,
     ) -> None:
         self._timeout = timeout
+        self._allowed_hosts = tuple(allowed_hosts or ())
         if http_client is not None:
             self._client = http_client
             self._owns_client = False
         else:
-            self._client = httpx.AsyncClient(timeout=timeout)
+            self._client = httpx.AsyncClient(timeout=timeout, follow_redirects=False)
             self._owns_client = True
 
     async def close(self) -> None:
@@ -63,7 +68,7 @@ class RagSearchClient(ExternalKnowledgeClient):
         query: str,
         limit: int,
     ) -> ExternalSearchResult:
-        base = _validated_base_url(base_url)
+        base = await _validated_base_url(base_url, allowed_hosts=self._allowed_hosts)
         clean_key = (api_key or "").strip()
         if not clean_key:
             raise RagSearchError("unauthorized", UNAUTHORIZED_MESSAGE)
@@ -81,6 +86,7 @@ class RagSearchClient(ExternalKnowledgeClient):
                     "limit": bounded_limit,
                 },
                 timeout=self._timeout,
+                follow_redirects=False,
             )
         except httpx.TimeoutException as exc:
             logger.warning("rag-search: запрос поиска превысил таймаут (%s)", base)
@@ -120,13 +126,14 @@ class RagSearchClient(ExternalKnowledgeClient):
         api_key: str,
         project_id: str,
     ) -> ExternalCheckResult:
-        if not is_valid_base_url(base_url):
+        try:
+            base = await _validated_base_url(base_url, allowed_hosts=self._allowed_hosts)
+        except RagSearchError as exc:
             return ExternalCheckResult(
                 ok=False,
-                status="invalid_url",
-                message=INVALID_URL_MESSAGE,
+                status=exc.status,
+                message=exc.message,
             )
-        base = _validated_base_url(base_url)
         clean_key = (api_key or "").strip()
         if not clean_key:
             return ExternalCheckResult(
@@ -147,6 +154,7 @@ class RagSearchClient(ExternalKnowledgeClient):
                 url,
                 headers={"X-Api-Key": clean_key},
                 timeout=self._timeout,
+                follow_redirects=False,
             )
         except httpx.TimeoutException:
             logger.warning("rag-search: проверка подключения превысила таймаут (%s)", base)
@@ -180,6 +188,16 @@ class RagSearchClient(ExternalKnowledgeClient):
                 status="not_found",
                 message=NOT_FOUND_MESSAGE,
             )
+        if 300 <= response.status_code < 400:
+            logger.warning(
+                "rag-search: проверка подключения вернула перенаправление (%s)",
+                base,
+            )
+            return ExternalCheckResult(
+                ok=False,
+                status="error",
+                message=REDIRECT_MESSAGE,
+            )
         if response.status_code >= 500:
             return ExternalCheckResult(
                 ok=False,
@@ -198,10 +216,14 @@ class RagSearchClient(ExternalKnowledgeClient):
         )
 
 
-def _validated_base_url(value: str) -> str:
+async def _validated_base_url(value: str, *, allowed_hosts: Iterable[str] = ()) -> str:
     if not is_valid_base_url(value):
         raise RagSearchError("invalid_url", INVALID_URL_MESSAGE)
-    cleaned = clean_base_url(value)
+    try:
+        validated = await validate_external_url(value, allowed_hosts=allowed_hosts)
+    except ExternalUrlBlockedError as exc:
+        raise RagSearchError("invalid_url", exc.message) from exc
+    cleaned = clean_base_url(validated)
     assert cleaned is not None
     return cleaned
 
@@ -212,6 +234,8 @@ def _search_error(status_code: int, base: str) -> RagSearchError:
         return RagSearchError("unauthorized", UNAUTHORIZED_MESSAGE)
     if status_code == 404:
         return RagSearchError("not_found", NOT_FOUND_MESSAGE)
+    if 300 <= status_code < 400:
+        return RagSearchError("error", REDIRECT_MESSAGE)
     if status_code >= 500:
         return RagSearchError("unavailable", UNAVAILABLE_MESSAGE)
     return RagSearchError("error", "Сервис rag-search вернул ошибку")

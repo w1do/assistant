@@ -44,7 +44,7 @@ export function ConfirmEmailPage() {
               <p className="mt-1 text-sm text-muted-foreground">
                 {getErrorMessage(
                   confirm.error,
-                  'Ссылка подтверждения недействительна или устарела. Запросите новое письмо в панели.',
+                  'Ссылка подтверждения недействительна или устарела. Запросите новое письмо на странице входа.',
                 )}
               </p>
             </div>

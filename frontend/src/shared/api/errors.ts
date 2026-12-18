@@ -14,6 +14,7 @@ const CODE_MESSAGES: Record<string, string> = {
   invite_revoked: 'Приглашение отозвано',
   invalid_confirmation_token: 'Ссылка подтверждения недействительна или устарела',
   email_already_confirmed: 'Email уже подтверждён',
+  email_not_confirmed: 'Подтвердите email, чтобы продолжить',
   invalid_bot_token: 'Telegram не принял токен. Проверьте токен у @BotFather',
   unsupported_file: 'Формат файла не поддерживается: нужны PDF, DOCX, TXT, MD, CSV или HTML',
   file_too_large: 'Файл больше 20 МБ',
@@ -54,13 +55,21 @@ export class ApiError extends Error {
   readonly status: number
   readonly code: string
   readonly details: unknown | null
+  readonly traceId: string | null
 
-  constructor(status: number, code: string, message: string, details: unknown | null = null) {
+  constructor(
+    status: number,
+    code: string,
+    message: string,
+    details: unknown | null = null,
+    traceId: string | null = null,
+  ) {
     super(message)
     this.name = 'ApiError'
     this.status = status
     this.code = code
     this.details = details
+    this.traceId = traceId
   }
 }
 
@@ -87,13 +96,21 @@ export function isUnauthorizedError(error: unknown): boolean {
   return isApiError(error) && (error.status === 401 || error.code === 'unauthorized')
 }
 
-export function createApiError(status: number, payload: unknown): ApiError {
+export function createApiError(
+  status: number,
+  payload: unknown,
+  fallbackTraceId: string | null = null,
+): ApiError {
   const body = payload as Partial<ApiErrorBody> | null
   const error = body?.error
+  const traceId =
+    typeof body?.trace_id === 'string' && body.trace_id.trim().length > 0
+      ? body.trace_id
+      : fallbackTraceId
 
   if (error && typeof error.code === 'string' && typeof error.message === 'string') {
-    return new ApiError(status, error.code, error.message, error.details ?? null)
+    return new ApiError(status, error.code, error.message, error.details ?? null, traceId)
   }
 
-  return new ApiError(status, 'internal', 'Сервер вернул неожиданный ответ')
+  return new ApiError(status, 'internal', 'Сервер вернул неожиданный ответ', null, traceId)
 }

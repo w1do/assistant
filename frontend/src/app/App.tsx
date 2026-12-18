@@ -1,5 +1,11 @@
+import { ErrorBoundary } from '@/shared/ui/error-boundary'
+
 import { AppRoutes } from './routes'
 
 export function App() {
-  return <AppRoutes />
+  return (
+    <ErrorBoundary>
+      <AppRoutes />
+    </ErrorBoundary>
+  )
 }

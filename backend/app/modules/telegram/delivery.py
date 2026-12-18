@@ -20,7 +20,7 @@ from app.modules.chat.prompts import (
 from app.modules.engagement.models import BotUser
 from app.modules.orchestrator.dto import AssistantReply, ReplyPart
 from app.modules.scenarios.runtime import CALLBACK_PREFIX
-from app.modules.telegram.client import TelegramClient
+from app.modules.telegram.client import TelegramClientProtocol
 from app.shared.cache import Cache
 from app.shared.enums import Channel, LeadDeliveryStatus, MessageRole
 
@@ -37,7 +37,7 @@ async def deliver_reply(
     session: AsyncSession,
     assistant: Assistant,
     bot_user: BotUser,
-    client: TelegramClient,
+    client: TelegramClientProtocol,
     chat_id: int,
     reply: AssistantReply,
     question: str,
@@ -167,7 +167,7 @@ def buttons_markup(part: ReplyPart) -> dict[str, Any] | None:
 
 async def reply_text(
     session: AsyncSession,
-    client: TelegramClient,
+    client: TelegramClientProtocol,
     chat_id: int,
     bot_user: BotUser,
     text: str,

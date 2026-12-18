@@ -10,11 +10,11 @@ import hashlib
 from datetime import date
 from uuid import UUID
 
-from fastapi import APIRouter, File, Query, UploadFile
+from fastapi import APIRouter, Depends, File, Query, UploadFile
 
 from app.core.errors import ValidationFailedError
 from app.core.rbac import SessionDep
-from app.modules.public_api.keys import ApiIdentityDep
+from app.modules.public_api.keys import ApiIdentityDep, api_key_rate_limit
 from app.shared.enums import Channel
 
 from . import receipt, service
@@ -51,7 +51,11 @@ def _check_range(date_from: date, date_to: date) -> None:
         raise ValidationFailedError(f"Период не может быть длиннее {MAX_RANGE_DAYS} дней")
 
 
-@router.get("/slots", response_model=PublicSlotRange)
+@router.get(
+    "/slots",
+    response_model=PublicSlotRange,
+    dependencies=[Depends(api_key_rate_limit("module_booking_slots"))],
+)
 async def read_slots(
     identity: ApiIdentityDep,
     session: SessionDep,
@@ -70,7 +74,11 @@ async def read_slots(
     )
 
 
-@router.post("/appointments", response_model=PublicAppointment)
+@router.post(
+    "/appointments",
+    response_model=PublicAppointment,
+    dependencies=[Depends(api_key_rate_limit("module_booking_appointment_create"))],
+)
 async def create_appointment(
     payload: AppointmentCreate, identity: ApiIdentityDep, session: SessionDep
 ) -> PublicAppointment:
@@ -89,7 +97,11 @@ async def create_appointment(
     return (await service.public_appointment_views(session, [appointment], settings=settings))[0]
 
 
-@router.get("/appointments", response_model=PublicAppointmentList)
+@router.get(
+    "/appointments",
+    response_model=PublicAppointmentList,
+    dependencies=[Depends(api_key_rate_limit("module_booking_appointment_list"))],
+)
 async def read_appointments(
     identity: ApiIdentityDep,
     session: SessionDep,
@@ -110,7 +122,11 @@ async def read_appointments(
     )
 
 
-@router.post("/appointments/{appointment_id}/cancel", response_model=PublicAppointment)
+@router.post(
+    "/appointments/{appointment_id}/cancel",
+    response_model=PublicAppointment,
+    dependencies=[Depends(api_key_rate_limit("module_booking_appointment_cancel"))],
+)
 async def cancel_appointment(
     appointment_id: UUID,
     payload: AppointmentCancel,
@@ -130,7 +146,11 @@ async def cancel_appointment(
     return (await service.public_appointment_views(session, [appointment], settings=settings))[0]
 
 
-@router.post("/appointments/{appointment_id}/reschedule", response_model=PublicAppointment)
+@router.post(
+    "/appointments/{appointment_id}/reschedule",
+    response_model=PublicAppointment,
+    dependencies=[Depends(api_key_rate_limit("module_booking_appointment_reschedule"))],
+)
 async def reschedule_appointment(
     appointment_id: UUID,
     payload: AppointmentReschedule,
@@ -150,7 +170,11 @@ async def reschedule_appointment(
     return (await service.public_appointment_views(session, [appointment], settings=settings))[0]
 
 
-@router.post("/appointments/{appointment_id}/receipt", response_model=ReceiptResult)
+@router.post(
+    "/appointments/{appointment_id}/receipt",
+    response_model=ReceiptResult,
+    dependencies=[Depends(api_key_rate_limit("module_booking_appointment_receipt"))],
+)
 async def upload_receipt(
     appointment_id: UUID,
     identity: ApiIdentityDep,

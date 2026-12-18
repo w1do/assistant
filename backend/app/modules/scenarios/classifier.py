@@ -11,6 +11,7 @@ import asyncio
 import hashlib
 import json
 import logging
+from collections.abc import Sequence
 from dataclasses import dataclass
 from uuid import UUID
 
@@ -247,7 +248,7 @@ class SemanticEdgeMatcher:
         self._model = model
         self._settings = settings
 
-    async def __call__(self, text: str, options: list[str]) -> str | None:
+    async def __call__(self, text: str, options: Sequence[str]) -> str | None:
         if not options:
             return None
         prompt = EDGE_PROMPT.format(options=", ".join(options))

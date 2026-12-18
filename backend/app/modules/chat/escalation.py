@@ -7,7 +7,7 @@ from app.core.config import Settings
 from app.core.errors import TelegramError
 from app.modules.assistants.models import Assistant
 from app.modules.engagement.models import BotUser
-from app.modules.telegram.client import TelegramClient
+from app.modules.telegram.client import TelegramClientProtocol
 from app.shared.cache import Cache
 
 logger = logging.getLogger(__name__)
@@ -97,7 +97,7 @@ def escalation_key(assistant: Assistant, bot_user: BotUser | None) -> str:
 
 async def notify_admins(
     *,
-    client: TelegramClient,
+    client: TelegramClientProtocol,
     assistant: Assistant,
     bot_user: BotUser | None,
     question: str,

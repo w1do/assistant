@@ -22,6 +22,7 @@ from app.core.queue import get_job_queue
 from app.main import create_app
 from app.modules.telegram.client import TelegramClient
 from app.modules.telegram.deps import get_telegram_client_factory
+from app.modules.users import repository as users_repository
 from app.modules.workspaces.models import Invite, Membership, Workspace  # noqa: F401
 from app.shared.cache import get_cache
 from app.shared.llm.base import ChatResult, ImagePart, ToolCall
@@ -629,9 +630,13 @@ async def app(
 
 
 @pytest_asyncio.fixture
-async def client(app: FastAPI) -> AsyncIterator[AsyncClient]:
+async def client(
+    app: FastAPI,
+    session_factory: async_sessionmaker[AsyncSession],
+) -> AsyncIterator[AsyncClient]:
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as http_client:
+        http_client.session_factory = session_factory
         yield http_client
 
 
@@ -654,6 +659,16 @@ async def register_user(
     return response.json()
 
 
+async def confirm_user_email(client: AsyncClient, email: str) -> None:
+    """Помечает email подтверждённым в БД для общих сценариев фикстур."""
+    session_factory: async_sessionmaker[AsyncSession] = client.session_factory
+    async with session_factory() as session:
+        user = await users_repository.get_by_email(session, email)
+        assert user is not None, f"Пользователь {email} не найден"
+        user.is_email_confirmed = True
+        await session.commit()
+
+
 async def register_and_login(
     client: AsyncClient,
     *,
@@ -662,6 +677,9 @@ async def register_and_login(
     full_name: str = "Тестовый пользователь",
 ) -> dict[str, Any]:
     user = await register_user(client, email=email, password=password, full_name=full_name)
+    if not user["is_email_confirmed"]:
+        await confirm_user_email(client, email)
+        user["is_email_confirmed"] = True
     login = await client.post(
         "/api/v1/auth/login",
         json={"email": email, "password": password, "remember_me": False},
@@ -721,6 +739,7 @@ async def add_member(
     role: str,
 ) -> None:
     """Добавляет участника через приглашение (публичный сценарий, без моков)."""
+    await confirm_user_email(client, user["email"])
     invite = await invite_member(
         client,
         owner_token=owner_token,

@@ -1,3 +1,5 @@
+import type { components } from '@/shared/api/generated/schema'
+
 import type {
   Assistant,
   AssistantLanguage,
@@ -34,13 +36,7 @@ export interface AssistantDto {
   updated_at: string
 }
 
-export interface GuardEventDto {
-  id: string
-  kind: string
-  reason: string
-  snippet: string
-  created_at: string
-}
+export type GuardEventDto = components['schemas']['GuardEventRead']
 
 export interface ValidateBotTokenDto {
   ok: boolean

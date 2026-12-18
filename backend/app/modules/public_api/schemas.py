@@ -7,6 +7,7 @@ from uuid import UUID
 from pydantic import Field, field_validator
 
 from app.modules.orchestrator.dto import AssistantReplyDTO
+from app.modules.public_api.scopes import normalize_scopes
 from app.shared.enums import RequestStatus
 from app.shared.schemas import APIModel
 
@@ -67,6 +68,7 @@ class ApiKeyRead(APIModel):
     masked: str
     prefix: str
     last4: str
+    scopes: list[str]
     is_active: bool
     created_at: datetime
     revoked_at: datetime | None = None
@@ -77,3 +79,20 @@ class ApiKeyCreated(ApiKeyRead):
     """Полное значение ключа: показывается один раз при генерации или перевыпуске."""
 
     key: str
+
+
+class ApiKeyCreate(APIModel):
+    """Права нового ключа; без списка ключ получает полный набор."""
+
+    scopes: list[str] | None = None
+
+    @field_validator("scopes")
+    @classmethod
+    def _normalize_scopes(cls, value: list[str] | None) -> list[str] | None:
+        if value is None:
+            return None
+        return normalize_scopes(value)
+
+
+class ApiKeyRotate(ApiKeyCreate):
+    """Права при перевыпуске; без списка остаются права текущего ключа."""

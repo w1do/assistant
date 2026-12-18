@@ -15,6 +15,7 @@ from app.modules.knowledge.actions.update_external_knowledge_action import (
     UpdateExternalKnowledgeAction,
 )
 from app.modules.knowledge.actions.upload_documents_action import UploadDocumentsAction
+from app.modules.knowledge.models import Document
 from app.modules.knowledge.schemas import (
     DocumentRead,
     ExternalKnowledgeCheckRequest,
@@ -28,7 +29,7 @@ from app.modules.knowledge.service import (
     external_knowledge_settings_read,
     get_document_or_404,
 )
-from app.shared.pagination import PageParams, page_params, paginate
+from app.shared.pagination import Page, PageParams, page_params, paginate
 from app.shared.rag_search.deps import RagSearchClientDep
 from app.shared.vector.base import VectorStore
 from app.shared.vector.deps import get_vector_store
@@ -102,7 +103,7 @@ async def list_documents(
     params: Annotated[PageParams, Depends(page_params)],
 ) -> list[DocumentRead]:
     await get_assistant_or_404(session, workspace_id=access.workspace.id, assistant_id=assistant_id)
-    page = await paginate(
+    page: Page[Document] = await paginate(
         session,
         repository.documents_stmt(access.workspace.id, assistant_id),
         params,

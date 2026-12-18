@@ -1,5 +1,5 @@
 import { mapCurrentUser, mapUser, withMemberships } from '@/entities/user'
-import type { CurrentUser, CurrentUserDto, UserDto } from '@/entities/user'
+import type { CurrentUser, CurrentUserDto, User, UserDto } from '@/entities/user'
 import { endpoints } from '@/shared/api/endpoints'
 import { ApiError } from '@/shared/api/errors'
 import { refreshAccessToken, request } from '@/shared/api/http-client'
@@ -45,8 +45,8 @@ export async function login(payload: LoginPayload): Promise<AuthSession> {
   }
 }
 
-export async function register(payload: RegisterPayload): Promise<void> {
-  await request<UserDto>(endpoints.auth.register, {
+export async function register(payload: RegisterPayload): Promise<User> {
+  const data = await request<UserDto>(endpoints.auth.register, {
     method: 'POST',
     auth: false,
     body: {
@@ -55,6 +55,8 @@ export async function register(payload: RegisterPayload): Promise<void> {
       full_name: payload.fullName,
     },
   })
+
+  return mapUser(data)
 }
 
 export async function fetchMe(): Promise<CurrentUser> {
@@ -79,10 +81,15 @@ export async function logout(): Promise<void> {
 export async function confirmEmail(token: string): Promise<void> {
   await request<void>(endpoints.auth.confirmEmail, {
     method: 'POST',
+    auth: false,
     body: { token },
   })
 }
 
-export async function resendConfirmation(): Promise<void> {
-  await request<void>(endpoints.auth.resendConfirmation, { method: 'POST' })
+export async function resendConfirmation(email: string): Promise<void> {
+  await request<void>(endpoints.auth.resendConfirmation, {
+    method: 'POST',
+    auth: false,
+    body: { email },
+  })
 }

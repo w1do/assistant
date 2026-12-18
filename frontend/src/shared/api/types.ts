@@ -4,6 +4,7 @@ export interface ApiErrorBody {
     message: string
     details: unknown | null
   }
+  trace_id?: string | null
 }
 
 export interface RequestOptions extends Omit<RequestInit, 'body'> {

@@ -41,8 +41,9 @@ export function DialogGuardSection({
           Защита диалога
         </p>
         <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
-          Строгий режим держит ассистента в теме: без кода, разбора уязвимостей и ухода от темы даже
-          по прямой просьбе.
+          Базовая защита от инъекций, раскрытия промпта и запросов про уязвимости работает всегда.
+          Строгий режим дополнительно держит ассистента в теме: без кода, творчества и ухода от темы
+          даже по прямой просьбе.
         </p>
       </div>
 
@@ -54,8 +55,8 @@ export function DialogGuardSection({
             <div>
               <p className="text-sm font-medium text-foreground">Строгий режим</p>
               <p className="mt-1 max-w-lg text-xs leading-relaxed text-muted-foreground">
-                Не пишет код, не обсуждает уязвимости, не уходит от темы, не сочиняет стихи и
-                песни.
+                Не пишет код, не сочиняет стихи и песни, не уходит от темы и не обсуждает
+                запрещённые темы.
               </p>
             </div>
             <Switch

@@ -16,6 +16,7 @@ from app.core.rbac import (
     WorkspaceMember,
     WorkspaceOwner,
 )
+from app.modules.audit.service import record_audit
 from app.modules.telegram.deps import TelegramClientFactory, get_telegram_client_factory
 from app.modules.workspaces.actions.accept_invite_action import AcceptInviteAction
 from app.modules.workspaces.actions.create_invite_action import CreateInviteAction
@@ -135,6 +136,16 @@ async def create_invite(
         email=str(payload.email),
         role=payload.role,
     )
+    record_audit(
+        session,
+        actor=access.user,
+        workspace_id=access.workspace.id,
+        action="workspace.invite_created",
+        target_type="invite",
+        target_id=str(invite.id),
+        details={"email": invite.email, "role": str(Role(invite.role))},
+    )
+    await session.commit()
     return InviteCreated(
         id=invite.id,
         email=invite.email,
@@ -161,12 +172,31 @@ async def delete_invite(
     session: SessionDep,
 ) -> Response:
     await RevokeInviteAction(session).handle(workspace_id=access.workspace.id, invite_id=invite_id)
+    record_audit(
+        session,
+        actor=access.user,
+        workspace_id=access.workspace.id,
+        action="workspace.invite_revoked",
+        target_type="invite",
+        target_id=str(invite_id),
+    )
+    await session.commit()
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @invites_router.post("/{token}/accept", response_model=InviteAcceptRead)
 async def accept_invite(token: str, user: CurrentUser, session: SessionDep) -> InviteAcceptRead:
     invite = await AcceptInviteAction(session).handle(user=user, token=token)
+    record_audit(
+        session,
+        actor=user,
+        workspace_id=invite.workspace_id,
+        action="workspace.invite_accepted",
+        target_type="invite",
+        target_id=str(invite.id),
+        details={"email": invite.email, "role": str(Role(invite.role))},
+    )
+    await session.commit()
     return InviteAcceptRead(workspace_id=invite.workspace_id, role=Role(invite.role))
 
 

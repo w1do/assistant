@@ -43,6 +43,8 @@ services:
     restart: unless-stopped
     environment:
       APP_ENV: ${APP_ENV:-local}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      LOG_FORMAT: ${LOG_FORMAT:-text}
       SECRET_KEY: ${SECRET_KEY:-dev-insecure-secret-key-change-me}
       ENCRYPTION_KEY: ${ENCRYPTION_KEY:-dev-insecure-encryption-key-change-me}
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-assistent}:${POSTGRES_PASSWORD:-assistent}@postgres:5432/${POSTGRES_DB:-assistent}
@@ -73,6 +75,8 @@ services:
       RATE_LIMIT_ENABLED: ${RATE_LIMIT_ENABLED:-true}
       RATE_LIMIT_REQUESTS: ${RATE_LIMIT_REQUESTS:-10}
       RATE_LIMIT_WINDOW_SECONDS: ${RATE_LIMIT_WINDOW_SECONDS:-60}
+      EXTERNAL_KB_ALLOWED_HOSTS: ${EXTERNAL_KB_ALLOWED_HOSTS:-}
+      TRUSTED_PROXY_NETWORKS: ${TRUSTED_PROXY_NETWORKS:-}
       BILLING_ENFORCED: ${BILLING_ENFORCED:-true}
       TAGGING_EVERY_MESSAGES: ${TAGGING_EVERY_MESSAGES:-5}
       TAGGING_COOLDOWN_SECONDS: ${TAGGING_COOLDOWN_SECONDS:-3600}
@@ -85,6 +89,7 @@ services:
       MODULES_GITLAB_TOKEN: ${MODULES_GITLAB_TOKEN:-}
       MODULES_GITLAB_GROUP: ${MODULES_GITLAB_GROUP:-}
       MODULES_CACHE_DIR: ${MODULES_CACHE_DIR:-var/modules}
+      MODULES_ARCHIVE_SHA256: ${MODULES_ARCHIVE_SHA256:-}
       SUPERADMIN_EMAIL: ${SUPERADMIN_EMAIL:-}
       SUPERADMIN_PASSWORD: ${SUPERADMIN_PASSWORD:-}
     depends_on:
@@ -107,6 +112,18 @@ services:
         aliases:
           - backend-internal
     command: uvicorn app.main:app --host 0.0.0.0 --port 8000
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/v1/live', timeout=3)",
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
 
   worker:
     build:
@@ -114,6 +131,8 @@ services:
     restart: unless-stopped
     environment:
       APP_ENV: ${APP_ENV:-local}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      LOG_FORMAT: ${LOG_FORMAT:-text}
       SECRET_KEY: ${SECRET_KEY:-dev-insecure-secret-key-change-me}
       ENCRYPTION_KEY: ${ENCRYPTION_KEY:-dev-insecure-encryption-key-change-me}
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-assistent}:${POSTGRES_PASSWORD:-assistent}@postgres:5432/${POSTGRES_DB:-assistent}
@@ -154,6 +173,9 @@ services:
       MODULES_GITLAB_TOKEN: ${MODULES_GITLAB_TOKEN:-}
       MODULES_GITLAB_GROUP: ${MODULES_GITLAB_GROUP:-}
       MODULES_CACHE_DIR: ${MODULES_CACHE_DIR:-var/modules}
+      MODULES_ARCHIVE_SHA256: ${MODULES_ARCHIVE_SHA256:-}
+      EXTERNAL_KB_ALLOWED_HOSTS: ${EXTERNAL_KB_ALLOWED_HOSTS:-}
+      TRUSTED_PROXY_NETWORKS: ${TRUSTED_PROXY_NETWORKS:-}
     depends_on:
       postgres:
         condition: service_healthy

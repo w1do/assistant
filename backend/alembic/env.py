@@ -15,6 +15,7 @@ from app.core.modules.models import (  # noqa: F401
     InstalledModule,
 )
 from app.modules.assistants.models import Assistant  # noqa: F401
+from app.modules.audit.models import AuditLog  # noqa: F401
 
 # Импорт моделей обязателен: он наполняет Base.metadata
 from app.modules.auth.models import (

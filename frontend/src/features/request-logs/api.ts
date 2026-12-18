@@ -1,5 +1,4 @@
-import type { RequestLog } from '@/entities/request-log'
-import { mapRequestLog, type RequestLogDto } from '@/entities/request-log/mappers'
+import { mapRequestLog, type RequestLog, type RequestLogDto } from '@/entities/request-log'
 import { endpoints } from '@/shared/api/endpoints'
 import { request } from '@/shared/api/http-client'
 

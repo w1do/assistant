@@ -55,11 +55,12 @@ export function refreshAccessToken(): Promise<string | null> {
 }
 
 export async function readError(response: Response): Promise<ApiError> {
+  const traceId = response.headers.get('X-Request-ID')
   try {
     const payload: unknown = await response.json()
-    return createApiError(response.status, payload)
+    return createApiError(response.status, payload, traceId)
   } catch {
-    return createApiError(response.status, null)
+    return createApiError(response.status, null, traceId)
   }
 }
 

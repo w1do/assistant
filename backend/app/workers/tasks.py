@@ -3,9 +3,11 @@
 import asyncio
 import logging
 from datetime import timedelta
+from typing import Any, cast
 from uuid import UUID
 
 from sqlalchemy import and_, delete, or_, select, update
+from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
@@ -181,7 +183,7 @@ async def fail_stale_api_tasks(ctx: dict) -> None:
             )
             .execution_options(synchronize_session=False)
         )
-        closed = result.rowcount or 0
+        closed = cast(CursorResult[Any], result).rowcount or 0
         await session.commit()
     if closed:
         logger.warning(

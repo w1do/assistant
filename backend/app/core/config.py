@@ -1,10 +1,19 @@
 """Настройки приложения из переменных окружения."""
 
+import re
 from functools import lru_cache
-from typing import Annotated
+from ipaddress import ip_network
+from typing import Annotated, Literal
 
 from pydantic import EmailStr, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
+
+MODULE_ARCHIVE_KEY_PATTERN = re.compile(r"^[a-z][a-z0-9_]{1,63}$")
+MODULE_ARCHIVE_VERSION_PATTERN = re.compile(
+    r"^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$"
+)
+SHA256_HEX_PATTERN = re.compile(r"^[0-9a-f]{64}$")
+LOG_LEVELS = {"CRITICAL", "ERROR", "WARNING", "INFO", "DEBUG"}
 
 
 class Settings(BaseSettings):
@@ -18,6 +27,8 @@ class Settings(BaseSettings):
     app_env: str = "local"
     secret_key: SecretStr = SecretStr("dev-insecure-secret-key-change-me")
     encryption_key: SecretStr = SecretStr("dev-insecure-encryption-key-change-me")
+    log_level: str = "INFO"
+    log_format: Literal["text", "json"] = "text"
 
     jwt_algorithm: str = "HS256"
     access_token_ttl_minutes: int = 15
@@ -50,6 +61,7 @@ class Settings(BaseSettings):
     llm_timeout_seconds: float = 60.0
     # Таймаут запросов к внешней базе знаний rag-search.
     rag_search_timeout_seconds: float = 15.0
+    external_kb_allowed_hosts: Annotated[list[str], NoDecode] = []
     telegram_webhook_base_url: str = ""
     telegram_api_base_url: str = "https://agents-flow-telegram.wotdenike.workers.dev"
 
@@ -92,6 +104,7 @@ class Settings(BaseSettings):
     rate_limit_window_seconds: int = 60
     # Лимит запросов одного ключа публичного API в минуту
     public_api_rate_limit_per_minute: int = 60
+    trusted_proxy_networks: Annotated[list[str], NoDecode] = []
 
     # Модули: локальный каталог пакетов, закрытый GitLab и кэш артефактов.
     # Путь локального каталога считается от рабочего каталога backend (backend/modules).
@@ -100,6 +113,8 @@ class Settings(BaseSettings):
     modules_gitlab_token: SecretStr | None = None
     modules_gitlab_group: str = ""
     modules_cache_dir: str = "var/modules"
+    # Эталонные SHA-256 архивов модулей из GitLab: key@version=<64 hex>, через запятую.
+    modules_archive_sha256: Annotated[list[str], NoDecode] = []
 
     # Вовлечение
     tagging_every_messages: int = 5
@@ -142,13 +157,85 @@ class Settings(BaseSettings):
     def access_token_ttl_seconds(self) -> int:
         return self.access_token_ttl_minutes * 60
 
-    @field_validator("llm_vision_fallback_models", mode="before")
+    @field_validator(
+        "llm_vision_fallback_models",
+        "external_kb_allowed_hosts",
+        "trusted_proxy_networks",
+        "modules_archive_sha256",
+        mode="before",
+    )
     @classmethod
-    def _split_models(cls, value: object) -> object:
-        """Список моделей в переменной — через запятую; пустые значения отбрасываются."""
+    def _split_comma_separated(cls, value: object) -> object:
+        """Список в переменной — через запятую; пустые значения отбрасываются."""
         if isinstance(value, str):
             return [part.strip() for part in value.split(",") if part.strip()]
         return value
+
+    @field_validator("log_level")
+    @classmethod
+    def _validate_log_level(cls, value: str) -> str:
+        """Принимает только стандартные уровни логирования, нормализуя регистр."""
+        normalized = value.strip().upper()
+        if normalized not in LOG_LEVELS:
+            raise ValueError(
+                f"Некорректный LOG_LEVEL: {value}. Допустимо: {', '.join(sorted(LOG_LEVELS))}"
+            )
+        return normalized
+
+    @field_validator("external_kb_allowed_hosts")
+    @classmethod
+    def _normalize_external_kb_allowed_hosts(cls, value: list[str]) -> list[str]:
+        """Нормализует hostname'ы allowlist: нижний регистр, без пробелов и пустых."""
+        return [host.strip().lower() for host in value if host.strip()]
+
+    @field_validator("trusted_proxy_networks")
+    @classmethod
+    def _validate_trusted_proxy_networks(cls, value: list[str]) -> list[str]:
+        """Проверяет CIDR доверенных прокси и приводит их к каноническому виду."""
+        networks: list[str] = []
+        for item in value:
+            cidr = item.strip()
+            if not cidr:
+                continue
+            try:
+                networks.append(str(ip_network(cidr)))
+            except ValueError as exc:
+                raise ValueError(f"Некорректный CIDR в TRUSTED_PROXY_NETWORKS: {cidr}") from exc
+        return networks
+
+    @field_validator("modules_archive_sha256")
+    @classmethod
+    def _validate_modules_archive_sha256(cls, value: list[str]) -> list[str]:
+        """Проверяет записи key@version=<sha256> и приводит их к каноническому виду."""
+        entries: dict[str, str] = {}
+        for raw in value:
+            item = raw.strip()
+            if not item:
+                continue
+            pair, separator, digest = item.partition("=")
+            key, at, version = pair.partition("@")
+            if not separator or not at:
+                raise ValueError(
+                    f"Неверный формат записи MODULES_ARCHIVE_SHA256: {item} "
+                    "(ожидается key@version=<64 hex>)"
+                )
+            key = key.strip()
+            version = version.strip()
+            if not MODULE_ARCHIVE_KEY_PATTERN.match(key):
+                raise ValueError(f"Некорректный ключ модуля в MODULES_ARCHIVE_SHA256: {key}")
+            if not MODULE_ARCHIVE_VERSION_PATTERN.match(version):
+                raise ValueError(f"Некорректная версия модуля в MODULES_ARCHIVE_SHA256: {version}")
+            normalized_digest = digest.strip().lower()
+            if not SHA256_HEX_PATTERN.match(normalized_digest):
+                raise ValueError(
+                    f"Некорректный SHA-256 в MODULES_ARCHIVE_SHA256 для {key}@{version}"
+                )
+            entry = f"{key}@{version}"
+            previous = entries.get(entry)
+            if previous is not None and previous != normalized_digest:
+                raise ValueError(f"Разные SHA-256 для {entry} в MODULES_ARCHIVE_SHA256")
+            entries[entry] = normalized_digest
+        return [f"{entry}={digest}" for entry, digest in entries.items()]
 
     @model_validator(mode="after")
     def _check_production_secrets(self) -> "Settings":

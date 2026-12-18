@@ -2,7 +2,13 @@
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.errors import BadRequestError, ConflictError, ForbiddenError, NotFoundError
+from app.core.errors import (
+    BadRequestError,
+    ConflictError,
+    EmailNotConfirmedError,
+    ForbiddenError,
+    NotFoundError,
+)
 from app.core.security import hash_token
 from app.modules.users.models import User
 from app.modules.workspaces import repository
@@ -26,6 +32,8 @@ class AcceptInviteAction:
             raise BadRequestError("Срок действия приглашения истёк")
         if invite.email != user.email.strip().lower():
             raise ForbiddenError("Приглашение выдано на другой email")
+        if not user.is_email_confirmed:
+            raise EmailNotConfirmedError()
         existing = await repository.get_membership(
             self._session, workspace_id=invite.workspace_id, user_id=user.id
         )

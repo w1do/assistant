@@ -67,14 +67,14 @@ async def issue_session(
 async def get_memberships(session: AsyncSession, user: User) -> list[MembershipInfo]:
     """Super-admin видит все Workspace с ролью owner, остальные — только свои."""
     if user.is_superadmin:
-        rows = await session.execute(
+        owned_rows = await session.execute(
             select(Workspace.id, Workspace.name).order_by(Workspace.created_at.asc())
         )
         return [
             MembershipInfo(workspace_id=workspace_id, workspace_name=name, role=Role.OWNER)
-            for workspace_id, name in rows.all()
+            for workspace_id, name in owned_rows.all()
         ]
-    rows = await session.execute(
+    member_rows = await session.execute(
         select(Workspace.id, Workspace.name, Membership.role)
         .join(Membership, Membership.workspace_id == Workspace.id)
         .where(Membership.user_id == user.id)
@@ -82,5 +82,5 @@ async def get_memberships(session: AsyncSession, user: User) -> list[MembershipI
     )
     return [
         MembershipInfo(workspace_id=workspace_id, workspace_name=name, role=Role(role))
-        for workspace_id, name, role in rows.all()
+        for workspace_id, name, role in member_rows.all()
     ]

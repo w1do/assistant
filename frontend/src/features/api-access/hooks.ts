@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 
-import type { ApiKeyCreated } from '@/entities/api-key'
+import type { ApiKeyCreated, ApiKeyScope } from '@/entities/api-key'
 
 import { createApiKey, listApiKeys, revokeApiKey, rotateApiKey } from './api'
 
@@ -25,8 +25,8 @@ export function useCreateApiKey(
   const queryClient = useQueryClient()
 
   return useMutation({
-    mutationFn: async () => {
-      onRevealed(await createApiKey(workspaceId, assistantId))
+    mutationFn: async (scopes?: ApiKeyScope[]) => {
+      onRevealed(await createApiKey(workspaceId, assistantId, scopes))
     },
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: apiKeyKeys.list(workspaceId, assistantId) })
@@ -42,8 +42,8 @@ export function useRotateApiKey(
   const queryClient = useQueryClient()
 
   return useMutation({
-    mutationFn: async () => {
-      onRevealed(await rotateApiKey(workspaceId, assistantId))
+    mutationFn: async (scopes?: ApiKeyScope[]) => {
+      onRevealed(await rotateApiKey(workspaceId, assistantId, scopes))
     },
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: apiKeyKeys.list(workspaceId, assistantId) })

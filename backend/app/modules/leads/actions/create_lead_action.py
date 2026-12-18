@@ -242,7 +242,7 @@ def _matches(key: str, candidates: tuple[str, ...]) -> bool:
 
 
 def _replace(fields: LeadFields, **changes: Any) -> LeadFields:
-    values = {
+    values: dict[str, Any] = {
         "client_name": fields.client_name,
         "contact": fields.contact,
         "service": fields.service,

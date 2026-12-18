@@ -8,7 +8,7 @@ from typing import Any
 
 from arq import create_pool
 from arq.connections import RedisSettings
-from fastapi import Depends, FastAPI
+from fastapi import Depends, FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
@@ -19,12 +19,15 @@ from app.core.config import get_settings
 from app.core.db import dispose_engine, get_session
 from app.core.errors import register_exception_handlers
 from app.core.logging import configure_logging
+from app.core.middleware import SecurityMiddleware
 from app.core.modules import loader as modules_loader
 from app.core.modules import runtime as modules_runtime
 from app.core.modules.registry import module_store
 from app.core.modules.router import router as modules_router
 from app.core.queue import ArqJobQueue, NullJobQueue
 from app.modules.assistants.router import router as assistants_router
+from app.modules.audit.router import admin_router as audit_admin_router
+from app.modules.audit.router import router as audit_router
 from app.modules.auth.router import router as auth_router
 from app.modules.billing.admin_router import router as billing_admin_router
 from app.modules.billing.router import router as billing_router
@@ -83,13 +86,17 @@ OPENAPI_TAGS = [
     {"name": "engagement", "description": "Пользователи ботов, теги и рассылки"},
     {"name": "leads", "description": "Заявки клиентов: список, решение и повторная отправка"},
     {"name": "modules", "description": "Каталог модулей, установка и включение у ассистента"},
+    {"name": "audit", "description": "Журнал действий: роли, ключи API, биллинг и модули"},
 ]
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-    configure_logging()
     settings = get_settings()
+    configure_logging(
+        logging.getLevelNamesMapping()[settings.log_level],
+        settings.log_format,
+    )
     logger.info("Запуск API: env=%s", settings.app_env)
     pool = None
     try:
@@ -101,6 +108,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.cache = NullCache()
     cache, redis_client = await create_cache(settings.redis_url)
     app.state.cache = cache
+    app.state.redis_client = redis_client
     yield
     if pool is not None:
         await pool.aclose()
@@ -114,9 +122,14 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
 def create_app() -> FastAPI:
     settings = get_settings()
-    configure_logging()
+    configure_logging(
+        logging.getLevelNamesMapping()[settings.log_level],
+        settings.log_format,
+    )
     media_root = Path(settings.media_root)
     media_root.mkdir(parents=True, exist_ok=True)
+    avatars_root = media_root / "avatars"
+    avatars_root.mkdir(parents=True, exist_ok=True)
 
     app = FastAPI(
         title="Telegram AI Assistants Platform",
@@ -127,6 +140,7 @@ def create_app() -> FastAPI:
     )
     app.state.job_queue = NullJobQueue()
     app.state.cache = NullCache()
+    app.state.redis_client = None
     app.add_middleware(
         CORSMiddleware,
         allow_origins=settings.frontend_origins,
@@ -134,8 +148,9 @@ def create_app() -> FastAPI:
         allow_methods=["*"],
         allow_headers=["*"],
     )
+    app.add_middleware(SecurityMiddleware)
     register_exception_handlers(app)
-    app.mount("/media", StaticFiles(directory=media_root), name="media")
+    app.mount("/media/avatars", StaticFiles(directory=avatars_root), name="media")
 
     @app.get(f"{API_V1_PREFIX}/health", tags=["health"], response_model=None)
     async def health(session: AsyncSession = Depends(get_session)) -> Any:
@@ -145,6 +160,38 @@ def create_app() -> FastAPI:
             logger.warning("Healthcheck: база данных недоступна")
             return JSONResponse(status_code=503, content={"status": "degraded", "db": "error"})
         return {"status": "ok", "db": "ok"}
+
+    @app.get(f"{API_V1_PREFIX}/live", tags=["health"], response_model=None)
+    async def live() -> Any:
+        return {"status": "ok"}
+
+    @app.get(f"{API_V1_PREFIX}/ready", tags=["health"], response_model=None)
+    async def ready(
+        request: Request,
+        session: AsyncSession = Depends(get_session),
+    ) -> Any:
+        db_status = "ok"
+        try:
+            await session.execute(text("SELECT 1"))
+        except Exception:
+            db_status = "error"
+            logger.warning("Readiness: база данных недоступна")
+        redis_status = "skipped"
+        redis_client = getattr(request.app.state, "redis_client", None)
+        if get_settings().redis_url and redis_client is not None:
+            try:
+                await redis_client.ping()
+                redis_status = "ok"
+            except Exception:
+                redis_status = "error"
+                logger.warning("Readiness: Redis недоступен")
+        content = {"db": db_status, "redis": redis_status}
+        if db_status == "ok" and redis_status != "error":
+            return {"status": "ok", **content}
+        return JSONResponse(
+            status_code=503,
+            content={"status": "degraded", **content},
+        )
 
     app.include_router(auth_router)
     app.include_router(workspaces_router)
@@ -158,6 +205,8 @@ def create_app() -> FastAPI:
     app.include_router(leads_router)
     app.include_router(billing_router)
     app.include_router(billing_admin_router)
+    app.include_router(audit_router)
+    app.include_router(audit_admin_router)
     app.include_router(api_keys_router)
     app.include_router(public_api_router)
     app.include_router(modules_router)

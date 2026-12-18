@@ -57,7 +57,9 @@ async def assistant_payload(session: AsyncSession, assistant: Assistant) -> Assi
 async def list_assistants(
     session: AsyncSession, workspace_id: UUID, params: PageParams
 ) -> Page[AssistantRead]:
-    page = await paginate(session, repository.assistants_stmt(workspace_id), params)
+    page: Page[Assistant] = await paginate(
+        session, repository.assistants_stmt(workspace_id), params
+    )
     counts = await documents_repository.counts_for_assistants(
         session, [assistant.id for assistant in page.items]
     )

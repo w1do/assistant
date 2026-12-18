@@ -14,7 +14,7 @@ import { useReducedMotion } from 'motion/react'
 import { useForm } from 'react-hook-form'
 import { toast } from 'sonner'
 
-import type { TestChatMessage, TestChatSource } from '../api'
+import type { TestChatMessage, TestChatSource } from '@/entities/assistant'
 import { getErrorMessage } from '@/shared/api/errors'
 import { cn } from '@/shared/lib/cn'
 import { Badge } from '@/shared/ui/badge'

@@ -1,7 +1,7 @@
 """Постраничная выдача списков."""
 
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, cast
 
 from fastapi import Query
 from pydantic import BaseModel, Field
@@ -45,7 +45,9 @@ async def paginate[T](
     total = await session.scalar(select(func.count()).select_from(stmt.order_by(None).subquery()))
     result = await session.execute(stmt.offset(params.offset).limit(params.page_size))
     rows = list(result.scalars().unique().all())
-    items: list[Any] = [converter.model_validate(row) for row in rows] if converter else rows
+    items: list[Any] = (
+        [cast(Any, converter).model_validate(row) for row in rows] if converter else rows
+    )
     return Page(
         items=items,
         total=int(total or 0),

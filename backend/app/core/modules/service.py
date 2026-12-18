@@ -12,12 +12,14 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings, get_settings
-from app.core.errors import ModuleNotInstalledError
+from app.core.errors import AppError, ModuleMigrationError, ModuleNotInstalledError
 from app.core.modules import loader, migrate, sources
 from app.core.modules.manifest import ModuleManifest, load_manifest
 from app.core.modules.models import AssistantModule, InstalledModule
 from app.core.modules.registry import InstallContext, RegisteredModule, module_store
 from app.modules.assistants.models import Assistant
+from app.modules.audit.service import record_audit
+from app.modules.users.models import User
 from app.modules.workspaces.models import Workspace
 from app.shared.enums import ModuleStatus
 from app.shared.time import utcnow
@@ -96,6 +98,7 @@ async def install_module(
     version: str | None = None,
     settings: Settings | None = None,
     client=None,
+    actor: User | None = None,
 ) -> InstalledModule:
     """Устанавливает или обновляет модуль на проект.
 
@@ -138,7 +141,14 @@ async def install_module(
         registered = loader.load_module(root, expected_key=module_key, manifest=manifest)
         migrations_dir = manifest.migrations_path(root)
         if migrations_dir is not None:
-            await migrate.apply_module_migrations_async(module_key, migrations_dir)
+            try:
+                await migrate.apply_module_migrations_async(module_key, migrations_dir)
+            except AppError:
+                raise
+            except Exception as exc:
+                raise ModuleMigrationError(
+                    f"Не удалось применить миграции модуля «{module_key}»: {exc}"
+                ) from exc
         await _run_install_hook(
             registered,
             session,
@@ -156,6 +166,19 @@ async def install_module(
     installed.status = ModuleStatus.INSTALLED
     installed.installed_at = utcnow()
     installed.error = None
+    record_audit(
+        session,
+        actor=actor,
+        workspace_id=workspace.id,
+        action="module.installed",
+        target_type="module",
+        target_id=module_key,
+        details={
+            "module_key": module_key,
+            "version": manifest.version,
+            "previous_version": previous_version,
+        },
+    )
     await session.commit()
     logger.info("Модуль «%s» %s установлен в проект %s", module_key, manifest.version, workspace.id)
     return installed
@@ -184,12 +207,25 @@ async def _run_install_hook(
 
 
 async def uninstall_module(
-    session: AsyncSession, workspace: Workspace, module_key: str
+    session: AsyncSession,
+    workspace: Workspace,
+    module_key: str,
+    *,
+    actor: User | None = None,
 ) -> InstalledModule:
     """Снимает модуль с проекта: статус uninstalled, данные и таблицы остаются."""
     installed = await installed_or_raise(session, workspace.id, module_key)
     installed.status = ModuleStatus.UNINSTALLED
     installed.error = None
+    record_audit(
+        session,
+        actor=actor,
+        workspace_id=workspace.id,
+        action="module.uninstalled",
+        target_type="module",
+        target_id=module_key,
+        details={"module_key": module_key, "version": installed.version},
+    )
     await session.commit()
     return installed
 
@@ -230,6 +266,7 @@ async def set_assistant_module(
     *,
     enabled: bool,
     settings: dict | None = None,
+    actor: User | None = None,
 ) -> AssistantModule:
     """Тумблер модуля у ассистента: включение, выключение и настройки модуля."""
     await installed_or_raise(session, workspace.id, module_key)
@@ -245,5 +282,18 @@ async def set_assistant_module(
     row.enabled = enabled
     if settings is not None:
         row.settings = settings
+    record_audit(
+        session,
+        actor=actor,
+        workspace_id=workspace.id,
+        action="module.assistant_settings_updated",
+        target_type="assistant_module",
+        target_id=module_key,
+        details={
+            "assistant_id": str(assistant.id),
+            "enabled": enabled,
+            "module_key": module_key,
+        },
+    )
     await session.commit()
     return row

@@ -21,6 +21,10 @@ class UnitOfWork:
         traceback: TracebackType | None,
     ) -> None:
         if exc_type is None:
-            await self._session.commit()
+            try:
+                await self._session.commit()
+            except Exception:
+                await self._session.rollback()
+                raise
         else:
             await self._session.rollback()

@@ -30,6 +30,10 @@ class ConfirmEmailResponse(APIModel):
     is_email_confirmed: bool = True
 
 
+class ResendConfirmationRequest(APIModel):
+    email: EmailStr
+
+
 class ResendConfirmationResponse(APIModel):
     status: str = "sent"
     email: EmailStr

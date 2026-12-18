@@ -43,6 +43,8 @@ jobs:
         run: uv run ruff check .
       - name: Форматирование
         run: uv run ruff format --check .
+      - name: Проверка типов
+        run: uv run mypy app
       - name: Тесты
         run: uv run pytest -q
       - name: Миграции на sqlite (upgrade → downgrade → upgrade)
@@ -76,6 +78,8 @@ jobs:
         run: npm run lint
       - name: Проверка типов
         run: npm run typecheck
+      - name: Проверка типов OpenAPI
+        run: npm run api:check
       - name: Юнит-тесты
         run: npm run test
       - name: Сборка
@@ -95,3 +99,38 @@ jobs:
         run: npx playwright install --with-deps chromium
       - name: E2E (Playwright)
         run: npm run e2e
+
+  secrets:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITLEAKS_CONFIG: .gitleaks.toml
+
+  docker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - name: Собрать образ backend
+        uses: docker/build-push-action@v6
+        with:
+          context: ./backend
+          file: ./backend/Dockerfile
+          push: false
+          cache-from: type=gha,scope=backend
+          cache-to: type=gha,mode=max,scope=backend
+      - name: Собрать образ frontend
+        uses: docker/build-push-action@v6
+        with:
+          context: ./frontend
+          file: ./frontend/Dockerfile
+          push: false
+          cache-from: type=gha,scope=frontend
+          cache-to: type=gha,mode=max,scope=frontend

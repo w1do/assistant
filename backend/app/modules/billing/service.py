@@ -257,7 +257,7 @@ async def top_up(
                 created_at=created_at,
                 idempotency_key=key,
             )
-            if bonus:
+            if promo is not None and bonus:
                 balance = await _credit_balance(session, workspace.id, bonus)
                 if balance is None:
                     raise BadRequestError("Workspace не найден", code="workspace_not_found")

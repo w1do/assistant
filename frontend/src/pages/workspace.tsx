@@ -14,7 +14,7 @@ import type { LucideIcon } from 'lucide-react'
 import { Link, useParams, useSearchParams } from 'react-router-dom'
 
 import type { WorkspaceDetails } from '@/entities/workspace'
-import { AssistantsPanel } from '@/features/assistants/ui/assistants-panel'
+import { AssistantsPanel } from '@/widgets/assistants-panel/assistants-panel'
 import { WorkspaceBillingPanel } from '@/features/billing/ui/workspace-billing-panel'
 import { WorkspaceBroadcastsPanel } from '@/features/engagement/ui/workspace-broadcasts-panel'
 import { WorkspaceUsersPanel } from '@/features/engagement/ui/workspace-users-panel'

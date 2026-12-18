@@ -162,6 +162,26 @@ async def test_assistant_toggle_keeps_settings(modules_client, modules_db) -> No
     assert disabled.json()["settings"] == {"duration_minutes": 60}
 
 
+async def test_assistant_modules_pagination(modules_client) -> None:
+    owner = await owner_session(modules_client)
+    workspace_id = await _workspace(modules_client, owner)
+    await _install(modules_client, owner, workspace_id)
+    assistant = await make_assistant(modules_client, owner["token"], workspace_id)
+    base = f"/api/v1/workspaces/{workspace_id}/assistants/{assistant['id']}/modules"
+
+    first = await modules_client.get(base, params={"page": 1, "page_size": 1}, headers=_auth(owner))
+    assert first.status_code == 200, first.text
+    assert [item["key"] for item in first.json()] == [DEMO_KEY]
+
+    second = await modules_client.get(
+        base, params={"page": 2, "page_size": 1}, headers=_auth(owner)
+    )
+    assert second.json() == []
+
+    too_big = await modules_client.get(base, params={"page_size": 201}, headers=_auth(owner))
+    assert too_big.status_code == 422
+
+
 async def test_toggle_requires_installed_module(modules_client) -> None:
     owner = await owner_session(modules_client)
     workspace_id = await _workspace(modules_client, owner)

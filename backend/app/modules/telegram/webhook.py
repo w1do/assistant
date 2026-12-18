@@ -6,7 +6,7 @@ from uuid import UUID
 from app.core.config import Settings
 from app.core.errors import TelegramError
 from app.modules.assistants.models import Assistant
-from app.modules.telegram.client import TelegramClient
+from app.modules.telegram.client import TelegramClientProtocol
 from app.shared.enums import WebhookStatus
 
 ALLOWED_UPDATES = ["message", "edited_message", "callback_query"]
@@ -31,7 +31,7 @@ def host_of(address: str) -> str:
 
 
 async def configure_webhook(
-    client: TelegramClient, assistant: Assistant, settings: Settings
+    client: TelegramClientProtocol, assistant: Assistant, settings: Settings
 ) -> None:
     """Регистрирует webhook и сверяет регистрацию с Telegram; ошибка не роняет запрос."""
     base = settings.telegram_webhook_base_url.strip()
@@ -83,7 +83,7 @@ async def configure_webhook(
     )
 
 
-async def remove_webhook(client: TelegramClient, assistant: Assistant) -> None:
+async def remove_webhook(client: TelegramClientProtocol, assistant: Assistant) -> None:
     """Снимает webhook перед удалением/деактивацией; ошибка не блокирует действие."""
     try:
         await client.delete_webhook()

@@ -14,6 +14,7 @@ from app.modules.users.models import User
 from app.modules.workspaces.models import Invite
 from app.shared.time import utcnow
 from tests.conftest import (
+    DEFAULT_PASSWORD,
     auth_headers,
     create_workspace,
     extract_token_from_link,
@@ -53,7 +54,7 @@ async def test_register_sends_confirmation_and_confirm_works(
     client: AsyncClient, email_outbox
 ) -> None:
     await register_and_login(client, email="super@example.com")
-    user = await register_and_login(client, email="confirm@example.com")
+    await register_user(client, email="confirm@example.com")
     assert "Подтвердите email" == email_outbox.last_subject()
     token = extract_token_from_link(email_outbox.last_body(), "/confirm-email")
 
@@ -61,7 +62,16 @@ async def test_register_sends_confirmation_and_confirm_works(
     assert response.status_code == 200, response.text
     assert response.json() == {"email": "confirm@example.com", "is_email_confirmed": True}
 
-    me = await client.get("/api/v1/auth/me", headers=auth_headers(user["token"]))
+    login = await client.post(
+        "/api/v1/auth/login",
+        json={
+            "email": "confirm@example.com",
+            "password": DEFAULT_PASSWORD,
+            "remember_me": False,
+        },
+    )
+    assert login.status_code == 200, login.text
+    me = await client.get("/api/v1/auth/me", headers=auth_headers(login.json()["access_token"]))
     assert me.json()["is_email_confirmed"] is True
 
     repeated = await client.post("/api/v1/auth/confirm-email", json={"token": token})
@@ -75,7 +85,7 @@ async def test_confirm_email_expired_and_unknown(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
     await register_and_login(client, email="super@example.com")
-    await register_and_login(client, email="late@example.com")
+    await register_user(client, email="late@example.com")
     token = extract_token_from_link(email_outbox.last_body(), "/confirm-email")
     async with session_factory() as session:
         record = await session.scalar(
@@ -98,11 +108,11 @@ async def test_confirm_email_expired_and_unknown(
 
 async def test_resend_confirmation_rotates_token(client: AsyncClient, email_outbox) -> None:
     await register_and_login(client, email="super@example.com")
-    user = await register_and_login(client, email="resend@example.com")
+    await register_user(client, email="resend@example.com")
     first_token = extract_token_from_link(email_outbox.last_body(), "/confirm-email")
 
     response = await client.post(
-        "/api/v1/auth/resend-confirmation", headers=auth_headers(user["token"])
+        "/api/v1/auth/resend-confirmation", json={"email": "resend@example.com"}
     )
     assert response.status_code == 200, response.text
     assert response.json() == {"status": "sent", "email": "resend@example.com"}
@@ -115,10 +125,13 @@ async def test_resend_confirmation_rotates_token(client: AsyncClient, email_outb
     confirmed = await client.post("/api/v1/auth/confirm-email", json={"token": second_token})
     assert confirmed.status_code == 200
 
+    sent_count = len(email_outbox.messages)
     repeated = await client.post(
-        "/api/v1/auth/resend-confirmation", headers=auth_headers(user["token"])
+        "/api/v1/auth/resend-confirmation", json={"email": "resend@example.com"}
     )
-    assert repeated.status_code == 409
+    assert repeated.status_code == 200
+    assert repeated.json() == {"status": "sent", "email": "resend@example.com"}
+    assert len(email_outbox.messages) == sent_count
 
 
 async def test_public_invite_card(client: AsyncClient, superadmin: dict) -> None:

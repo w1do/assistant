@@ -17,6 +17,7 @@ interface ApiKeyDto {
   masked: string
   prefix: string
   last4: string
+  scopes: string[]
   is_active: boolean
   created_at: string
   revoked_at: string | null
@@ -25,6 +26,7 @@ interface ApiKeyDto {
 }
 
 let keys: ApiKeyDto[] = []
+let lastCreateBody: unknown = null
 
 const ASSISTANT: Assistant = {
   id: 'a-1',
@@ -79,12 +81,15 @@ const ASSISTANT_DTO = {
 
 const server = setupServer(
   http.get(`${API}/workspaces/w-1/assistants/a-1/api-keys`, () => HttpResponse.json(keys)),
-  http.post(`${API}/workspaces/w-1/assistants/a-1/api-keys`, () => {
+  http.post(`${API}/workspaces/w-1/assistants/a-1/api-keys`, async ({ request }) => {
+    const body = (await request.json().catch(() => null)) as { scopes?: string[] } | null
+    lastCreateBody = body
     const created: ApiKeyDto = {
       id: 'k-1',
       masked: 'ak_live_…cdef',
       prefix: 'ak_live',
       last4: 'cdef',
+      scopes: body?.scopes ?? ['query', 'tasks', 'task_status', 'modules'],
       is_active: true,
       created_at: '2026-03-01T10:00:00Z',
       revoked_at: null,
@@ -100,6 +105,7 @@ beforeAll(() => server.listen({ onUnhandledFrame: 'error' }))
 afterEach(() => {
   server.resetHandlers()
   keys = []
+  lastCreateBody = null
 })
 afterAll(() => server.close())
 
@@ -125,8 +131,13 @@ describe('ApiAccessPanel: показ ключа один раз', () => {
     expect(await screen.findByText('Ключ ещё не выпущен')).toBeInTheDocument()
 
     await user.click(screen.getByRole('button', { name: 'Создать ключ' }))
+    expect(await screen.findByRole('checkbox', { name: 'Запросы к ассистенту' })).toBeChecked()
+    await user.click(screen.getByRole('button', { name: 'Создать' }))
 
     expect(await screen.findByText(FULL_KEY)).toBeInTheDocument()
+    expect(lastCreateBody).toEqual({
+      scopes: ['query', 'tasks', 'task_status', 'modules'],
+    })
 
     await user.click(screen.getByRole('button', { name: 'Скопировать ключ' }))
     expect(await navigator.clipboard.readText()).toBe(FULL_KEY)
@@ -146,6 +157,25 @@ describe('ApiAccessPanel: показ ключа один раз', () => {
     const queryCache = JSON.stringify(queryClient.getQueryCache().getAll())
     expect(mutationCache).not.toContain(FULL_KEY)
     expect(queryCache).not.toContain(FULL_KEY)
+  })
+
+  it('создаёт ключ только с выбранными правами', async () => {
+    const user = userEvent.setup()
+    renderPanel()
+
+    expect(await screen.findByText('Ключ ещё не выпущен')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Создать ключ' }))
+    await user.click(await screen.findByRole('checkbox', { name: 'Модули' }))
+    await user.click(screen.getByRole('button', { name: 'Создать' }))
+
+    expect(await screen.findByText(FULL_KEY)).toBeInTheDocument()
+    expect(lastCreateBody).toEqual({ scopes: ['query', 'tasks', 'task_status'] })
+
+    await user.click(screen.getByRole('button', { name: 'Понятно' }))
+    expect((await screen.findAllByText('Запросы к ассистенту')).length).toBeGreaterThan(0)
+    expect(screen.getByText('Создание задач')).toBeInTheDocument()
+    expect(screen.getByText('Статус задач')).toBeInTheDocument()
+    expect(screen.queryByText('Модули')).not.toBeInTheDocument()
   })
 })
 
@@ -182,5 +212,56 @@ describe('ApiAccessPanel: доступ к API', () => {
     await waitFor(() => {
       expect(screen.queryByText('Выключить API?')).not.toBeInTheDocument()
     })
+  })
+
+  it('перевыпускает ключ с выбранными правами', async () => {
+    const user = userEvent.setup()
+    keys = [
+      {
+        id: 'k-1',
+        masked: 'ak_live_…cdef',
+        prefix: 'ak_live',
+        last4: 'cdef',
+        scopes: ['query', 'modules'],
+        is_active: true,
+        created_at: '2026-03-01T10:00:00Z',
+        revoked_at: null,
+        last_used_at: null,
+      },
+    ]
+    let rotateBody: unknown = null
+    server.use(
+      http.post(`${API}/workspaces/w-1/assistants/a-1/api-keys/rotate`, async ({ request }) => {
+        rotateBody = await request.json().catch(() => null)
+        const scopes = (rotateBody as { scopes?: string[] } | null)?.scopes ?? ['query', 'modules']
+        const created: ApiKeyDto = {
+          id: 'k-2',
+          masked: 'ak_live_…cdef',
+          prefix: 'ak_live',
+          last4: 'cdef',
+          scopes,
+          is_active: true,
+          created_at: '2026-03-02T10:00:00Z',
+          revoked_at: null,
+          last_used_at: null,
+          key: FULL_KEY,
+        }
+        keys = [created]
+        return HttpResponse.json(created, { status: 201 })
+      }),
+    )
+
+    renderPanel()
+
+    await user.click(await screen.findByRole('button', { name: 'Перевыпустить' }))
+    expect(await screen.findByRole('checkbox', { name: 'Запросы к ассистенту' })).toBeChecked()
+    expect(screen.getByRole('checkbox', { name: 'Модули' })).toBeChecked()
+    expect(screen.getByRole('checkbox', { name: 'Создание задач' })).not.toBeChecked()
+
+    await user.click(screen.getByRole('checkbox', { name: 'Создание задач' }))
+    await user.click(screen.getByRole('button', { name: 'Перевыпустить ключ' }))
+
+    expect(await screen.findByText(FULL_KEY)).toBeInTheDocument()
+    expect(rotateBody).toEqual({ scopes: ['query', 'tasks', 'modules'] })
   })
 })

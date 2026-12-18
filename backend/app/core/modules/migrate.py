@@ -7,21 +7,30 @@
 """
 
 import asyncio
+import hashlib
 import logging
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 from alembic import command
 from alembic.config import Config
+from sqlalchemy import pool, text
+from sqlalchemy.engine import make_url
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.ext.asyncio import create_async_engine
 
 from app.core.config import get_settings
 from app.core.db import normalize_async_database_url
-from app.core.errors import ModuleIncompatibleError
+from app.core.errors import AppError, ModuleIncompatibleError, ModuleMigrationError
 from app.core.modules.loader import discover_module_roots
 from app.core.modules.manifest import load_manifest
 
 logger = logging.getLogger(__name__)
 
 VERSION_TABLE_PREFIX = "alembic_version_"
+MIGRATION_LOCK_TIMEOUT_SECONDS = 30.0
+_sqlite_locks: dict[str, asyncio.Lock] = {}
 
 
 def version_table_for(module_key: str) -> str:
@@ -52,14 +61,86 @@ def apply_module_migrations(
 ) -> None:
     """Применяет миграции модуля до head; повторный вызов ничего не меняет."""
     config = module_alembic_config(module_key, migrations_dir, database_url)
-    command.upgrade(config, "head")
+    try:
+        command.upgrade(config, "head")
+    except Exception as exc:
+        raise ModuleMigrationError(_migration_error_message(module_key, exc)) from exc
+
+
+def _migration_error_message(module_key: str, exc: Exception) -> str:
+    return f"Не удалось применить миграции модуля «{module_key}»: {exc}"
+
+
+def _backend_name(database_url: str) -> str:
+    return make_url(normalize_async_database_url(database_url)).get_backend_name()
+
+
+def _sqlite_lock(module_key: str) -> asyncio.Lock:
+    lock = _sqlite_locks.get(module_key)
+    if lock is None:
+        lock = asyncio.Lock()
+        _sqlite_locks[module_key] = lock
+    return lock
+
+
+def _advisory_lock_key(module_key: str) -> int:
+    digest = hashlib.sha256(module_key.encode("utf-8")).digest()
+    return int.from_bytes(digest[:8], "big", signed=True)
+
+
+@asynccontextmanager
+async def _postgres_advisory_lock(module_key: str, database_url: str) -> AsyncIterator[None]:
+    engine = create_async_engine(database_url, poolclass=pool.NullPool)
+    key = _advisory_lock_key(module_key)
+    timeout_ms = int(MIGRATION_LOCK_TIMEOUT_SECONDS * 1000)
+    try:
+        async with engine.connect() as connection:
+            await connection.execute(
+                text("SELECT set_config('lock_timeout', :timeout, false)"),
+                {"timeout": f"{timeout_ms}ms"},
+            )
+            try:
+                await connection.execute(text("SELECT pg_advisory_lock(:key)"), {"key": key})
+            except SQLAlchemyError as exc:
+                raise ModuleMigrationError(
+                    f"Не удалось дождаться блокировки миграций модуля «{module_key}»"
+                    f" за {int(MIGRATION_LOCK_TIMEOUT_SECONDS)} с: повторите установку позже",
+                    status_code=503,
+                ) from exc
+            await connection.commit()
+            try:
+                yield
+            finally:
+                await connection.execute(text("SELECT pg_advisory_unlock(:key)"), {"key": key})
+                await connection.commit()
+    finally:
+        await engine.dispose()
+
+
+async def _upgrade_module(module_key: str, migrations_dir: Path, database_url: str) -> None:
+    try:
+        await asyncio.to_thread(apply_module_migrations, module_key, migrations_dir, database_url)
+    except AppError:
+        raise
+    except Exception as exc:
+        raise ModuleMigrationError(_migration_error_message(module_key, exc)) from exc
 
 
 async def apply_module_migrations_async(
     module_key: str, migrations_dir: Path, database_url: str | None = None
 ) -> None:
-    """Async-обёртка: Alembic сам поднимает цикл событий, поэтому уходим в поток."""
-    await asyncio.to_thread(apply_module_migrations, module_key, migrations_dir, database_url)
+    """Async-обёртка: Alembic сам поднимает цикл событий, поэтому уходим в поток.
+
+    Применение сериализуется по ключу модуля: на SQLite — блокировкой процесса,
+    на PostgreSQL — advisory lock на отдельном соединении на время upgrade.
+    """
+    url = normalize_async_database_url(database_url or get_settings().database_url)
+    if _backend_name(url) == "sqlite":
+        async with _sqlite_lock(module_key):
+            await _upgrade_module(module_key, migrations_dir, url)
+        return
+    async with _postgres_advisory_lock(module_key, url):
+        await _upgrade_module(module_key, migrations_dir, url)
 
 
 def run_module_env() -> None:
@@ -75,6 +156,8 @@ def run_module_env() -> None:
     config = context.config
     version_table = config.get_main_option("module_version_table")
     url = config.get_main_option("sqlalchemy.url")
+    if url is None:
+        raise RuntimeError("Не задан sqlalchemy.url для миграций модуля")
 
     def do_run_migrations(connection) -> None:
         context.configure(

@@ -1,14 +1,13 @@
 import { ArrowRight, Megaphone, RefreshCw, ShieldAlert, TriangleAlert } from 'lucide-react'
 import { Link } from 'react-router-dom'
 
+import { AssistantAvatar, useAssistants } from '@/entities/assistant'
 import {
   broadcastProgress,
   broadcastStatusLabels,
   isBroadcastActive,
   type BroadcastStatus,
 } from '@/entities/broadcast'
-import { useAssistants } from '@/features/assistants/hooks'
-import { AssistantAvatar } from '@/features/assistants/ui/assistant-avatar'
 import { getErrorMessage } from '@/shared/api/errors'
 import { cn } from '@/shared/lib/cn'
 import { Button } from '@/shared/ui/button'

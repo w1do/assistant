@@ -381,6 +381,33 @@ async def test_admin_cancel_frees_slot_and_notifies_client(
     )
 
 
+async def test_panel_appointments_default_window(
+    modules_client, modules_db, telegram_booking
+) -> None:
+    owner = await owner_session(modules_client)
+    workspace_id, assistant_id, api_key = await seed_booking(modules_db)
+    near = today(1)
+    far = today(99)
+    await _schedule_day(modules_client, owner, workspace_id, assistant_id, near, horizon_days=105)
+    near_slots = await public_slots(modules_client, api_key, near)
+    far_slots = await public_slots(modules_client, api_key, far)
+    near_appointment = await _book(modules_client, api_key, near_slots["items"][0]["id"])
+    far_appointment = await _book(modules_client, api_key, far_slots["items"][0]["id"])
+
+    default_list = await modules_client.get(
+        panel_url(workspace_id, assistant_id, "/appointments"),
+        headers=auth(owner["token"]),
+    )
+    assert default_list.status_code == 200, default_list.text
+    assert [item["id"] for item in default_list.json()["items"]] == [near_appointment["id"]]
+
+    explicit = await modules_client.get(
+        panel_url(workspace_id, assistant_id, f"/appointments?date_from={far}&date_to={far}"),
+        headers=auth(owner["token"]),
+    )
+    assert [item["id"] for item in explicit.json()["items"]] == [far_appointment["id"]]
+
+
 async def test_panel_filters_statuses(modules_client, modules_db, telegram_booking) -> None:
     owner = await owner_session(modules_client)
     workspace_id, assistant_id, api_key = await seed_booking(modules_db)

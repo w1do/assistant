@@ -40,18 +40,18 @@ import { Label } from '@/shared/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/shared/ui/select'
 import { Textarea } from '@/shared/ui/textarea'
 
-import { useCreateAssistant, useUpdateAssistant } from '../hooks'
+import { useCreateAssistant, useUpdateAssistant } from '@/features/assistants/hooks'
 import {
   assistantPromptPresets,
   assistantWizardSchema,
   SYSTEM_PROMPT_MAX_LENGTH,
   type AssistantWizardValues,
-} from '../schemas'
-import { AdminIdsInput, AdminIdsStatus } from './admin-ids-input'
-import { AssistantTestChat } from './assistant-test-chat'
-import { BotTokenField } from './bot-token-field'
+} from '@/features/assistants/schemas'
+import { AdminIdsInput, AdminIdsStatus } from '@/features/assistants/ui/admin-ids-input'
+import { AssistantTestChat } from '@/features/assistants/ui/assistant-test-chat'
+import { BotTokenField } from '@/features/assistants/ui/bot-token-field'
+import { TelegramTestButton } from '@/features/assistants/ui/telegram-test-button'
 import { AssistantKnowledgePanel } from '@/features/knowledge/ui/assistant-knowledge-panel'
-import { TelegramTestButton } from './telegram-test-button'
 
 const STEPS = [
   { id: 'basic', title: 'Основное', icon: Bot },

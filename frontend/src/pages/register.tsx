@@ -5,7 +5,7 @@ export function RegisterPage() {
   return (
     <AuthLayout
       title="Создайте аккаунт"
-      description="Один аккаунт — все ваши проекты и Telegram-ассистенты. Первый проект создаётся сразу после регистрации."
+      description="Один аккаунт — все ваши проекты и Telegram-ассистенты. Мы пришлём ссылку для подтверждения email."
     >
       <RegisterForm />
     </AuthLayout>

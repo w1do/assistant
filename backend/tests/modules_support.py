@@ -1,5 +1,7 @@
 """Помощники тестов модульной системы: окружение, пакеты и мок GitLab."""
 
+import gzip
+import hashlib
 import io
 import json
 import tarfile
@@ -45,6 +47,7 @@ def configure_modules(
     database_url: str | None = None,
     gitlab: bool = False,
     gitlab_token: str | None = None,
+    archive_sha256: str | None = None,
 ) -> None:
     """Окружение модулей: локальный каталог, кэш, база и (опционально) GitLab."""
     local_modules = FIXTURES_DIR if local_dir is None else local_dir
@@ -53,6 +56,15 @@ def configure_modules(
     monkeypatch.setenv("MODULES_GITLAB_URL", "https://gitlab.test" if gitlab else "")
     monkeypatch.setenv("MODULES_GITLAB_TOKEN", (gitlab_token or GITLAB_TOKEN) if gitlab else "")
     monkeypatch.setenv("MODULES_GITLAB_GROUP", GITLAB_GROUP if gitlab else "")
+    if archive_sha256 is None:
+        archive_sha256 = (
+            ",".join(
+                f"{entry}={digest}" for entry, digest in FakeGitLab().archive_checksums().items()
+            )
+            if gitlab
+            else ""
+        )
+    monkeypatch.setenv("MODULES_ARCHIVE_SHA256", archive_sha256)
     monkeypatch.setenv(
         "DATABASE_URL",
         database_url or f"sqlite+aiosqlite:///{tmp_path / 'modules.sqlite3'}",
@@ -76,6 +88,7 @@ def modules_env_fixture(media_root, monkeypatch, tmp_path, request) -> Path:
         database_url=options.get("database_url"),
         gitlab=options.get("gitlab", False),
         gitlab_token=options.get("gitlab_token"),
+        archive_sha256=options.get("archive_sha256"),
     )
     yield tmp_path
     module_store.reset()
@@ -117,9 +130,11 @@ async def modules_app_fixture(
 @pytest_asyncio.fixture(name="modules_client")
 async def modules_client_fixture(
     modules_app: FastAPI,
+    modules_db: async_sessionmaker[AsyncSession],
 ) -> AsyncIterator[AsyncClient]:
     transport = ASGITransport(app=modules_app)
     async with AsyncClient(transport=transport, base_url="http://test") as http_client:
+        http_client.session_factory = modules_db
         yield http_client
 
 
@@ -274,6 +289,7 @@ def write_module_package(
 def _archive_member(archive: tarfile.TarFile, name: str, payload: bytes) -> None:
     info = tarfile.TarInfo(name)
     info.size = len(payload)
+    info.mtime = 0
     archive.addfile(info, io.BytesIO(payload))
 
 
@@ -296,12 +312,18 @@ def build_archive(
         ).read_bytes(),
     }
     buffer = io.BytesIO()
-    with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
-        for name, payload in files.items():
-            _archive_member(archive, f"{prefix}/{name}", payload)
-        for path in extra_paths or []:
-            _archive_member(archive, path, b"escape")
+    with gzip.GzipFile(fileobj=buffer, mode="wb", mtime=0) as compressed:
+        with tarfile.open(fileobj=compressed, mode="w") as archive:
+            for name, payload in files.items():
+                _archive_member(archive, f"{prefix}/{name}", payload)
+            for path in extra_paths or []:
+                _archive_member(archive, path, b"escape")
     return buffer.getvalue()
+
+
+def archive_sha256(payload: bytes) -> str:
+    """SHA-256 архива модуля в hex."""
+    return hashlib.sha256(payload).hexdigest()
 
 
 @dataclass
@@ -317,6 +339,7 @@ class FakeGitLab:
     network_error: bool = False
     manifests: dict[str, dict[str, Any]] = field(default_factory=dict)
     calls: list[str] = field(default_factory=list)
+    archives: dict[str, bytes] = field(default_factory=dict, init=False, repr=False)
 
     def __post_init__(self) -> None:
         for version in self.versions:
@@ -334,6 +357,21 @@ class FakeGitLab:
 
     def _version_for_tag(self, tag: str | None) -> str | None:
         return next((version for version, item in self.versions.items() if item == tag), None)
+
+    def archive_for(self, version: str) -> bytes:
+        """Архив версии: общий подменённый или собранный из демо-пакета."""
+        if self.archive is not None:
+            return self.archive
+        if version not in self.archives:
+            self.archives[version] = build_archive(version)
+        return self.archives[version]
+
+    def archive_checksums(self, key: str = DEMO_KEY) -> dict[str, str]:
+        """Ожидаемые SHA-256 архивов: `key@version` → hex."""
+        return {
+            f"{key}@{version}": archive_sha256(self.archive_for(version))
+            for version in self.versions
+        }
 
     async def handle(self, request: httpx.Request) -> httpx.Response:
         self.calls.append(request.url.path)
@@ -360,7 +398,7 @@ class FakeGitLab:
             version = self._version_for_tag(request.url.params.get("sha"))
             if version is None:
                 return httpx.Response(404, json={"message": "404 Not Found"})
-            payload = self.archive if self.archive is not None else build_archive(version)
+            payload = self.archive_for(version)
             return httpx.Response(200, content=payload)
         return httpx.Response(404, json={"message": "404 Project Not Found"})
 

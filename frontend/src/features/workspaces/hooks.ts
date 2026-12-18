@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 
-import type { WorkspaceRole } from '@/entities/workspace'
+import { workspaceKeys, type WorkspaceRole } from '@/entities/workspace'
 
 import {
   createWorkspace,
@@ -14,14 +14,6 @@ import {
   updateWorkspace,
   type UpdateWorkspacePayload,
 } from './api'
-
-export const workspaceKeys = {
-  all: ['workspaces'] as const,
-  list: () => [...workspaceKeys.all, 'list'] as const,
-  detail: (workspaceId: string) => [...workspaceKeys.all, 'detail', workspaceId] as const,
-  members: (workspaceId: string) => [...workspaceKeys.all, 'members', workspaceId] as const,
-  invites: (workspaceId: string) => [...workspaceKeys.all, 'invites', workspaceId] as const,
-}
 
 export function useWorkspaces() {
   return useQuery({

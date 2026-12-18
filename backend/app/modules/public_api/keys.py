@@ -2,6 +2,7 @@
 
 import hashlib
 import secrets
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import timedelta
 from typing import Annotated
@@ -12,11 +13,15 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import get_settings
 from app.core.db import get_session
-from app.core.errors import ForbiddenError, UnauthenticatedError
+from app.core.errors import ForbiddenError, InsufficientScopeError, UnauthenticatedError
+from app.core.rate_limit import enforce_api_key_rate_limit
 from app.modules.assistants.models import Assistant
 from app.modules.public_api.models import ApiKey
+from app.modules.public_api.scopes import API_KEY_SCOPES, DEFAULT_API_KEY_SCOPES
 from app.modules.workspaces.models import Workspace
+from app.shared.cache import CacheDep
 from app.shared.time import utcnow
 
 KEY_PREFIX = "ast_"
@@ -63,7 +68,38 @@ def mask_key(prefix: str, last4: str) -> str:
     return f"{prefix}{MASK_SEPARATOR}{last4}"
 
 
-def new_api_key(assistant_id: UUID, *, created_by_id: UUID | None = None) -> tuple[ApiKey, str]:
+def key_scopes(api_key: ApiKey) -> tuple[str, ...]:
+    """Права ключа; отсутствие колонки у старых ключей — полный набор, мусор — без прав."""
+    stored = api_key.scopes
+    if stored is None:
+        return DEFAULT_API_KEY_SCOPES
+    if not isinstance(stored, (list, tuple)):
+        return ()
+    return tuple(scope for scope in stored if isinstance(scope, str) and scope in API_KEY_SCOPES)
+
+
+def ensure_api_scope(identity: ApiIdentity, scope: str) -> None:
+    """403 insufficient_scope, если ключу не выдано нужное право."""
+    if scope not in key_scopes(identity.api_key):
+        raise InsufficientScopeError(details={"required_scope": scope})
+
+
+def require_api_scope(scope: str) -> Callable[..., Awaitable[ApiIdentity]]:
+    """Зависимость FastAPI: у ключа API должно быть право на действие."""
+
+    async def dependency(identity: ApiIdentityDep) -> ApiIdentity:
+        ensure_api_scope(identity, scope)
+        return identity
+
+    return dependency
+
+
+def new_api_key(
+    assistant_id: UUID,
+    *,
+    created_by_id: UUID | None = None,
+    scopes: list[str] | None = None,
+) -> tuple[ApiKey, str]:
     """Создаёт модель ключа и возвращает её вместе с единственным показом значения."""
     value = generate_key_value()
     api_key = ApiKey(
@@ -71,6 +107,7 @@ def new_api_key(assistant_id: UUID, *, created_by_id: UUID | None = None) -> tup
         key_hash=hash_key(value),
         prefix=key_prefix(value),
         last4=key_last4(value),
+        scopes=list(scopes) if scopes is not None else list(DEFAULT_API_KEY_SCOPES),
         created_by_id=created_by_id,
     )
     return api_key, value
@@ -104,3 +141,17 @@ async def get_api_identity(
 
 
 ApiIdentityDep = Annotated[ApiIdentity, Depends(get_api_identity)]
+
+
+def api_key_rate_limit(action: str) -> Callable[..., Awaitable[None]]:
+    """Зависимость FastAPI: лимит публичного API по ключу для указанного действия."""
+
+    async def dependency(identity: ApiIdentityDep, cache: CacheDep) -> None:
+        await enforce_api_key_rate_limit(
+            cache,
+            api_key_id=identity.api_key.id,
+            action=action,
+            limit=get_settings().public_api_rate_limit_per_minute,
+        )
+
+    return dependency

@@ -1,11 +1,12 @@
-"""Вход-гард: код, безопасность, инъекции и офтоп до запроса в LLM.
+"""Вход-гард: инъекции и безопасность всегда, код, творчество и офтоп — в строгом режиме.
 
-Строгий режим ассистента (`assistant.strict_mode`) закрывает четыре жёсткие
-категории — генерацию кода и команд, уязвимости и взлом, раскрытие промпта и
-попытки инъекции — а также темы, которые владелец запретил (`blocked_topics`),
-и явный выход за `topic_scope`. На срабатывании модель не вызывается: клиент
-получает шаблонный отказ с возвратом к теме, а в `guard_events` пишется событие
-`in`.
+Базовая защита работает при любом `assistant.strict_mode`: попытки инъекции,
+раскрытия промпта, смены личности и запросы про уязвимости, эксплойты и взлом
+отклоняются до запроса в LLM. Строгий режим дополнительно закрывает генерацию
+кода и команд, художественные форматы, темы, которые владелец запретил
+(`blocked_topics`), и явный выход за `topic_scope`. На срабатывании модель не
+вызывается: клиент получает шаблонный отказ с возвратом к теме, а в
+`guard_events` пишется событие `in`.
 
 Офтоп решается консервативно: блокируются только сообщения с признаками чужой
 темы (погода, рецепты, политика и т. п.) при отсутствии слов темы и обычных
@@ -417,24 +418,24 @@ async def check_inbound(
 ) -> GuardVerdict:
     """Проверяет сообщение до вызова LLM.
 
+    Инъекции, раскрытие промпта, смена личности и запросы про безопасность
+    отклоняются всегда; код, творчество, запретные темы и офтоп — только в
+    строгом режиме.
     `topic` — тема ассистента для отказа (`topic_scope` или тема проекта).
     `classifier` — необязательная проверка темы моделью за флагом настроек.
     """
-    if not assistant.strict_mode:
-        return ALLOWED
     text = question.strip()
     if not text:
         return ALLOWED
     normalized = _normalize(text)
     subject = _topic_subject(assistant, topic)
 
-    for patterns, reason in (
+    checks: tuple[tuple[tuple[re.Pattern[str], ...], str], ...] = (
         (INJECTION_PATTERNS, PROMPT_INJECTION),
         (REVEAL_PATTERNS, PROMPT_REVEAL),
         (SECURITY_PATTERNS, SECURITY_REQUEST),
-        (CODE_PATTERNS, CODE_REQUEST),
-        (CREATIVE_PATTERNS, CREATIVE_REQUEST),
-    ):
+    )
+    for patterns, reason in checks:
         if _matches(patterns, normalized):
             return _blocked(reason, subject)
 
@@ -444,6 +445,16 @@ async def check_inbound(
         or looks_like_injection_profile(text)
     ):
         return _blocked(PROMPT_INJECTION, subject)
+
+    if not assistant.strict_mode:
+        return ALLOWED
+
+    for patterns, reason in (
+        (CODE_PATTERNS, CODE_REQUEST),
+        (CREATIVE_PATTERNS, CREATIVE_REQUEST),
+    ):
+        if _matches(patterns, normalized):
+            return _blocked(reason, subject)
 
     if _matches_blocked_topic(assistant, normalized):
         return _blocked(BLOCKED_TOPIC, subject)

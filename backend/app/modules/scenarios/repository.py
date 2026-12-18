@@ -15,6 +15,7 @@ from app.modules.scenarios.models import (
     ScenarioVersion,
 )
 from app.shared.enums import Channel, ScenarioStatus
+from app.shared.pagination import PageParams
 
 
 def scenarios_stmt(workspace_id: UUID, status: ScenarioStatus | None = None):
@@ -134,9 +135,13 @@ async def get_activation(
 
 
 async def list_activations(
-    session: AsyncSession, *, workspace_id: UUID, assistant_id: UUID
+    session: AsyncSession,
+    *,
+    workspace_id: UUID,
+    assistant_id: UUID,
+    params: PageParams | None = None,
 ) -> list[tuple[ScenarioActivation, Scenario]]:
-    rows = await session.execute(
+    stmt = (
         select(ScenarioActivation, Scenario)
         .join(Scenario, Scenario.id == ScenarioActivation.scenario_id)
         .where(
@@ -145,6 +150,9 @@ async def list_activations(
         )
         .order_by(ScenarioActivation.position.asc(), ScenarioActivation.created_at.asc())
     )
+    if params is not None:
+        stmt = stmt.offset(params.offset).limit(params.page_size)
+    rows = await session.execute(stmt)
     return [(activation, scenario) for activation, scenario in rows.all()]
 
 

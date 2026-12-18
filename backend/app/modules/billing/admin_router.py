@@ -8,6 +8,7 @@ from sqlalchemy import select
 
 from app.core.errors import ConflictError, NotFoundError
 from app.core.rbac import SessionDep, SuperAdmin
+from app.modules.audit.service import record_audit
 from app.modules.billing import repository, service
 from app.modules.billing.models import PromoCode
 from app.modules.billing.schemas import (
@@ -21,7 +22,7 @@ from app.modules.billing.schemas import (
     PromoCodeUpdate,
 )
 from app.modules.workspaces.models import Workspace
-from app.shared.pagination import PageParams, page_params
+from app.shared.pagination import Page, PageParams, page_params, paginate
 from app.shared.responses import ErrorResponse
 
 router = APIRouter(prefix="/api/v1/admin", tags=["admin"])
@@ -45,6 +46,15 @@ async def update_billing_settings(
     admin: SuperAdmin,
 ) -> BillingSettingsRead:
     setting = await service.set_request_price_minor(session, payload.request_price_minor)
+    record_audit(
+        session,
+        actor=admin,
+        workspace_id=None,
+        action="billing.request_price_updated",
+        target_type="billing_settings",
+        target_id=None,
+        details={"request_price_minor": setting.request_price_minor},
+    )
     await session.commit()
     return BillingSettingsRead(
         request_price_minor=setting.request_price_minor,
@@ -95,6 +105,7 @@ async def top_up_balance(
     workspace = await session.get(Workspace, workspace_id)
     if workspace is None:
         raise NotFoundError("Workspace не найден")
+    balance_before = workspace.balance_minor
     result = await service.top_up(
         session,
         workspace,
@@ -104,6 +115,21 @@ async def top_up_balance(
         created_by=admin,
         idempotency_key=idempotency_key,
     )
+    if workspace.balance_minor != balance_before:
+        record_audit(
+            session,
+            actor=admin,
+            workspace_id=workspace.id,
+            action="billing.balance_topped_up",
+            target_type="workspace",
+            target_id=str(workspace.id),
+            details={
+                "amount_minor": payload.amount_minor,
+                "credited_minor": result.credited_minor,
+                "bonus_minor": result.bonus_minor,
+                "promo_code": result.promo_code.code if result.promo_code is not None else None,
+            },
+        )
     await session.commit()
     return BalanceTopUpRead(
         workspace_id=workspace.id,
@@ -115,9 +141,13 @@ async def top_up_balance(
 
 
 @router.get("/promo-codes", response_model=list[PromoCodeRead])
-async def get_promo_codes(session: SessionDep, admin: SuperAdmin) -> list[PromoCodeRead]:
-    rows = await session.scalars(repository.promo_codes_stmt())
-    return [PromoCodeRead.model_validate(promo) for promo in rows.all()]
+async def get_promo_codes(
+    session: SessionDep,
+    admin: SuperAdmin,
+    params: Annotated[PageParams, Depends(page_params)],
+) -> list[PromoCodeRead]:
+    page: Page[PromoCode] = await paginate(session, repository.promo_codes_stmt(), params)
+    return [PromoCodeRead.model_validate(promo) for promo in page.items]
 
 
 @router.post(
@@ -147,6 +177,21 @@ async def create_promo_code(
         created_by_id=admin.id,
     )
     session.add(promo)
+    await session.flush()
+    record_audit(
+        session,
+        actor=admin,
+        workspace_id=None,
+        action="billing.promo_created",
+        target_type="promo_code",
+        target_id=str(promo.id),
+        details={
+            "code": promo.code,
+            "kind": promo.kind.value,
+            "percent": promo.percent,
+            "is_active": promo.is_active,
+        },
+    )
     await session.commit()
     return PromoCodeRead.model_validate(promo)
 
@@ -170,6 +215,15 @@ async def update_promo_code(
             raise ConflictError("Промокод с таким кодом уже существует")
     for field, value in changes.items():
         setattr(promo, field, value)
+    record_audit(
+        session,
+        actor=admin,
+        workspace_id=None,
+        action="billing.promo_updated",
+        target_type="promo_code",
+        target_id=str(promo.id),
+        details={"code": promo.code, "fields": sorted(changes)},
+    )
     await session.commit()
     return PromoCodeRead.model_validate(promo)
 
@@ -198,5 +252,14 @@ async def delete_promo_code(
             code="promo_code_in_use",
         )
     await session.delete(promo)
+    record_audit(
+        session,
+        actor=admin,
+        workspace_id=None,
+        action="billing.promo_deleted",
+        target_type="promo_code",
+        target_id=str(promo.id),
+        details={"code": promo.code},
+    )
     await session.commit()
     return Response(status_code=status.HTTP_204_NO_CONTENT)

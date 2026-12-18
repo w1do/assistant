@@ -271,7 +271,7 @@ async def test_test_chat_logs_unexpected_error(
     session_factory: async_sessionmaker[AsyncSession],
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """Сбой внешнего клиента без доменной ошибки: 500 в ответе, причина в журнале."""
+    """Сбой внешнего клиента без доменной ошибки: 500 без деталей, причина только в логе."""
     workspace, assistant = await setup(client, superadmin)
     vector_store.search_results = []
     chat.error = RuntimeError("Qdrant 401 Unauthorized")
@@ -289,14 +289,16 @@ async def test_test_chat_logs_unexpected_error(
             )
     assert response.status_code == 500, response.text
     assert response.json()["error"]["code"] == "internal_error"
+    assert "Qdrant" not in response.text
+    assert "RuntimeError" not in response.text
 
     async with session_factory() as session:
         log = await session.scalar(select(RequestLog))
     assert log is not None
     assert log.status == RequestStatus.FAILED
     assert log.error_code == "internal_error"
-    assert "RuntimeError" in log.error_message
-    assert "Qdrant 401 Unauthorized" in log.error_message
+    assert log.error_message == "Внутренняя ошибка"
+    assert "Qdrant" not in log.error_message
     assert log.duration_ms is not None
 
     [record] = [item for item in caplog.records if item.name == "app.modules.chat.router"]
@@ -304,7 +306,7 @@ async def test_test_chat_logs_unexpected_error(
     assert record.exc_info is not None
 
 
-async def test_test_chat_truncates_long_error_message(
+async def test_test_chat_does_not_store_long_external_error(
     app,
     client: AsyncClient,
     superadmin: dict,
@@ -312,7 +314,7 @@ async def test_test_chat_truncates_long_error_message(
     vector_store,
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
-    """Длинный текст внешней ошибки обрезается до 500 символов и не роняет запись."""
+    """Длинный текст внешней ошибки не попадает в журнал и ответ."""
     workspace, assistant = await setup(client, superadmin)
     vector_store.search_results = []
     chat.error = RuntimeError("Qdrant: " + "x" * 900)
@@ -327,15 +329,41 @@ async def test_test_chat_truncates_long_error_message(
             {"message": "Сколько идёт доставка?"},
         )
     assert response.status_code == 500, response.text
+    assert "Qdrant" not in response.text
 
     async with session_factory() as session:
         log = await session.scalar(select(RequestLog))
     assert log is not None
     assert log.status == RequestStatus.FAILED
     assert log.error_code == "internal_error"
-    assert log.error_message.startswith("RuntimeError: Qdrant: ")
-    assert len(log.error_message) == 500
+    assert log.error_message == "Внутренняя ошибка"
+    assert "Qdrant" not in log.error_message
     assert log.duration_ms is not None
+
+
+async def test_test_chat_rate_limited(
+    client: AsyncClient,
+    superadmin: dict,
+    chat,
+    vector_store,
+    monkeypatch,
+) -> None:
+    workspace, assistant = await setup(client, superadmin)
+    vector_store.search_results = []
+    chat.answer = "Ответ."
+    monkeypatch.setenv("RATE_LIMIT_REQUESTS", "1")
+    get_settings.cache_clear()
+
+    first = await post_test_chat(
+        client, superadmin["token"], workspace["id"], assistant["id"], {"message": "Привет"}
+    )
+    assert first.status_code == 200, first.text
+    limited = await post_test_chat(
+        client, superadmin["token"], workspace["id"], assistant["id"], {"message": "Привет"}
+    )
+    assert limited.status_code == 429, limited.text
+    assert limited.json()["error"]["code"] == "rate_limited"
+    assert limited.json()["error"]["details"]["retry_after"] == 60
 
 
 async def test_editor_can_use_test_chat(client: AsyncClient, superadmin: dict, chat) -> None:

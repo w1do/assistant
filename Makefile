@@ -1,4 +1,4 @@
-.PHONY: up down logs migrate revision seed test lint fmt
+.PHONY: up down logs migrate revision seed test lint fmt mypy
 
 up: ## поднять инфраструктуру и сервисы
 	docker compose up -d --build
@@ -24,6 +24,9 @@ test: ## прогнать тесты backend
 
 lint: ## проверить линтером и форматирование
 	cd backend && uv run ruff check . && uv run ruff format --check .
+
+mypy: ## проверить типы mypy
+	cd backend && uv run mypy app
 
 fmt: ## отформатировать код
 	cd backend && uv run ruff format . && uv run ruff check --fix .

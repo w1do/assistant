@@ -9,7 +9,7 @@ from app.core.errors import NotFoundError
 from app.core.security import hash_token
 from app.modules.users.models import User
 from app.modules.workspaces import repository
-from app.modules.workspaces.models import Workspace
+from app.modules.workspaces.models import Membership, Workspace
 from app.modules.workspaces.schemas import (
     InvitePublic,
     InviteRead,
@@ -25,7 +25,7 @@ from app.shared.time import ensure_utc, utcnow
 async def list_workspaces(
     session: AsyncSession, user: User, params: PageParams
 ) -> Page[WorkspaceListItem]:
-    page = await paginate(session, repository.workspaces_stmt(user=user), params)
+    page: Page[Workspace] = await paginate(session, repository.workspaces_stmt(user=user), params)
     roles = (
         {workspace.id: Role.OWNER for workspace in page.items}
         if user.is_superadmin
@@ -67,7 +67,9 @@ def workspace_detail(workspace: Workspace, role: Role, cipher: SecretCipher) -> 
 async def list_members(
     session: AsyncSession, workspace_id: UUID, params: PageParams
 ) -> Page[MemberItem]:
-    page = await paginate(session, repository.memberships_stmt(workspace_id), params)
+    page: Page[Membership] = await paginate(
+        session, repository.memberships_stmt(workspace_id), params
+    )
     users = await repository.get_users_by_ids(
         session, [membership.user_id for membership in page.items]
     )

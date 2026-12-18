@@ -11,7 +11,12 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.db import get_session
-from app.core.errors import ForbiddenError, NotFoundError, UnauthenticatedError
+from app.core.errors import (
+    EmailNotConfirmedError,
+    ForbiddenError,
+    NotFoundError,
+    UnauthenticatedError,
+)
 from app.core.security import decode_access_token
 from app.modules.users.models import User
 from app.modules.workspaces.models import Membership, Workspace
@@ -33,6 +38,8 @@ async def get_current_user(
     user = await session.get(User, user_id)
     if user is None or not user.is_active:
         raise UnauthenticatedError()
+    if not user.is_email_confirmed:
+        raise EmailNotConfirmedError()
     return user
 
 

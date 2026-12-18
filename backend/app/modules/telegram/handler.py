@@ -43,13 +43,14 @@ from app.modules.orchestrator.orchestrator import (
     save_reply_history,
 )
 from app.modules.scenarios import runtime as scenario_runtime
-from app.modules.telegram.client import TelegramClient
+from app.modules.telegram.client import TelegramClientProtocol
 from app.modules.telegram.delivery import (
     deliver_reply,
     escalation_reply_text,
     reply_text,
     save_assistant_message,
 )
+from app.modules.telegram.deps import TelegramClientFactory
 from app.modules.workspaces.models import Workspace
 from app.shared.cache import Cache
 from app.shared.enums import Channel, RequestStatus
@@ -64,7 +65,7 @@ NOT_TEXT_REPLY = "Пока понимаю только текст — напиш
 
 class HandlerDeps(Protocol):
     session_factory: Any
-    telegram_factory: Any
+    telegram_factory: TelegramClientFactory
     embedder_factory: Any
     chat_client_factory: Any
     vector_store: VectorStore
@@ -254,7 +255,7 @@ async def _handle_scenario_callback(
     session: AsyncSession,
     assistant: Assistant,
     workspace: Workspace,
-    client: TelegramClient,
+    client: TelegramClientProtocol,
     callback: dict,
     settings: Settings,
 ) -> None:
@@ -442,7 +443,7 @@ async def _count_message(session: AsyncSession, bot_user: BotUser) -> None:
     bot_user.last_message_at = utcnow()
 
 
-async def _typing(client: TelegramClient, chat_id: int) -> None:
+async def _typing(client: TelegramClientProtocol, chat_id: int) -> None:
     try:
         await client.send_chat_action(chat_id, "typing")
     except TelegramError:

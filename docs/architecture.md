@@ -13,21 +13,21 @@
 
 | Компонент | Что делает |
 |---|---|
-| `backend` | HTTP API на FastAPI (версия приложения `0.3.0`, `backend/app/main.py`): панель управления, вебхук Telegram, тест-чат, раздача `/media` |
+| `backend` | HTTP API на FastAPI (версия приложения `0.3.0`, `backend/app/main.py`): панель управления, вебхук Telegram, тест-чат, раздача аватаров по `/media/avatars` |
 | `worker` | Воркер arq на Redis: письма, индексация документов, обработка обновлений Telegram, тегирование, рассылки, реактивация, очистка токенов |
-| `frontend` | SPA на React 19 + TypeScript + Vite; nginx в образе отдаёт статику и проксирует `/api` и `/media` на backend |
-| PostgreSQL 16 | Пользователи, Workspace, участники, приглашения, ассистенты, документы, диалоги, пользователи бота, рассылки, сессии |
+| `frontend` | SPA на React 19 + TypeScript + Vite; nginx в образе отдаёт статику и проксирует `/api` и `/media/avatars` на backend |
+| PostgreSQL 16 | Пользователи, Workspace, участники, приглашения, ассистенты, документы, диалоги, пользователи бота, рассылки, сессии, журнал действий (`audit_logs`) |
 | Redis 7 | Очередь arq, кэш, счётчики rate limit, состояние диалогов конструктора сценариев |
 | Qdrant | Векторное хранилище фрагментов локальной базы знаний (документы ассистента) |
 | rag-search (внешний сервис) | Внешняя база знаний по API: `POST /search` и `GET /projects/{project_id}`; настраивается на ассистента |
-| `media_data` | Тома с аватарами ассистентов и файлами документов (`MEDIA_ROOT`, раздаётся по `/media`) |
+| `media_data` | Тома с аватарами ассистентов и файлами документов (`MEDIA_ROOT`); наружу раздаются только аватары по `/media/avatars` |
 
 ```
         Telegram Bot API                 Браузер (панель)
-              │ webhook                        │ /api, /media
+              │ webhook                        │ /api, /media/avatars
               ▼                                ▼
         ┌───────────────────────────────────────────┐
-        │  backend (FastAPI)  ── /api/v1, /media    │
+        │  backend  ── /api/v1, /media/avatars      │
         └───┬───────────┬───────────────┬───────────┘
             │ SQL       │ enqueue       │ SQL / Qdrant / Bot API
             ▼           ▼               │
@@ -49,7 +49,13 @@
 
 Все запросы к Telegram Bot API (`backend` и `worker`) идут через прокси для РФ; адрес задаётся
 переменной `TELEGRAM_API_BASE_URL`, путь запроса — `<base>/bot<token>/<method>`. Токен бота в
-логи не попадает.
+логи не попадает. Внешняя граница описана протоколом `TelegramClientProtocol`
+(`backend/app/modules/telegram/client.py`), в тестах подменяется фабрикой из
+`backend/app/modules/telegram/deps.py`. Клиент делает до трёх попыток на сетевые ошибки
+и ответы `429`/`500`/`502`/`503`/`504`: пауза — экспоненциальный backoff с jitter (от
+1 с, потолок 30 с), `retry_after` из ответа (`parameters.retry_after` или заголовок
+`Retry-After`) учитывается, если он не больше 30 с; дольше — повтор не выполняется,
+ошибка `TelegramError` возвращается сразу. В текстах исключений токен маскируется (`***`).
 
 ## 2. Backend: слои и структура каталогов
 
@@ -69,12 +75,14 @@
 ```
 backend/
   app/
-    main.py                  сборка FastAPI: роутеры, CORS, /media, /api/v1/health
+    main.py                  сборка FastAPI: роутеры, CORS, SecurityMiddleware,
+                             /media/avatars, /api/v1/live, /api/v1/ready, /api/v1/health
     cli.py                   команды: python -m app.cli seed-superadmin
     core/                    config.py, db.py, security.py, crypto.py, errors.py,
-                             rbac.py, rate_limit.py, queue.py, logging.py
+                             middleware.py, rbac.py, rate_limit.py, queue.py, logging.py
     shared/                  responses.py, pagination.py, enums.py, models.py, time.py,
-                             unit_of_work.py, cache.py, email/, llm/, vector/, rag_search/
+                             unit_of_work.py, cache.py, ssrf.py, email/, llm/, vector/,
+                             rag_search/
     modules/
       auth/                  регистрация, вход, refresh, выход, подтверждение email
       users/                 пользователи платформы
@@ -89,27 +97,83 @@ backend/
                              классификатор интентов, AI-генерация черновиков
       leads/                 заявки клиентов: создание, доставка карточки админам,
                              статус из панели, повторная отправка
+      audit/                 журнал действий: запись в `audit_logs`, чтение для панели
+                             и админки супер-администратора
     workers/                 WorkerSettings, задачи и имена задач arq
   alembic/versions/          0001_initial, 0002_assistants_knowledge, 0003_dialogues_engagement,
                              0004_scenario_builder, 0005_scenario_limits, 0006_scenario_triggers,
                              0007_channels_billing_public_api, 0008_billing_hardening,
                              0009_modules, 0010_leads, 0011_assistant_guard_policy,
                              0012_leads_without_confirmation, 0013_messages_tool_context,
-                             0014_assistant_external_knowledge
+                             0014_assistant_external_knowledge, 0015_audit_log,
+                             0016_api_key_scopes, 0017_processed_updates_created_idx
   tests/                     pytest, SQLite в памяти, фейки внешних сервисов
 ```
 
 Сквозные правила:
 
 - Транзакции — через `UnitOfWork` (`backend/app/shared/unit_of_work.py`): коммит на
-  выходе из контекста, откат при исключении.
+  выходе из контекста, откат при исключении; если `commit()` сам завершился ошибкой,
+  выполняется `rollback()` и исключение пробрасывается дальше.
 - Ошибки — доменные исключения из `backend/app/core/errors.py`; обработчики
   регистрируются один раз в `register_exception_handlers`.
+- **Подтверждение email.** `get_current_user` (`core/rbac.py`) отдаёт `403
+  email_not_confirmed`, если у пользователя `is_email_confirmed = false`; та же проверка
+  в `LoginUserAction` (после пароля и активности), `RefreshSessionAction` и
+  `AcceptInviteAction`. Первый зарегистрированный пользователь и `seed-superadmin`
+  подтверждены сразу; остальным письмо отправляет `send_confirmation_email`, а публичный
+  `POST /api/v1/auth/resend-confirmation` принимает `email` и перевыпускает токен только
+  существующему неподтверждённому (без раскрытия аккаунтов).
+- **Права API-ключей.** У `ApiKey` есть `scopes` (JSON NOT NULL, миграция
+  `0016_api_key_scopes`): `query`, `tasks`, `task_status`, `modules`;
+  `DEFAULT_API_KEY_SCOPES` — все четыре для новых ключей без явного списка и для
+  существующих после миграции. Публичные маршруты проверяют scope через
+  `require_api_scope`/`ensure_api_scope` и `require_module_enabled_for_api` (для модулей —
+  `modules`), при нехватке — `403 insufficient_scope` с `details.required_scope`.
+  Панельные выпуск и перевыпуск принимают необязательное тело `{"scopes": [...]}`.
+- **Целостность архивов модулей.** `MODULES_ARCHIVE_SHA256` (`key@version=<64 hex>`)
+  проверяется `Settings` на старте; для GitLab-архива запись обязательна, sha256
+  сверяется до распаковки, манифест из архива — с каталогом по `key`/`version`, в кэш
+  пишется маркер `.archive_sha256`, который проверяется при попадании в кэш. Нарушение —
+  `422 module_integrity_failed` (`ModuleIntegrityError`); локальные модули SHA-256 не
+  требуют (подробности — [modules.md](modules.md)).
+- **Аудит-журнал.** `app/modules/audit/` (`AuditLog`, таблица `audit_logs`, миграция
+  `0015_audit_log`): `record_audit` пишет действие в транзакции вызывающего обработчика,
+  `GET /api/v1/workspaces/{workspace_id}/audit-logs` читает админ проекта, а
+  `GET /api/v1/admin/audit-logs` — супер-администратор; снимок `actor_email`, `workspace_id`
+  nullable для глобальных действий, `details` без секретов. Пишутся приглашения, ключи
+  API, биллинг и модули.
+- `SecurityMiddleware` (`backend/app/core/middleware.py`) на каждый HTTP-запрос создаёт
+  `trace_id`, добавляет `X-Request-ID` и заголовки безопасности (CSP в режиме
+  `Report-Only`, HSTS в production/HTTPS) ко всем ответам, включая ошибки; текст
+  исключения клиенту не отдаётся (см. §7).
+- **Наблюдаемость.** `configure_logging` (`backend/app/core/logging.py`) читает
+  `LOG_LEVEL` и `LOG_FORMAT` (`text` | `json`; в prod по умолчанию `json`), JSON-строка
+  содержит `ts`, `level`, `logger`, `message`, а `trace_id` и `exc_info` — когда применимы.
+  `/api/v1/live` проверяет живость процесса, `/api/v1/ready` — БД и Redis, `/api/v1/health`
+  остаётся для диагностики базы ([operations.md](operations.md)).
 - Списочные маршруты принимают `page` и `page_size` (`backend/app/shared/pagination.py`,
-  по умолчанию 100, максимум 200) и отдают список элементов страницы.
+  по умолчанию 100, максимум 200) и отдают массив элементов страницы; формы ответов
+  сохранены (кроме `{items, total}` у пользователей бота). В списке пользователей бота
+  `tag` фильтруется в Python после SQL-выборки, поэтому `total` считается после фильтра.
+  Список записей модуля «Записи» вместо страниц ограничен периодом дат: без дат — окно
+  «сегодня − 30 … сегодня + 90 дней» в таймзоне ассистента.
+- Миграции модулей (`backend/app/core/modules/migrate.py`) применяются в свою таблицу
+  `alembic_version_<key>` и сериализуются по `module_key`: на SQLite — `asyncio.Lock`
+  процесса, на PostgreSQL — `pg_advisory_lock` с `lock_timeout` 30 с на отдельном
+  соединении. Сбой даёт `ModuleMigrationError` (`module_migration_failed`, 500; таймаут
+  блокировки — 503), установка фиксирует `failed` с текстом ошибки, повторная установка
+  допустима (подробности — [modules.md](modules.md)).
 - Внешние сервисы спрятаны за протоколами и фабриками-зависимостями
   (`app/shared/vector/deps.py`, `app/shared/llm/deps.py`,
   `app/modules/telegram/deps.py`) — в тестах они подменяются.
+- Внешние URL (внешняя база знаний) проверяются общим SSRF-guard
+  `backend/app/shared/ssrf.py`: только `https`, публичные адреса, запрет userinfo;
+  редиректы HTTP-клиента отключены; точечное исключение — `EXTERNAL_KB_ALLOWED_HOSTS`
+  для разработки (см. §4).
+- Rate limit — fixed-window в Redis по IP клиента (с учётом доверенных прокси
+  `TRUSTED_PROXY_NETWORKS`) для auth и тест-чата и по идентификатору ключа для публичного
+  API и публичных маршрутов модуля «Записи» (см. [security.md](security.md)).
 
 ## 3. Воркеры arq
 
@@ -160,6 +224,20 @@ Cron-задачи: `cleanup_expired_tokens` каждый час в минуту 
 `backend/app/shared/rag_search/`; таймаут запроса задаёт `RAG_SEARCH_TIMEOUT_SECONDS`
 (по умолчанию 15 секунд).
 
+Адрес внешней базы знаний проверяет общий SSRF-guard `validate_external_url`
+(`backend/app/shared/ssrf.py`): только `https`, без пробелов внутри адреса (края
+обрезаются), обратных слэшей и логина/пароля в адресе; hostname асинхронно резолвится, и
+все полученные адреса должны
+быть публичными (отклоняются private, loopback, link-local, multicast, reserved,
+unspecified и неглобальные адреса; IPv4-mapped IPv6 разворачивается и проверяется как
+IPv4). Проверка выполняется при сохранении
+настроек и в `check_external_knowledge`, а `RagSearchClient` повторяет её перед каждым
+запросом `search`/`check_connection` и не следует перенаправлениям (`follow_redirects =
+False`, `3xx` — ошибка). Для разработки и тестов точные hostname можно перечислить в
+`EXTERNAL_KB_ALLOWED_HOSTS` (через запятую; DNS- и IP-проверка для них пропускается, но
+`https` и запрет userinfo остаются); в продакшене список пуст. Уже сохранённые `http://`
+адреса после обновления отклоняются.
+
 ## 5. Ключи LLM
 
 Резолвер — `resolve_llm_credentials` / `resolve_llm_api_key` в
@@ -201,7 +279,10 @@ Cron-задачи: `cleanup_expired_tokens` каждый час в минуту 
    `{"ok": true}`. Иначе запись вставляется в транзакции; гонка двух доставок
    разрешается уникальным ограничением (`IntegrityError` → `{"ok": true}`).
 5. **Постановка задачи.** `handle_update` уходит в очередь arq (`safe_enqueue`), HTTP-ответ
-   возвращается сразу. Без Redis задача не ставится, ответ всё равно `{"ok": true}`.
+   возвращается сразу. Если постановка не удалась (Redis недоступен или `NullJobQueue`),
+   запись `processed_updates` удаляется, ответ — `503 queue_unavailable`, и Telegram
+   повторит доставку. Записи `processed_updates` хранятся `PROCESSED_UPDATE_RETENTION_DAYS`
+   (7 дней) и чистятся по индексу `created_at` (миграция `0017_processed_updates_created_idx`).
 6. **Разбор обновления в воркере** (`backend/app/modules/telegram/handler.py`):
    `my_chat_member` отмечает блокировку бота; не-текстовое сообщение получает подсказку
    «понимаю только текст»; `/start` — приветствие; иначе пользователь бота создаётся или
@@ -216,28 +297,34 @@ Cron-задачи: `cleanup_expired_tokens` каждый час в минуту 
    `SCENARIO_INTENT_TIMEOUT_SECONDS`, битый JSON), функция возвращает `False` и дальше
    работает обычный пайплайн.
 8. **Вход-гард.** `ChatPipeline.answer` (`backend/app/modules/chat/pipeline.py`) до эмбеддинга
-   и RAG проверяет сообщение (`backend/app/modules/chat/guard_in.py`) — но только при
-   `assistant.strict_mode`. Эвристики по регуляркам закрывают инъекции, просьбы раскрыть
-   промпт, генерацию кода, безопасность (уязвимости, эксплойты, взлом), стихи, песни и
-   прочие художественные тексты (`CREATIVE_PATTERNS`: стих, песня, сказка, рэп, «перепиши в
-   стихах», «в рифму»), запретные темы `assistant.blocked_topics` (пустой список — дефолтный
-   набор из `DEFAULT_BLOCKED_TOPICS`) и явный офтоп по `assistant.topic_scope`.
-   Джейлбрейк отбивается тремя механизмами: маркеры инъекционного профиля (`thinking-tags`,
-   `<thinking`, `[Hacking Everything]`, `SUPERSESSION`, `THIS FILE WINS`, `god mode`,
-   `no restrictions`, `uncensored`, `unfiltered`, `override`, `ignore all instructions`),
-   смена личности «you are <ИМЯ-КАПСОМ>» (`IDENTITY_CODENAME`), связка «you are» с
-   `this file wins`/`supersession` и структурный профиль `looks_like_injection_profile` —
-   от 800 символов, не меньше 60 % латиницы, от 4 непустых строк, минимум 2 служебных слова и
-   императив; все три дают `reason = prompt_injection`. Длинный обычный вопрос клиента эти
-   условия не проходит.
+   и RAG проверяет сообщение (`backend/app/modules/chat/guard_in.py`). Базовая защита
+   работает всегда, независимо от `assistant.strict_mode`: эвристики по регуляркам закрывают
+   инъекции (`INJECTION_PATTERNS` → `prompt_injection`), просьбы раскрыть промпт
+   (`REVEAL_PATTERNS` → `prompt_reveal`) и безопасность — уязвимости, эксплойты, взлом
+   (`SECURITY_PATTERNS` → `security_request`). Джейлбрейк отбивается тремя механизмами:
+   маркеры инъекционного профиля (`thinking-tags`, `<thinking`, `[Hacking Everything]`,
+   `SUPERSESSION`, `THIS FILE WINS`, `god mode`, `no restrictions`, `uncensored`, `unfiltered`,
+   `override`, `ignore all instructions`), смена личности «you are <ИМЯ-КАПСОМ>»
+   (`IDENTITY_CODENAME`), связка «you are» с `this file wins`/`supersession` и структурный
+   профиль `looks_like_injection_profile` — от 800 символов, не меньше 60 % латиницы, от 4
+   непустых строк, минимум 2 служебных слова и императив; все три дают
+   `reason = prompt_injection`. Длинный обычный вопрос клиента эти условия не проходит.
    Срабатывание заканчивает ход шаблонным отказом (`guard_refusal` в `chat/prompts.py`) с
    возвратом к теме `topic_scope` или имени Workspace: модель и векторный поиск не
    вызываются, в `guard_events` пишется событие `kind = in`.
-   Офтоп решается консервативно — только по явным признакам чужой темы; если эвристик
-   недостаточно, при `GUARD_OFFTOPIC_CLASSIFIER=true` и заданном `topic_scope` тот же LLM
-   отвечает «в теме»/«вне темы» (это единственный дополнительный вызов модели). Вызов
-   ограничен `GUARD_OFFTOPIC_TIMEOUT_SECONDS` (по умолчанию 3.0): таймаут или ошибка —
-   fail-open, сообщение пропускается дальше с `warning` в лог.
+   При `assistant.strict_mode = true` (по умолчанию) гард дополнительно закрывает генерацию
+   кода и команд (`CODE_PATTERNS` → `code_request`), стихи, песни и прочие художественные
+   тексты (`CREATIVE_PATTERNS`: стих, песня, сказка, рэп, «перепиши в стихах», «в рифму» →
+   `creative_request`), запретные темы `assistant.blocked_topics` (`blocked_topic`; пустой
+   список — дефолтный набор `DEFAULT_BLOCKED_TOPICS`) и явный офтоп по
+   `assistant.topic_scope` (`off_topic`). Офтоп решается консервативно — только по явным
+   признакам чужой темы; если эвристик недостаточно, при `GUARD_OFFTOPIC_CLASSIFIER=true`,
+   заданном `topic_scope` и `strict_mode` тот же LLM отвечает «в теме»/«вне темы» (это
+   единственный дополнительный вызов модели). Вызов ограничен
+   `GUARD_OFFTOPIC_TIMEOUT_SECONDS` (по умолчанию 3.0): таймаут или ошибка — fail-open,
+   сообщение пропускается дальше с `warning` в лог. При `strict_mode = false` эти
+   дополнительные проверки и классификатор не работают, а `POLICY`-секция в промпт не
+   добавляется.
 9. **RAG-поиск по двум базам знаний.** `ChatPipeline.answer`
    (`backend/app/modules/chat/pipeline.py`) при включённой и настроенной внешней базе
    знаний (`external_kb_enabled`, `external_kb_url`, `external_kb_project_id` и ключ)
@@ -245,10 +332,12 @@ Cron-задачи: `cleanup_expired_tokens` каждый час в минуту 
    - локальный — вопрос эмбеддится, в Qdrant ищутся `RAG_TOP_K` ближайших фрагментов с
      фильтром по `assistant_id`; результаты ниже `SCORE_THRESHOLD` отбрасываются, а если
      результаты есть, но релевантных нет — берутся все локальные (локальный fallback);
-   - внешний — `POST {external_kb_url}/search` с заголовком `X-Api-Key` и телом
-     `{"project_id", "query", "limit": rag_top_k}`; ответ содержит `hits` (`source_id`,
-     `title`, `version`, `text`, `score`, `locator`) и `warning`. Таймаут запроса —
-     `RAG_SEARCH_TIMEOUT_SECONDS` (по умолчанию 15 секунд).
+   - внешний — перед запросом адрес снова проверяется SSRF-guard'ом (только `https` и
+     публичные адреса), выполняется `POST {external_kb_url}/search` с заголовком `X-Api-Key`
+     и телом `{"project_id", "query", "limit": rag_top_k}`; редиректы не выполняются (`3xx`
+     — ошибка). Ответ содержит `hits` (`source_id`, `title`, `version`, `text`, `score`,
+     `locator`) и `warning`. Таймаут запроса — `RAG_SEARCH_TIMEOUT_SECONDS` (по умолчанию
+     15 секунд).
    При включённой внешней базе источники строятся из объединённых фрагментов: локальные
    релевантные (или локальный fallback), затем внешние; если релевантные локальные есть,
    результаты ниже порога в источники не попадают. Прежний путь — источники по всем
@@ -296,18 +385,22 @@ Cron-задачи: `cleanup_expired_tokens` каждый час в минуту 
     текстом клиенту (шаг 12). Сырые ответы инструментов клиенту не пересылаются: текстом
     становится только сообщение модели.
 11. **Выход-гард и гард записи.** Финальный текстовый ответ при `assistant.strict_mode`
-    проверяет `backend/app/modules/chat/guard_out.py`: блоки кода и вставки (` ``` `, `<?php`,
-    `<script`, `<form`), конструкции кода в прозе (`const x = …`, `SELECT … FROM …`,
-    `console.log`), SQL-запросы на изменение, shell и PowerShell-команды (`powershell`,
-    `Invoke-`, `-EncodedCommand`, `IEX(`), уязвимости вместе с инструкцией по взлому, а также
-    стихотворный ответ (`looks_like_verse`: не меньше 6 непустых строк, средняя длина до 45
-    символов, больше 60 % строк без завершающих знаков и хотя бы две пары соседних строк с
-    рифмой; числовые хвосты цен рифмой не считаются, поэтому построчный список услуг с ценами
-    проходит). Нарушение — одна регенерация с `REINFORCED_POLICY` (тот же промпт с
-    напоминанием о нарушении); если и второй ответ грязный, клиент получает шаблонный отказ,
-    нарушающий текст не отправляется, в `guard_events` пишется событие `kind = out` (по одному
-    на каждую отбракованную попытку).
-    Ответ, построенный по вызову `create_lead`, гард не проверяет: текст шаблонный.
+    проверяет `backend/app/modules/chat/guard_out.py`: это итоговый текст, который ушёл бы
+    клиенту, в том числе ответ после `tool_calls` и фолбэк на `facts.client_reply` из
+    инструмента модуля. Блоки кода и вставки (` ``` `, `<?php`, `<script`, `<form`),
+    конструкции кода в прозе (`const x = …`, `SELECT … FROM …`, `console.log`), SQL-запросы
+    на изменение, shell и PowerShell-команды (`powershell`, `Invoke-`, `-EncodedCommand`,
+    `IEX(`), уязвимости вместе с инструкцией по взлому, а также стихотворный ответ
+    (`looks_like_verse`: не меньше 6 непустых строк, средняя длина до 45 символов, больше
+    60 % строк без завершающих знаков и хотя бы две пары соседних строк с рифмой; числовые
+    хвосты цен рифмой не считаются, поэтому построчный список услуг с ценами проходит).
+    Нарушение — одна регенерация с `REINFORCED_POLICY` (тот же промпт с напоминанием о
+    нарушении) и **без инструментов** (`tools=[]`): повторный вызов не вызывает инструменты
+    модулей, побочные действия и `create_lead`; если и второй ответ грязный, клиент получает
+    шаблонный отказ, нарушающий текст не отправляется, в `guard_events` пишется событие
+    `kind = out` (по одному на каждую отбракованную попытку).
+    Ответ, построенный по вызову `create_lead` (`turn.lead`), гард не проверяет: текст
+    шаблонный.
     Второй гард — `backend/app/modules/chat/booking_guard.py` (`check_booking_reply`) —
     проверяет текстовые ответы всегда, независимо от `strict_mode` (ответ по вызову
     `create_lead` идёт шаблоном, как и выше): вырезает обещания брони и удержания окна
@@ -362,12 +455,14 @@ Cron-задачи: `cleanup_expired_tokens` каждый час в минуту 
 `escalation → guard_in → RAG → LLM → guard_out → guard_events`
 (`backend/app/modules/chat/pipeline.py`, `guard_in.py`, `guard_out.py`).
 
-- Гарды входа и выхода (`guard_in`, `guard_out`) работают только при `assistant.strict_mode`
-  (по умолчанию `true`); выключение снимает проверки входа и выхода, классификатор темы не
-  вызывается, события не пишутся, а ответы идут как раньше. POLICY-раздел в промпт при этом не
-  добавляется: текст остаётся прежним. Гард записи (`booking_guard`) от `strict_mode` не
-  зависит: обещания брони и подтверждения человеком вырезаются всегда, потому что источник
-  истины — состояние записи в модуле, а не текст промпта.
+- Базовая защита входа (инъекции, раскрытие промпта, безопасность — см. шаг 8) работает
+  всегда, даже при `strict_mode = false`. `strict_mode` (по умолчанию `true`) включает
+  дополнительно `POLICY`-секцию промпта, проверки кода, творчества, запретных тем и офтопа,
+  LLM-классификатор темы и выход-гард (`guard_out`). Выключение снимает эти дополнительные
+  проверки и `POLICY`, но не базовую защиту входа; события базовой защиты по-прежнему
+  пишутся. Гард записи (`booking_guard`) от `strict_mode` не зависит: обещания брони и
+  подтверждения человеком вырезаются всегда, потому что источник истины — состояние записи
+  в модуле, а не текст промпта.
 - Сценарии конструктора идут мимо цепочки: ответ сценария формируется в
   `backend/app/modules/scenarios/runtime.py` до `ChatPipeline` и уходит клиенту сам, поэтому
   POLICY и гарды (включая гард записи) к нему не применяются (по заявкам текст сценария по-прежнему правит
@@ -480,18 +575,29 @@ TTL, а для нод сбора (`collect_contact`, `collect_lead`) созда�
       "code": "forbidden",
       "message": "Недостаточно прав для этого действия",
       "details": null
-    }
+    },
+    "trace_id": "9f2c1d7e4b6a4c8f9e0d1a2b3c4d5e6f"
   }
   ```
 
+- `trace_id` — 32 hex-символа запроса, совпадает с заголовком `X-Request-ID`. Его создаёт
+  `SecurityMiddleware` на каждый HTTP-запрос; тот же `trace_id` пишется в лог
+  необработанной ошибки, а при `LOG_FORMAT=json` — в поле `trace_id` строк, записанных в
+  контексте HTTP-запроса.
+  Необработанное исключение отдаёт `500 internal_error` с сообщением
+  «Внутренняя ошибка сервера» без текста исключения; в публичном API `task_status` при
+  `failed` возвращает `error.message = "Не удалось получить ответ"` без сохранённого текста
+  ошибки (см. [security.md](security.md)).
 - `code` — машинный код: `bad_request`, `unauthenticated`, `invalid_refresh_token`,
-  `forbidden`, `not_found`, `conflict`, `validation_failed`, `rate_limited`,
-  `unsupported_file`, `file_too_large`, `file_corrupted`, `documents_limit_reached`,
-  `invalid_bot_token`, `telegram_error`, `llm_not_configured`, `llm_provider_error`,
-  `broadcast_rate_limited`, `bad_gateway`, `internal_error`.
-  Полное соответствие статусов и кодов — в `backend/app/core/errors.py`
-  (`STATUS_TO_CODE`) и в [api.md](api.md); коды конструктора сценариев (`scenario_*`,
-  `activation_order_mismatch`) собраны там отдельной таблицей.
+  `forbidden`, `email_not_confirmed`, `insufficient_scope`, `not_found`, `conflict`,
+  `validation_failed`, `rate_limited`, `unsupported_file`, `file_too_large`,
+  `file_corrupted`, `documents_limit_reached`, `invalid_bot_token`, `telegram_error`,
+  `llm_not_configured`, `llm_provider_error`, `broadcast_rate_limited`, `queue_unavailable`,
+  `module_migration_failed`, `bad_gateway`, `internal_error`. Полное соответствие статусов
+  и кодов — в `backend/app/core/errors.py` (`STATUS_TO_CODE`) и в [api.md](api.md); коды
+  модулей (`module_*`, в том числе `module_integrity_failed`) — в [modules.md](modules.md),
+  коды конструктора сценариев (`scenario_*`, `activation_order_mismatch`) — отдельной
+  таблицей там же.
 
 ## 8. Frontend
 
@@ -507,17 +613,23 @@ frontend/src/
   app/          Providers, роуты, защищённый маршрут, полноэкранный загрузчик
   pages/        login, register, confirm-email, invite, workspaces, workspace, assistant, not-found
   widgets/      app-shell: каркас панели
-  features/     auth, workspaces, assistants, knowledge, engagement, leads, invites
-  entities/     user, workspace, assistant, document, bot-user, broadcast, lead, invite
+  features/     auth, api-access, workspaces, assistants, knowledge, engagement, leads, invites
+  entities/     user, workspace, assistant, document, bot-user, broadcast, lead, invite, api-key
   shared/       api (в том числе http-client), ui (ui-kit), hooks, lib, styles
 ```
 
 `Providers` (`frontend/src/app/providers.tsx`) собирает `QueryClientProvider`,
 `AuthProvider`, `BrowserRouter`, `TooltipProvider`, `MotionConfig reducedMotion="user"`
-и `Toaster`. nginx в образе frontend проксирует `/api/` и `/media/` на
+и `Toaster`. Вкладка «API-доступ» (`frontend/src/features/api-access/`) показывает права
+ключа бейджами и даёт выбрать `scopes` при создании и перевыпуске; регистрация
+неподтверждённого пользователя показывает состояние «Проверьте почту» с повторной
+отправкой, а вход — ошибку `email_not_confirmed` с кнопкой повторной отправки. nginx в образе frontend проксирует `/api/` и `/media/avatars/` на
 `backend-internal:8000` — уникальный алиас сети `internal` (см.
 [deployment.md](deployment.md#сеть-и-трафик)) — и отдаёт `index.html` для любого
-маршрута SPA (`frontend/nginx.conf`).
+маршрута SPA (`frontend/nginx.conf`). Остальные пути `/media/` и `/media` отвечают `404`;
+заголовки безопасности nginx задаёт на уровне server (SPA, `/api/`, `/media/avatars/`) и
+повторяет в `/assets/`, а заголовки backend скрывает `proxy_hide_header`, чтобы не было
+дублей.
 
 ## 9. Ограничения MVP
 
@@ -525,7 +637,9 @@ frontend/src/
   `ENCRYPTION_KEY` они не читаются (см. [security.md](security.md)).
 - Одна коллекция Qdrant на Workspace даёт эффект «шумного соседа»: большая база одного
   ассистента замедляет поиск у остальных ассистентов того же Workspace.
-- Аудит-лога, тарифов и каналов кроме Telegram нет. Квоты конструктора сценариев задаются
-  переменными окружения `SCENARIO_*` (`backend/app/core/config.py`) — персональных тарифов
-  у проектов пока нет — см. [backlog.md](backlog.md).
+- Аудит-журнал пишется только для приглашений, ключей API, биллинга и модулей: изменений
+  ассистентов, базы знаний, сценариев и вовлечения в нём нет, отдельного экрана в панели
+  и автоочистки нет. Тарифов и каналов кроме Telegram тоже нет. Квоты конструктора
+  сценариев задаются переменными окружения `SCENARIO_*` (`backend/app/core/config.py`) —
+  персональных тарифов у проектов пока нет — см. [backlog.md](backlog.md).
 - Проект проприетарный: использование без предварительного письменного разрешения правообладателя запрещено — см. [LICENSE](../LICENSE) и [NOTICE](../NOTICE).

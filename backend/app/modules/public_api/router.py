@@ -2,27 +2,33 @@
 
 Авторизация — ключ ассистента в заголовке `Authorization: Bearer`. Коды ошибок:
 400 (некорректный запрос), 401 (неверный или отозванный ключ), 402 (баланс исчерпан),
-403 (ключ выдан другому ассистенту или публичный API ассистента выключен),
+403 (ключ выдан другому ассистенту, публичный API ассистента выключен или у ключа нет нужного
+права),
 404 (задача не найдена или истёк её TTL), 429 (превышен лимит запросов по ключу).
 """
 
-from typing import Annotated
+from typing import Annotated, Any
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, status
 
 from app.core.config import get_settings
-from app.core.errors import QueueUnavailableError, RateLimitedError
+from app.core.errors import QueueUnavailableError
 from app.core.queue import JobQueue, get_job_queue, safe_enqueue
+from app.core.rate_limit import (
+    PUBLIC_API_RATE_LIMIT_WINDOW_SECONDS,
+    enforce_api_key_rate_limit,
+)
 from app.core.rbac import SessionDep
 from app.modules.orchestrator.dto import AssistantReplyDTO, build_reply_dto
 from app.modules.public_api import service
-from app.modules.public_api.keys import ApiIdentity, ApiIdentityDep
+from app.modules.public_api.keys import ApiIdentity, ApiIdentityDep, require_api_scope
 from app.modules.public_api.schemas import (
     PublicQueryRequest,
     PublicTaskAccepted,
     PublicTaskStatus,
 )
+from app.modules.public_api.scopes import SCOPE_QUERY, SCOPE_TASK_STATUS, SCOPE_TASKS
 from app.shared.cache import Cache, CacheDep
 from app.shared.enums import RequestStatus
 from app.shared.llm.deps import ChatClientFactoryDep, EmbedderFactoryDep
@@ -37,16 +43,18 @@ router = APIRouter(prefix="/api/v1/public", tags=["assistant-public-api"])
 VectorStoreDep = Annotated[VectorStore, Depends(get_vector_store)]
 JobQueueDep = Annotated[JobQueue, Depends(get_job_queue)]
 
-RATE_LIMIT_WINDOW_SECONDS = 60
 # Опрос статуса задачи идёт чаще самого запроса: запас в 10 раз по тому же окну.
 TASK_STATUS_LIMIT_FACTOR = 10
 
-ERROR_RESPONSES = {
+ERROR_RESPONSES: dict[int | str, dict[str, Any]] = {
     401: {"model": ErrorResponse, "description": "Неверный или отозванный ключ"},
     402: {"model": ErrorResponse, "description": "Баланс аккаунта исчерпан"},
     403: {
         "model": ErrorResponse,
-        "description": "Ключ выдан другому ассистенту или публичный API ассистента выключен",
+        "description": (
+            "Ключ выдан другому ассистенту, публичный API ассистента выключен "
+            "или у ключа нет нужного права"
+        ),
     },
     429: {"model": ErrorResponse, "description": "Превышен лимит запросов по ключу"},
 }
@@ -61,11 +69,13 @@ async def enforce_rate_limit(
     cache: Cache, identity: ApiIdentity, *, action: str, limit: int
 ) -> None:
     """Тот же fixed-window, что у auth и workspaces, но ключ — идентификатор ключа API."""
-    if not get_settings().rate_limit_enabled or limit <= 0:
-        return
-    key = f"rate:public_api:{action}:{identity.api_key.id}"
-    if await cache.incr(key, RATE_LIMIT_WINDOW_SECONDS) > limit:
-        raise RateLimitedError(details={"retry_after": RATE_LIMIT_WINDOW_SECONDS, "limit": limit})
+    await enforce_api_key_rate_limit(
+        cache,
+        api_key_id=identity.api_key.id,
+        action=action,
+        limit=limit,
+        window_seconds=PUBLIC_API_RATE_LIMIT_WINDOW_SECONDS,
+    )
 
 
 @router.post(
@@ -73,6 +83,7 @@ async def enforce_rate_limit(
     response_model=AssistantReplyDTO,
     summary="Синхронный запрос к ассистенту",
     responses=ERROR_RESPONSES,
+    dependencies=[Depends(require_api_scope(SCOPE_QUERY))],
 )
 async def query_assistant(
     payload: PublicQueryRequest,
@@ -115,6 +126,7 @@ async def query_assistant(
     status_code=status.HTTP_202_ACCEPTED,
     summary="Асинхронный запрос: создать задачу",
     responses=ERROR_RESPONSES,
+    dependencies=[Depends(require_api_scope(SCOPE_TASKS))],
 )
 async def create_task(
     payload: PublicQueryRequest,
@@ -141,6 +153,7 @@ async def create_task(
     "/assistant/tasks/{task_id}",
     response_model=PublicTaskStatus,
     summary="Статус и результат задачи",
+    dependencies=[Depends(require_api_scope(SCOPE_TASK_STATUS))],
     responses={
         403: ERROR_RESPONSES[403],
         404: {"model": ErrorResponse, "description": "Задача не найдена или истёк её TTL"},

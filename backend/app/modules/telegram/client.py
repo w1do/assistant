@@ -2,8 +2,9 @@
 
 import asyncio
 import logging
+import random
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Protocol
 
 import httpx
 
@@ -20,7 +21,8 @@ logger = logging.getLogger(__name__)
 RETRYABLE_STATUSES = {429, 500, 502, 503, 504}
 MAX_ATTEMPTS = 3
 DEFAULT_RETRY_SECONDS = 1.0
-MAX_RETRY_SECONDS = 5.0
+MAX_RETRY_SECONDS = 30.0
+RETRY_BACKOFF_JITTER = 0.5
 # Потолок скачивания: чек или скриншот укладываются, а бот не тянет гигабайты.
 DEFAULT_MAX_FILE_BYTES = 10 * 1024 * 1024
 PARSE_ENTITIES_MARKER = "can't parse entities"
@@ -43,11 +45,85 @@ class WebhookInfo:
     allowed_updates: list[str] | None
 
 
+class TelegramClientProtocol(Protocol):
+    """Интерфейс клиента Bot API: подменяется в зависимостях и тестах."""
+
+    async def get_me(self) -> BotInfo: ...
+
+    async def set_webhook(
+        self,
+        url: str,
+        *,
+        secret_token: str,
+        allowed_updates: list[str] | None = None,
+    ) -> bool: ...
+
+    async def delete_webhook(self) -> bool: ...
+
+    async def get_webhook_info(self) -> WebhookInfo: ...
+
+    async def send_message(
+        self,
+        chat_id: int,
+        text: str,
+        *,
+        reply_markup: dict[str, Any] | None = None,
+    ) -> dict[str, Any]: ...
+
+    async def edit_message_text(
+        self,
+        chat_id: int,
+        message_id: int,
+        text: str,
+        *,
+        reply_markup: dict[str, Any] | None = None,
+    ) -> dict[str, Any]: ...
+
+    async def edit_message_reply_markup(
+        self, chat_id: int, message_id: int, *, reply_markup: dict[str, Any] | None = None
+    ) -> dict[str, Any]: ...
+
+    async def answer_callback_query(
+        self, callback_query_id: str, text: str | None = None
+    ) -> dict[str, Any]: ...
+
+    async def send_chat_action(self, chat_id: int, action: str = "typing") -> dict[str, Any]: ...
+
+    async def get_file(self, file_id: str) -> dict[str, Any]: ...
+
+    async def download_file(
+        self, file_path: str, *, max_bytes: int = DEFAULT_MAX_FILE_BYTES
+    ) -> bytes: ...
+
+    async def send_photo(
+        self,
+        chat_id: int,
+        photo: str,
+        *,
+        caption: str | None = None,
+        reply_markup: dict[str, Any] | None = None,
+    ) -> dict[str, Any]: ...
+
+    async def send_document(
+        self,
+        chat_id: int,
+        document: str,
+        *,
+        caption: str | None = None,
+        reply_markup: dict[str, Any] | None = None,
+    ) -> dict[str, Any]: ...
+
+
 def _to_int(value: Any) -> int | None:
     try:
         return int(value)
     except (TypeError, ValueError):
         return None
+
+
+def _backoff_delay(attempt: int) -> float:
+    base = min(DEFAULT_RETRY_SECONDS * 2 ** (attempt - 1), MAX_RETRY_SECONDS)
+    return base + random.uniform(0.0, base * RETRY_BACKOFF_JITTER)
 
 
 class TelegramClient:
@@ -77,27 +153,43 @@ class TelegramClient:
         async with httpx.AsyncClient(timeout=self._timeout) as client:
             return await client.post(self._url(method), json=payload)
 
+    def _redact(self, text: str) -> str:
+        if not self._token:
+            return text
+        return text.replace(self._token, "***")
+
     async def _call(self, method: str, payload: dict[str, Any] | None = None) -> Any:
         body = payload or {}
         for attempt in range(1, MAX_ATTEMPTS + 1):
             try:
                 response = await self._send(method, body)
-            except httpx.HTTPError:
+            except httpx.InvalidURL:
+                logger.warning("Telegram API: некорректный адрес метода %s", method)
+                raise TelegramError() from None
+            except (httpx.HTTPError, httpx.StreamError):
                 logger.warning("Telegram API: сетевая ошибка в методе %s", method)
                 if attempt == MAX_ATTEMPTS:
                     raise TelegramError() from None
-                await asyncio.sleep(DEFAULT_RETRY_SECONDS)
+                await asyncio.sleep(_backoff_delay(attempt))
                 continue
 
             data = self._parse(response)
             if response.status_code == 200 and data.get("ok", False):
                 return data.get("result")
 
-            description = str(data.get("description", ""))
+            description = self._redact(str(data.get("description", "")))
             if "unauthorized" in description.lower():
                 raise InvalidBotTokenError() from None
             if response.status_code in RETRYABLE_STATUSES and attempt < MAX_ATTEMPTS:
                 delay = self._retry_delay(response, data)
+                if delay is None:
+                    logger.warning(
+                        "Telegram API: %s, ожидание дольше %d с, повтор метода %s отменён",
+                        response.status_code,
+                        int(MAX_RETRY_SECONDS),
+                        method,
+                    )
+                    raise TelegramError(description[:300] or None) from None
                 logger.warning(
                     "Telegram API: %s, повтор метода %s через %.1f с",
                     response.status_code,
@@ -121,18 +213,22 @@ class TelegramClient:
         return data if isinstance(data, dict) else {}
 
     @staticmethod
-    def _retry_delay(response: httpx.Response, data: dict[str, Any]) -> float:
+    def _retry_delay(response: httpx.Response, data: dict[str, Any]) -> float | None:
         raw: Any = None
         parameters = data.get("parameters")
         if isinstance(parameters, dict):
             raw = parameters.get("retry_after")
         if raw is None:
             raw = response.headers.get("Retry-After")
+        if raw is None:
+            return DEFAULT_RETRY_SECONDS
         try:
             delay = float(raw)
         except (TypeError, ValueError):
-            delay = DEFAULT_RETRY_SECONDS
-        return max(0.0, min(delay, MAX_RETRY_SECONDS))
+            return DEFAULT_RETRY_SECONDS
+        if delay > MAX_RETRY_SECONDS:
+            return None
+        return max(0.0, delay)
 
     async def get_me(self) -> BotInfo:
         result = await self._call("getMe")
@@ -301,11 +397,14 @@ class TelegramClient:
                 else:
                     async with httpx.AsyncClient(timeout=self._timeout) as client:
                         response = await client.get(url)
-            except httpx.HTTPError:
+            except httpx.InvalidURL:
+                logger.warning("Telegram API: некорректный адрес скачивания файла")
+                raise TelegramError() from None
+            except (httpx.HTTPError, httpx.StreamError):
                 logger.warning("Telegram API: сетевая ошибка при скачивании файла")
                 if attempt == MAX_ATTEMPTS:
                     raise TelegramError() from None
-                await asyncio.sleep(DEFAULT_RETRY_SECONDS)
+                await asyncio.sleep(_backoff_delay(attempt))
                 continue
 
             if response.status_code == 200:
@@ -315,11 +414,19 @@ class TelegramClient:
                 return content
 
             data = self._parse(response)
-            description = str(data.get("description", ""))
+            description = self._redact(str(data.get("description", "")))
             if "unauthorized" in description.lower():
                 raise InvalidBotTokenError() from None
             if response.status_code in RETRYABLE_STATUSES and attempt < MAX_ATTEMPTS:
                 delay = self._retry_delay(response, data)
+                if delay is None:
+                    logger.warning(
+                        "Telegram API: скачивание файла, статус %s, ожидание дольше %d с,"
+                        " повтор отменён",
+                        response.status_code,
+                        int(MAX_RETRY_SECONDS),
+                    )
+                    raise TelegramError(description[:300] or None) from None
                 logger.warning(
                     "Telegram API: скачивание файла, статус %s, повтор через %.1f с",
                     response.status_code,

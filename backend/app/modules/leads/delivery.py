@@ -16,7 +16,7 @@ from app.core.crypto import get_cipher
 from app.core.errors import TelegramError
 from app.modules.assistants.models import Assistant
 from app.modules.leads.models import Lead
-from app.modules.telegram.client import TelegramClient
+from app.modules.telegram.client import TelegramClientProtocol
 from app.modules.telegram.deps import BotClientFactory, TelegramClientFactory
 from app.shared.enums import Channel, LeadDeliveryStatus, LeadSource
 from app.shared.time import utcnow
@@ -61,7 +61,7 @@ def default_factory() -> TelegramClientFactory:
 
 def client_for(
     assistant: Assistant, factory: TelegramClientFactory | None = None
-) -> TelegramClient | None:
+) -> TelegramClientProtocol | None:
     """Клиент бота ассистента; без токена отправлять некому — `None`."""
     token = get_cipher().decrypt_or_none(assistant.bot_token_encrypted)
     if not token:

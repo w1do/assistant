@@ -15,7 +15,7 @@ from app.core.errors import (
     ScenarioReadOnlyError,
 )
 from app.modules.scenarios import repository
-from app.modules.scenarios.models import Scenario, ScenarioActivation
+from app.modules.scenarios.models import Scenario, ScenarioActivation, ScenarioVersion
 from app.modules.scenarios.schemas import (
     ScenarioActivationRead,
     ScenarioCreate,
@@ -138,7 +138,9 @@ async def list_scenarios(
     settings: Settings | None = None,
 ) -> Page[ScenarioRead]:
     await sync_read_only(session, workspace_id=workspace_id, settings=settings)
-    page = await paginate(session, repository.scenarios_stmt(workspace_id, status), params)
+    page: Page[Scenario] = await paginate(
+        session, repository.scenarios_stmt(workspace_id, status), params
+    )
     return Page(
         items=[scenario_read(scenario) for scenario in page.items],
         total=page.total,
@@ -219,6 +221,7 @@ async def publish_scenario(session: AsyncSession, scenario: Scenario, *, user: U
     issues = validate_graph(draft)
     if issues:
         raise ScenarioInvalidError(details=[issue.model_dump() for issue in issues])
+    assert draft is not None
     version_number = await repository.next_version_number(session, scenario.id)
     async with UnitOfWork(session):
         await repository.create_version(
@@ -253,16 +256,29 @@ async def rollback_scenario(
     return scenario
 
 
-async def list_versions(session: AsyncSession, scenario: Scenario) -> list[ScenarioVersionRead]:
-    result = await session.scalars(repository.versions_stmt(scenario.id))
-    return [version_read(version) for version in result.all()]
+async def list_versions(
+    session: AsyncSession, scenario: Scenario, params: PageParams
+) -> Page[ScenarioVersionRead]:
+    page: Page[ScenarioVersion] = await paginate(
+        session, repository.versions_stmt(scenario.id), params
+    )
+    return Page(
+        items=[version_read(version) for version in page.items],
+        total=page.total,
+        page=page.page,
+        page_size=page.page_size,
+    )
 
 
 async def list_activations(
-    session: AsyncSession, *, workspace_id: UUID, assistant_id: UUID
+    session: AsyncSession,
+    *,
+    workspace_id: UUID,
+    assistant_id: UUID,
+    params: PageParams | None = None,
 ) -> list[ScenarioActivationRead]:
     rows = await repository.list_activations(
-        session, workspace_id=workspace_id, assistant_id=assistant_id
+        session, workspace_id=workspace_id, assistant_id=assistant_id, params=params
     )
     return [activation_read(activation, scenario) for activation, scenario in rows]
 

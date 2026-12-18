@@ -5,6 +5,11 @@ import { useAuth } from './auth-context'
 import { confirmEmail, login, register, resendConfirmation, type LoginPayload } from './api'
 import type { RegisterFormValues } from './schemas'
 
+export interface RegisterResult {
+  email: string
+  requiresEmailConfirmation: boolean
+}
+
 export function useLogin() {
   const { signIn } = useAuth()
 
@@ -18,20 +23,27 @@ export function useRegister() {
   const { signIn } = useAuth()
 
   return useMutation({
-    mutationFn: async (values: RegisterFormValues) => {
-      await register({
+    mutationFn: async (values: RegisterFormValues): Promise<RegisterResult> => {
+      const user = await register({
         email: values.email,
         password: values.password,
         fullName: values.fullName,
       })
 
-      return login({
-        email: values.email,
-        password: values.password,
-        rememberMe: false,
-      })
+      if (user.isEmailConfirmed) {
+        const session = await login({
+          email: values.email,
+          password: values.password,
+          rememberMe: false,
+        })
+        signIn(session.accessToken, session.user)
+      }
+
+      return {
+        email: user.email,
+        requiresEmailConfirmation: !user.isEmailConfirmed,
+      }
     },
-    onSuccess: ({ accessToken, user }) => signIn(accessToken, user),
   })
 }
 
@@ -53,6 +65,6 @@ export function useConfirmEmail() {
 
 export function useResendConfirmation() {
   return useMutation({
-    mutationFn: () => resendConfirmation(),
+    mutationFn: (email: string) => resendConfirmation(email),
   })
 }

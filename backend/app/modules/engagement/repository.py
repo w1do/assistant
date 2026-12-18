@@ -3,11 +3,12 @@
 from datetime import datetime
 from uuid import UUID
 
-from sqlalchemy import delete, func, or_, select
+from sqlalchemy import ColumnElement, delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.engagement.models import BotUser, Broadcast, BroadcastRecipient
 from app.shared.enums import BroadcastRecipientStatus, BroadcastStatus
+from app.shared.pagination import Page, PageParams, paginate
 
 
 async def get_bot_user(
@@ -39,10 +40,11 @@ async def create_bot_user(session: AsyncSession, **fields) -> BotUser:
 async def list_bot_users(
     session: AsyncSession,
     assistant_id: UUID,
+    params: PageParams,
     *,
     tag: str | None = None,
     search: str | None = None,
-) -> list[BotUser]:
+) -> Page[BotUser]:
     """Список пользователей; тег фильтруется в Python (JSON-массивы в SQLite и PG)."""
     stmt = (
         select(BotUser)
@@ -51,7 +53,7 @@ async def list_bot_users(
     )
     if search:
         pattern = f"%{search.strip().lower()}%"
-        conditions = [
+        conditions: list[ColumnElement[bool]] = [
             func.lower(BotUser.username).like(pattern),
             func.lower(BotUser.first_name).like(pattern),
             func.lower(BotUser.last_name).like(pattern),
@@ -59,11 +61,18 @@ async def list_bot_users(
         if search.strip().isdigit():
             conditions.append(BotUser.telegram_user_id == int(search.strip()))
         stmt = stmt.where(or_(*conditions))
+    if tag is None:
+        return await paginate(session, stmt, params)
     rows = list((await session.scalars(stmt)).all())
-    if tag:
-        normalized = tag.strip().lower()
-        rows = [bot_user for bot_user in rows if normalized in _all_tags(bot_user)]
-    return rows
+    normalized = tag.strip().lower()
+    rows = [bot_user for bot_user in rows if normalized in _all_tags(bot_user)]
+    start = params.offset
+    return Page(
+        items=rows[start : start + params.page_size],
+        total=len(rows),
+        page=params.page,
+        page_size=params.page_size,
+    )
 
 
 def _all_tags(bot_user: BotUser) -> set[str]:
@@ -88,21 +97,19 @@ async def collect_tags(session: AsyncSession, assistant_id: UUID) -> list[tuple[
 async def tags_for_broadcast(
     session: AsyncSession, assistant_id: UUID, tag: str | None
 ) -> list[BotUser]:
+    rows = list(
+        (
+            await session.scalars(
+                select(BotUser)
+                .where(BotUser.assistant_id == assistant_id)
+                .order_by(BotUser.first_seen_at.asc())
+            )
+        ).all()
+    )
     if tag is None:
-        return list(
-            (
-                await session.scalars(
-                    select(BotUser)
-                    .where(BotUser.assistant_id == assistant_id)
-                    .order_by(BotUser.first_seen_at.asc())
-                )
-            ).all()
-        )
-    return [
-        bot_user
-        for bot_user in await list_bot_users(session, assistant_id)
-        if tag.strip().lower() in _all_tags(bot_user)
-    ]
+        return rows
+    normalized = tag.strip().lower()
+    return [bot_user for bot_user in rows if normalized in _all_tags(bot_user)]
 
 
 def broadcasts_stmt(assistant_id: UUID):

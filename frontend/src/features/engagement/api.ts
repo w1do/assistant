@@ -1,17 +1,17 @@
-import { mapBotUserMessage, mapBotUserPage, mapBotUserTag } from '@/entities/bot-user'
-import type {
-  BotUser,
-  BotUserMessage,
-  BotUserPage,
-  BotUserTag,
-} from '@/entities/bot-user'
 import {
   mapBotUser,
+  mapBotUserMessage,
+  mapBotUserPage,
+  mapBotUserTag,
+  type BotUser,
   type BotUserDto,
   type BotUserListDto,
+  type BotUserMessage,
   type BotUserMessageDto,
+  type BotUserPage,
+  type BotUserTag,
   type BotUserTagDto,
-} from '@/entities/bot-user/mappers'
+} from '@/entities/bot-user'
 import { mapBroadcast, type BroadcastDto } from '@/entities/broadcast'
 import type { Broadcast } from '@/entities/broadcast'
 import { endpoints } from '@/shared/api/endpoints'

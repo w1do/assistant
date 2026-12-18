@@ -8,9 +8,11 @@
 guard'ами. Два сбоя инструментов подряд — повод эскалировать администратору: клиент
 получает честный текст по фактическому состоянию, а не обещание записи.
 
-Строгий режим ассистента (`strict_mode`) закрывает код, безопасность, инъекции и
-офтоп до вызова модели (`guard_in.py`), а ответ проверяется выход-гардом
-(`guard_out.py`): одна регенерация с усиленной политикой, дальше шаблонный отказ.
+Базовая защита от инъекций, раскрытия промпта и запросов про безопасность
+работает всегда (`guard_in.py`); строгий режим ассистента (`strict_mode`)
+дополнительно закрывает код, творчество, запретные темы и офтоп до вызова
+модели, а итоговый текст ответа проверяется выход-гардом (`guard_out.py`): одна
+регенерация с усиленной политикой, дальше шаблонный отказ.
 """
 
 import asyncio
@@ -368,40 +370,6 @@ class ChatPipeline:
             channel=channel,
         )
         result = turn.result
-        if assistant.strict_mode and not result.tool_calls:
-            result, refusal = await self._guard_outbound(
-                assistant=assistant,
-                chat=chat,
-                messages=messages,
-                result=result,
-                model=credentials.chat_model,
-                lead_tool=lead_tool,
-                tools=tools,
-                topic=topic,
-                fallback=fallback,
-                module_hints=module_hints,
-                context_chunks=context_chunks,
-                tool_context=history_tool_context,
-            )
-            if refusal is not None:
-                return ChatAnswer(answer=refusal, sources=[], fallback=fallback)
-            # Регенерация могла снова позвать ядровой инструмент: заявка обрабатывается так же.
-            lead_call = next(
-                (call for call in result.tool_calls if call.name == LEAD_TOOL_NAME), None
-            )
-            if turn.lead is None and lead_call is not None:
-                turn = ToolTurn(
-                    result=result,
-                    lead=await self._create_lead(
-                        assistant=assistant,
-                        arguments=lead_call.arguments,
-                        conversation_id=conversation_id,
-                        bot_user_id=bot_user_id,
-                        external_user_id=external_user_id,
-                        channel=channel,
-                    ),
-                    facts=turn.facts,
-                )
         if turn.lead is not None:
             return replace(turn.lead, sources=sources, fallback=fallback)
 
@@ -410,6 +378,23 @@ class ChatPipeline:
             or (turn.facts.client_reply or "").strip()
             or NEUTRAL_EMPTY_ANSWER
         )
+        if assistant.strict_mode:
+            text, refusal = await self._guard_outbound(
+                assistant=assistant,
+                chat=chat,
+                messages=messages,
+                text=text,
+                model=credentials.chat_model,
+                lead_tool=lead_tool,
+                topic=topic,
+                fallback=fallback,
+                module_hints=module_hints,
+                context_chunks=context_chunks,
+                tool_context=history_tool_context,
+            )
+            if refusal is not None:
+                return ChatAnswer(answer=refusal, sources=[], fallback=fallback)
+
         text = await self._guard_booking_reply(assistant, text, facts=turn.facts)
         answer = ChatAnswer(
             answer=self._guard_lead_claim(assistant, text),
@@ -670,21 +655,24 @@ class ChatPipeline:
         assistant: Assistant,
         chat: ChatModel,
         messages: list[LLMMessage],
-        result: ChatResult,
+        text: str,
         model: str,
         lead_tool: bool,
-        tools: list[dict[str, Any]],
         topic: str,
         fallback: bool,
         context_chunks: list[str],
         module_hints: list[str],
         tool_context: list[dict[str, Any]],
-    ) -> tuple[ChatResult, str | None]:
-        """Проверяет ответ модели: одна регенерация с усиленной политикой, затем отказ."""
-        verdict = check_outbound(result.content or "")
+    ) -> tuple[str, str | None]:
+        """Проверяет итоговый текст ответа: одна регенерация с усиленной политикой, затем отказ.
+
+        Повторный запрос уходит без инструментов: регенерация не вызывает побочных
+        действий и `create_lead`.
+        """
+        verdict = check_outbound(text)
         if not verdict.blocked:
-            return result, None
-        await self._record_guard(assistant, "out", verdict.reason, outbound_snippet(result.content))
+            return text, None
+        await self._record_guard(assistant, "out", verdict.reason, outbound_snippet(text))
         logger.warning(
             "guard_out: ассистент %s, причина %s — повторная генерация",
             assistant.id,
@@ -706,19 +694,20 @@ class ChatPipeline:
                 tool_context,
             ),
         }
-        retry = await self._respond(chat, retry_messages, model=model, tools=tools)
-        retry_verdict = check_outbound(retry.content or "")
+        retry = await self._respond(chat, retry_messages, model=model, tools=[])
+        retry_text = (retry.content or "").strip() or NEUTRAL_EMPTY_ANSWER
+        retry_verdict = check_outbound(retry_text)
         if not retry_verdict.blocked:
-            return retry, None
+            return retry_text, None
         await self._record_guard(
-            assistant, "out", retry_verdict.reason, outbound_snippet(retry.content)
+            assistant, "out", retry_verdict.reason, outbound_snippet(retry_text)
         )
         logger.warning(
             "guard_out: ассистент %s, повторная причина %s — шаблонный отказ",
             assistant.id,
             retry_verdict.reason,
         )
-        return retry, guard_refusal(retry_verdict.reason, topic)
+        return retry_text, guard_refusal(retry_verdict.reason, topic)
 
     async def _guard_inbound_answer(
         self, assistant: Assistant, verdict: GuardVerdict, question: str

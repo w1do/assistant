@@ -1,4 +1,4 @@
-export type WorkspaceRole = 'owner' | 'admin' | 'editor'
+import type { WorkspaceRole } from '@/shared/lib/workspace-role'
 
 export interface Workspace {
   id: string
@@ -27,16 +27,4 @@ export interface WorkspaceInvite {
   role: WorkspaceRole
   expiresAt: string
   createdAt: string
-}
-
-export const workspaceRoleLabels: Record<WorkspaceRole, string> = {
-  owner: 'Владелец',
-  admin: 'Администратор',
-  editor: 'Редактор',
-}
-
-export const workspaceRoleDescriptions: Record<WorkspaceRole, string> = {
-  owner: 'Полный доступ к проекту, участникам и удалению',
-  admin: 'Управляет ассистентами, базой знаний и приглашениями',
-  editor: 'Загружает и удаляет документы базы знаний',
 }

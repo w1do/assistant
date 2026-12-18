@@ -1,6 +1,7 @@
 """Запросы публичного API: выполнение, задачи по task_id и ключи ассистента."""
 
 from datetime import timedelta
+from typing import overload
 from uuid import UUID
 
 from sqlalchemy import select, update
@@ -21,7 +22,7 @@ from app.modules.chat import repository as chat_repository
 from app.modules.chat.models import RequestLog
 from app.modules.orchestrator.dto import AssistantReply, AssistantReplyDTO
 from app.modules.orchestrator.orchestrator import AssistantOrchestrator, OrchestratorDeps
-from app.modules.public_api.keys import ApiIdentity, mask_key, new_api_key
+from app.modules.public_api.keys import ApiIdentity, key_scopes, mask_key, new_api_key
 from app.modules.public_api.models import ApiKey
 from app.modules.public_api.schemas import (
     ApiKeyCreated,
@@ -30,12 +31,16 @@ from app.modules.public_api.schemas import (
     PublicTaskError,
     PublicTaskStatus,
 )
+from app.modules.public_api.scopes import DEFAULT_API_KEY_SCOPES, normalize_scopes
 from app.shared.cache import Cache
 from app.shared.enums import Channel, RequestStatus
 from app.shared.llm.deps import ChatClientFactory, EmbedderFactory
+from app.shared.pagination import Page, PageParams, paginate
 from app.shared.rag_search.base import ExternalKnowledgeClient
 from app.shared.time import utcnow
 from app.shared.vector.base import VectorStore
+
+TASK_ERROR_MESSAGE = "Не удалось получить ответ"
 
 
 async def run_query(
@@ -127,7 +132,7 @@ async def task_status(
             status=log.status,
             error=PublicTaskError(
                 code=log.error_code or "internal_error",
-                message=log.error_message or "Не удалось получить ответ",
+                message=TASK_ERROR_MESSAGE,
             ),
         )
     if log.status == RequestStatus.SUCCEEDED:
@@ -140,33 +145,49 @@ async def task_status(
     return PublicTaskStatus(task_id=log.id, status=log.status)
 
 
-async def list_keys(session: AsyncSession, assistant_id: UUID) -> list[ApiKey]:
-    rows = await session.scalars(
-        select(ApiKey).where(ApiKey.assistant_id == assistant_id).order_by(ApiKey.created_at.desc())
+async def list_keys(session: AsyncSession, assistant_id: UUID, params: PageParams) -> Page[ApiKey]:
+    return await paginate(
+        session,
+        select(ApiKey)
+        .where(ApiKey.assistant_id == assistant_id)
+        .order_by(ApiKey.created_at.desc()),
+        params,
     )
-    return list(rows.all())
 
 
 async def create_key(
-    session: AsyncSession, *, assistant: Assistant, created_by_id: UUID | None
+    session: AsyncSession,
+    *,
+    assistant: Assistant,
+    created_by_id: UUID | None,
+    scopes: list[str] | None = None,
 ) -> tuple[ApiKey, str]:
     """Второй активный ключ невозможен: гонку отсекает уникальный индекс базы."""
     active = await _active_key(session, assistant.id)
     if active is not None:
         raise _active_key_conflict()
-    return await _issue(session, assistant, created_by_id)
+    return await _issue(session, assistant, created_by_id, scopes=normalize_scopes(scopes))
 
 
 async def rotate_key(
-    session: AsyncSession, *, assistant: Assistant, created_by_id: UUID | None
+    session: AsyncSession,
+    *,
+    assistant: Assistant,
+    created_by_id: UUID | None,
+    scopes: list[str] | None = None,
 ) -> tuple[ApiKey, str]:
     """Перевыпуск: все активные ключи отзываются одним UPDATE, новый показывается один раз."""
+    if scopes is None:
+        active = await _active_key(session, assistant.id)
+        chosen = list(key_scopes(active)) if active is not None else list(DEFAULT_API_KEY_SCOPES)
+    else:
+        chosen = normalize_scopes(scopes)
     await session.execute(
         update(ApiKey)
         .where(ApiKey.assistant_id == assistant.id, ApiKey.is_active.is_(True))
         .values(is_active=False, revoked_at=utcnow())
     )
-    return await _issue(session, assistant, created_by_id)
+    return await _issue(session, assistant, created_by_id, scopes=chosen)
 
 
 async def revoke_key(session: AsyncSession, *, assistant: Assistant, key_id: UUID) -> ApiKey:
@@ -182,10 +203,14 @@ async def revoke_key(session: AsyncSession, *, assistant: Assistant, key_id: UUI
 
 
 async def _issue(
-    session: AsyncSession, assistant: Assistant, created_by_id: UUID | None
+    session: AsyncSession,
+    assistant: Assistant,
+    created_by_id: UUID | None,
+    *,
+    scopes: list[str],
 ) -> tuple[ApiKey, str]:
     """Выпуск под savepoint: гонка с параллельным выпуском даёт 409, а не 500."""
-    api_key, value = new_api_key(assistant.id, created_by_id=created_by_id)
+    api_key, value = new_api_key(assistant.id, created_by_id=created_by_id, scopes=scopes)
     try:
         async with session.begin_nested():
             session.add(api_key)
@@ -205,14 +230,24 @@ def _active_key_conflict() -> ConflictError:
     return ConflictError("У ассистента уже есть активный ключ: используйте перевыпуск")
 
 
+@overload
+def key_read(api_key: ApiKey, *, value: str) -> ApiKeyCreated: ...
+
+
+@overload
+def key_read(api_key: ApiKey, *, value: None = None) -> ApiKeyRead: ...
+
+
 def key_read(api_key: ApiKey, *, value: str | None = None) -> ApiKeyRead:
     masked = mask_key(api_key.prefix, api_key.last4)
+    scopes = list(key_scopes(api_key))
     if value is not None:
         return ApiKeyCreated(
             id=api_key.id,
             masked=masked,
             prefix=api_key.prefix,
             last4=api_key.last4,
+            scopes=scopes,
             is_active=api_key.is_active,
             created_at=api_key.created_at,
             revoked_at=api_key.revoked_at,
@@ -224,6 +259,7 @@ def key_read(api_key: ApiKey, *, value: str | None = None) -> ApiKeyRead:
         masked=masked,
         prefix=api_key.prefix,
         last4=api_key.last4,
+        scopes=scopes,
         is_active=api_key.is_active,
         created_at=api_key.created_at,
         revoked_at=api_key.revoked_at,

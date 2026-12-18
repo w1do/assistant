@@ -5,7 +5,7 @@ from functools import lru_cache
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
-from app.core.errors import UnauthenticatedError
+from app.core.errors import EmailNotConfirmedError, UnauthenticatedError
 from app.core.security import hash_password, verify_password
 from app.modules.auth.service import IssuedSession, issue_session
 from app.modules.users import repository
@@ -40,6 +40,8 @@ class LoginUserAction:
             raise UnauthenticatedError("Неверный email или пароль")
         if not user.is_active:
             raise UnauthenticatedError("Учётная запись отключена")
+        if not user.is_email_confirmed:
+            raise EmailNotConfirmedError()
         async with UnitOfWork(self._session):
             return await issue_session(
                 self._session,

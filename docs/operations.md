@@ -4,42 +4,71 @@
 [deployment.md](deployment.md), [security.md](security.md), [architecture.md](architecture.md),
 [api.md](api.md).
 
-## 1. Health-эндпоинт
+## 1. Health-эндпоинты
 
-`GET /api/v1/health` (`backend/app/main.py`) выполняет `SELECT 1` на сессии базы.
+Три служебных маршрута объявлены в `backend/app/main.py`; токен для них не нужен.
 
-| Ответ | Значение |
-|---|---|
-| `200` `{"status": "ok", "db": "ok"}` | API живой, база отвечает |
-| `503` `{"status": "degraded", "db": "error"}` | API живой, база недоступна |
+| Маршрут | Что проверяет | Ответы |
+|---|---|---|
+| `GET /api/v1/live` | процесс жив и принимает HTTP; зависимости не проверяются | `200` `{"status": "ok"}` |
+| `GET /api/v1/ready` | доступность БД (`SELECT 1`) и Redis | `200` `{"status": "ok", "db": "ok", "redis": "ok"\|"skipped"}`; `503` `{"status": "degraded", "db": "ok"\|"error", "redis": "ok"\|"error"\|"skipped"}` |
+| `GET /api/v1/health` | доступность БД (`SELECT 1`) | `200` `{"status": "ok", "db": "ok"}`; `503` `{"status": "degraded", "db": "error"}` |
+
+`/live` — liveness-проба: на неё смотрят `HEALTHCHECK` образа (`backend/Dockerfile`) и
+healthcheck backend в `docker-compose.yml` и `docker-compose.prod.yml`. Падение базы или
+Redis не означает, что процесс API умер, поэтому контейнер не должен становиться
+`unhealthy` из-за них. `/ready` — readiness-проба для оркестратора: пока она отвечает
+`503`, экземпляр не готов принимать трафик. `"redis": "skipped"` в `/ready` означает, что
+Redis-клиент не создан при старте (Redis недоступен или `REDIS_URL` пуст): проверка Redis
+пропускается, и при доступной БД ответ остаётся `200`. `/health` оставлен для совместимости
+и диагностики: он показывает доступность базы без Redis.
 
 `503` не означает падение процесса: FastAPI продолжает принимать запросы, но без базы
 они не работают. Healthcheck backend в compose выполняет
-`urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health')`, а `urlopen` поднимает
-исключение на кодах 4xx и 5xx — поэтому `503` помечает контейнер как `unhealthy`.
+`urllib.request.urlopen('http://127.0.0.1:8000/api/v1/live')`, а `urlopen` поднимает
+исключение на кодах 4xx и 5xx — поэтому ответ не `200` помечает контейнер как `unhealthy`.
 `docker compose` по healthcheck контейнеры не перезапускает: статус виден в
 `docker compose ps` и в интерфейсе Dokploy, а перезапуск делается вручную или средствами
 платформы.
 
-Порядок разбора `503`:
+Порядок разбора `503` на `/api/v1/ready` или `/api/v1/health`:
 
-1. `docker compose ps` (или статус сервисов в Dokploy) — жив ли `postgres`.
+1. `docker compose ps` (или статус сервисов в Dokploy) — живы ли `postgres` и `redis`.
 2. Логи `postgres`: ошибки аутентификации означают рассинхрон `POSTGRES_PASSWORD` и
    `DATABASE_URL`.
 3. Проверить, что сервис `migrate` завершился успешно: без схемы запросы падают.
 4. Проверить, что `DATABASE_URL` указывает на `postgres-internal:5432` — уникальный алиас
    сети `internal` (см. [deployment.md](deployment.md#сеть-и-трафик)), — а не на
    `localhost`.
+5. Если `/api/v1/ready` отвечает `503` при `"db": "ok"` — недоступен Redis: проверить
+   `redis-cli ping` в контейнере `redis` и `REDIS_URL` (в prod —
+   `redis://redis-internal:6379/0`).
 
 ## 2. Логи
 
 - Локально: `make logs` (`docker compose logs -f`), либо по сервису —
   `docker compose logs -f backend`, `docker compose logs -f worker`.
 - В Dokploy: вкладка Logs у сервиса `backend`, `worker`, `migrate`.
-- Формат — `LOG_FORMAT` в `backend/app/core/logging.py`; уровень по умолчанию `INFO` и
-  задаётся аргументом `configure_logging(level=…)`, отдельной переменной окружения для
-  него нет. Ошибки необработанных запросов пишутся с трейсбеком
-  (`unhandled_exception_handler`).
+- Уровень и формат задают переменные окружения `LOG_LEVEL` (по умолчанию `INFO`) и
+  `LOG_FORMAT`: `text` — читаемые строки для разработки, `json` — одна JSON-строка на
+  запись. В `docker-compose.yml` по умолчанию `text`, в `docker-compose.prod.yml` —
+  `json`; обе переменные проброшены в `backend` и `worker`. Применяет их
+  `configure_logging` (`backend/app/core/logging.py`).
+- В `json` каждая строка — JSON-объект с полями `ts`, `level`, `logger`, `message`;
+  `trace_id` добавляется у записи в контексте HTTP-запроса, `exc_info` — у записи с
+  трейсбеком. Ошибки необработанных запросов пишутся с трейсбеком
+  (`unhandled_exception_handler`); в `json` трейсбек лежит в поле `exc_info`. В `text`
+  при наличии `trace_id` строка содержит `trace_id=<id>`.
+- `trace_id` — 32 hex-символа запроса. Он возвращается в заголовке ответа
+  `X-Request-ID` и в теле ошибки (`trace_id`), а в логах HTTP-запроса пишется полем
+  `trace_id` (в `json`) или `trace_id=<id>` (в `text`). Найти все строки одного запроса:
+
+  ```bash
+  docker compose logs backend | jq -c 'select(.trace_id == "<trace_id>")'
+  docker compose logs backend | grep '<trace_id>'
+  ```
+
+  В Dokploy те же строки видны на вкладке Logs сервиса.
 - Секреты вырезаются из логов фильтром `SecretRedactionFilter`: перед записью в сообщении
   затираются bearer-токены, ключи LLM-провайдеров и значения после слов `password`,
   `secret`, `token`, `api_key`, `authorization`. Дополнительно клиент Telegram логирует
@@ -69,9 +98,12 @@
 | `send_broadcast` | создание рассылки |
 
 Параметры воркера: `job_timeout = 600` секунд на задачу, `max_tries = 3` — при падении
-задача повторяется. Клиент Telegram дополнительно делает до трёх попыток на сетевые
-ошибки и на ответы `429`, `500`, `502`, `503`, `504`; пауза берётся из `retry_after`, но
-не больше 5 секунд.
+задача повторяется. Клиент Telegram (`backend/app/modules/telegram/client.py`) дополнительно
+делает до трёх попыток на сетевые ошибки и на ответы `429`, `500`, `502`, `503`, `504`:
+пауза — экспоненциальный backoff с jitter (от 1 с, потолок 30 с). `retry_after` из ответа
+(`parameters.retry_after` или заголовок `Retry-After`) учитывается, только если он не
+больше 30 с; дольше — повтор не выполняется, ошибка возвращается сразу. Токен бота в
+текстах исключений и логах маскируется.
 
 ### Расписание (cron)
 
@@ -84,8 +116,12 @@ Cron-задачи выполняются каждый час (время UTC):
 | `recover_stale_broadcasts` | каждые 5 минут (:00, :05, …) | ставит заново рассылки в `queued`/`sending` без движения дольше `BROADCAST_STALE_MINUTES` (по умолчанию 15); отправка идёт только по `pending`-получателям |
 
 Если Redis недоступен, приложение работает без очереди: `NullJobQueue` (`app.state.job_queue`)
-ничего не ставит, фоновые задачи не выполняются, ответы вебхука всё равно `{"ok": true}`.
-Это состояние видно в логах: `Redis недоступен: фоновые задачи отключены`.
+ничего не ставит, фоновые задачи не выполняются. Вебхук Telegram в этом случае отвечает
+`503 queue_unavailable` (запись `processed_updates` снимается), и Telegram повторит
+доставку позже; создание рассылки тоже получает `503 queue_unavailable` и помечает
+рассылку `failed`. Это состояние видно в логах: `Redis недоступен: фоновые задачи отключены`,
+а также `Очередь не настроена, задача … пропущена` или
+`Не удалось поставить задачу … в очередь`.
 
 Проверить, что воркер жив:
 
@@ -99,7 +135,7 @@ docker compose exec worker arq --check app.workers.main.WorkerSettings
 |---|---|---|
 | `postgres_data` | пользователи, Workspace, ассистенты, документы, диалоги, рассылки, сессии | критично |
 | `qdrant_data` | коллекции `ws_{id}` с векторами фрагментов | критично: без них поиск пуст, документы придётся переиндексировать |
-| `media_data` | аватары и файлы документов (`/app/media`) | критично: по ним идёт индексация и раздача `/media` |
+| `media_data` | аватары и файлы документов (`/app/media`); по HTTP раздаются только аватары — `/media/avatars` | критично: по ним идёт индексация документов и бэкап; документы наружу не отдаются (`/media` и `/media/documents/...` — `404`) |
 | `redis_data` | очереди, кэш, счётчики rate limit | не критично: теряются невыполненные задачи и кэш |
 
 Рекомендации:
@@ -165,16 +201,20 @@ docker compose exec worker arq --check app.workers.main.WorkerSettings
 
 | Симптом | Что смотреть |
 |---|---|
-| `503` на `/api/v1/health` | доступность `postgres`, `DATABASE_URL`, успешность `migrate` (раздел 1) |
+| `503` на `/api/v1/ready` или `/api/v1/health` | доступность `postgres`, `redis` (для `/ready`), `DATABASE_URL`, `REDIS_URL`, успешность `migrate` (раздел 1) |
 | Бот не отвечает, в Telegram тишина | `webhook_status` и `webhook_error` в карточке ассистента; `TELEGRAM_WEBHOOK_BASE_URL` — публичный https; секрет вебхука; жив ли `worker` (`arq --check`); доступен ли Redis |
 | `webhook_status = ok`, но пользователи бота не появляются | Telegram отвечает `200` на `setWebhook` при любом адресе, поэтому проверяйте фактическую регистрацию через `getWebhookInfo`. Вызов: `curl <TELEGRAM_API_BASE_URL>/bot<token>/getWebhookInfo`. Поля `url` (адрес, на который Telegram шлёт апдейты, должен совпадать с `<TELEGRAM_WEBHOOK_BASE_URL>/api/v1/telegram/webhook/<assistant_id>`), `pending_update_count` (сколько апдейтов ждёт доставки) и `last_error_message` (последняя ошибка доставки, например `404` или `Connection refused`). Адрес вебхука не должен совпадать с адресом прокси Bot API: в этом случае активация уже вернёт `webhook_status = error` |
 | Вебхук отвечает `403` | не совпадает `assistant.webhook_secret`: токен бота перевыпущен или ассистент пересоздан — перерегистрировать webhook (выключить и включить ассистента) |
 | Вебхук отвечает `404` | в URL другой `assistant_id`, чем в базе; после удаления ассистента Telegram продолжает доставлять обновления |
+| Вебхук отвечает `503 queue_unavailable` | очередь недоступна (Redis или arq): запись `processed_updates` снимается, Telegram повторит доставку; проверить `redis`, `worker` и `arq --check` (см. раздел 3 и «Вебхук отвечает 503» ниже) |
 | Ответы «Извините, временно не могу ответить…» | не задан ключ LLM: проверить ключ Workspace и `OPENCODE_GO_API_KEY`, а также `OPENCODE_GO_BASE_URL` (адрес шлюза, у проекта `https://polza.ai/api/v1`; без него `llm_not_configured` и при заданном ключе); в логах — эскалация с причиной `llm_not_configured` |
 | Ответы «Не нашёл подходящего ответа…» | в базе знаний нет релевантных фрагментов или ответ пустой: порог `SCORE_THRESHOLD` (0.55), `RAG_TOP_K` (6), статус документов. Отдельной оговорки о неуверенности больше нет: при fallback модель отвечает по ближайшим фрагментам без упоминания базы знаний |
 | Документ в статусе `error` | `error_message` документа: PDF под паролем, скан без текстового слоя, битая сигнатура, недоступный LLM для эмбеддингов |
 | Документ долго в `processing` | воркер не выполняет задачи: Redis, очередь, `max_tries`; смотреть логи `worker` |
 | `429 rate_limited` на входе или регистрации | лимиты `RATE_LIMIT_REQUESTS` / `RATE_LIMIT_WINDOW_SECONDS`, всплеск с одного IP; при недоступном Redis лимиты не работают |
+| Вход или панель отвечают `403 email_not_confirmed` | пользователь не подтвердил email: отправить письмо повторно (`POST /api/v1/auth/resend-confirmation` с `email`), проверить `SMTP_*` и воркер (`send_confirmation_email`); письма без SMTP не уходят — в логе `worker` `warning` «SMTP не настроен». Первый зарегистрированный пользователь и `seed-superadmin` подтверждены сразу |
+| Публичный API отвечает `403 insufficient_scope` | у ключа нет права на маршрут (`query`, `tasks`, `task_status` или `modules` для публичных маршрутов модулей): `details.required_scope` называет нужное; перевыпустить ключ с правом в разделе «API-доступ» |
+| Установка модуля из GitLab отвечает `422 module_integrity_failed` | нет записи `key@version=<64 hex>` в `MODULES_ARCHIVE_SHA256`, не совпал sha256 архива или манифест из архива; после исправления значения перезапустить `backend` и `worker` (и очистить/перекачать версию в кэше, если менялся эталон) |
 | Рассылка `failed` или часть получателей `blocked` | токен бота не читается (см. `ENCRYPTION_KEY`), пользователи заблокировали бота — это ожидаемо, рассылка продолжается для остальных |
 | `409 broadcast_rate_limited` | прошло меньше часа с предыдущей рассылки этого ассистента; `failed`, `cancelled` и `draft` лимит не блокируют |
 | `503 queue_unavailable` при создании рассылки | Redis или arq недоступны: постановка не удалась, рассылка сразу помечена `failed` — создать заново после восстановления Redis |
@@ -186,7 +226,29 @@ docker compose exec worker arq --check app.workers.main.WorkerSettings
 | В логах `Заявка <id>: повтор обращения за 10 минут, второй карточки нет` | дедуп одинакового обращения того же пользователя (`DEDUP_WINDOW_MINUTES`): это та же заявка, второй карточки админам не будет |
 | Сессия «слетает» | срок refresh-сессии, путь cookie `/api/v1/auth`, флаг `Secure` при работе по http, смена `SECRET_KEY` |
 | Очередь не разбирается после рестарта | невыполненные задачи с `max_tries` уже исчерпаны — повторить действие вручную (переиндексация документа, повторная рассылка) |
-| Растёт база | история диалогов хранится бессрочно; чистятся только токены и `processed_updates` — см. [backlog.md](backlog.md) |
+| Растёт база | история диалогов хранится бессрочно; чистятся только токены и `processed_updates` (индекс `created_at` — миграция `0017_processed_updates_created_idx`); `audit_logs` автоочистки не имеет и тоже растёт — см. [backlog.md](backlog.md) |
+
+### Вебхук отвечает 503 `queue_unavailable`
+
+Ответ `503` на `POST /api/v1/telegram/webhook/{assistant_id}` означает, что обновление
+получено и проверено, но постановка задачи `handle_update` в очередь не удалась:
+`safe_enqueue` вернул `false` (Redis недоступен, `NullJobQueue` или arq не принял задачу).
+Запись `processed_updates` при этом удаляется, поэтому повторная доставка того же
+`update_id` от Telegram не будет принята за уже обработанную — апдейт обработается после
+восстановления очереди.
+
+Что проверить:
+
+1. Жив ли `redis` и отвечает ли `redis-cli ping`; доступен ли `REDIS_URL`.
+2. Жив ли `worker` (`docker compose exec worker arq --check app.workers.main.WorkerSettings`)
+   и разбирается ли очередь.
+3. Логи `backend`: `Очередь не настроена, задача handle_update пропущена` (очередь не
+   создана при старте) или `Не удалось поставить задачу handle_update в очередь: …`
+   (ошибка Redis/arq).
+
+Ручная чистка `processed_updates` для таких апдейтов не нужна — запись уже удалена.
+После восстановления Redis перезапустите `backend` и `worker`, если `NullJobQueue` был
+выбран при старте; Telegram доставит обновления повторно.
 
 ### Диагностика регистрации webhook
 

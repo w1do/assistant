@@ -9,7 +9,7 @@ import app.core.models  # noqa: F401 — регистрирует все таб�
 from app.core.config import Settings, get_settings
 from app.core.db import get_sessionmaker
 from app.core.queue import ArqJobQueue, JobQueue, NullJobQueue
-from app.modules.telegram.client import TelegramClient
+from app.modules.telegram.client import TelegramClient, TelegramClientProtocol
 from app.modules.telegram.deps import TelegramClientFactory
 from app.shared.cache import Cache, NullCache, RedisCache
 from app.shared.email import EmailSender, get_email_sender
@@ -43,7 +43,7 @@ class WorkerDeps:
 
 
 def build_telegram_factory(settings: Settings) -> TelegramClientFactory:
-    def factory(token: str) -> TelegramClient:
+    def factory(token: str) -> TelegramClientProtocol:
         return TelegramClient(token, base_url=settings.telegram_api_base_url)
 
     return factory

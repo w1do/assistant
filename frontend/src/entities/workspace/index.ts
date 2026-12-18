@@ -1,17 +1,16 @@
-export type {
-  Workspace,
-  WorkspaceDetails,
-  WorkspaceInvite,
-  WorkspaceMember,
-  WorkspaceRole,
-} from './types'
-export { workspaceRoleDescriptions, workspaceRoleLabels } from './types'
+export type { Workspace, WorkspaceDetails, WorkspaceInvite, WorkspaceMember } from './types'
+export type { WorkspaceRole } from '@/shared/lib/workspace-role'
+export {
+  workspaceRoleDescriptions,
+  workspaceRoleLabels,
+  mapWorkspaceRole,
+} from '@/shared/lib/workspace-role'
+export { workspaceKeys } from './keys'
 export {
   mapWorkspace,
   mapWorkspaceDetails,
   mapWorkspaceInvite,
   mapWorkspaceMember,
-  mapWorkspaceRole,
   type WorkspaceDetailsDto,
   type WorkspaceDto,
   type WorkspaceInviteDto,

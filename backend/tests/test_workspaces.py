@@ -3,19 +3,27 @@
 from datetime import timedelta
 from uuid import UUID, uuid4
 
+import pytest
 from httpx import AsyncClient
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.core.errors import EmailNotConfirmedError
+from app.core.security import create_access_token
+from app.modules.users import repository as users_repository
+from app.modules.workspaces.actions.accept_invite_action import AcceptInviteAction
 from app.modules.workspaces.models import Invite, Workspace
 from app.shared.time import utcnow
 from tests.conftest import (
+    DEFAULT_PASSWORD,
     accept_invite,
     add_member,
     auth_headers,
     create_workspace,
+    extract_token_from_link,
     invite_member,
     register_and_login,
+    register_user,
 )
 
 
@@ -286,6 +294,53 @@ async def test_expired_invite_rejected(
     response = await accept_invite(client, token=invitee["token"], invite_token=invite["token"])
     assert response.status_code == 400
     assert response.json()["error"]["code"] == "bad_request"
+
+
+async def test_accept_invite_rejects_unconfirmed_user(
+    client: AsyncClient,
+    superadmin: dict,
+    session_factory: async_sessionmaker[AsyncSession],
+    email_outbox,
+) -> None:
+    registered = await register_user(client, email="invited-unconfirmed@example.com")
+    confirm_token = extract_token_from_link(email_outbox.last_body(), "/confirm-email")
+    workspace = await create_workspace(client, superadmin["token"], "Подтверждение email")
+    invite = await invite_member(
+        client,
+        owner_token=superadmin["token"],
+        workspace_id=workspace["id"],
+        email="invited-unconfirmed@example.com",
+        role="editor",
+    )
+
+    access_token, _ = create_access_token(UUID(registered["id"]))
+    denied = await accept_invite(client, token=access_token, invite_token=invite["token"])
+    assert denied.status_code == 403, denied.text
+    assert denied.json()["error"]["code"] == "email_not_confirmed"
+
+    async with session_factory() as session:
+        user = await users_repository.get_by_email(session, "invited-unconfirmed@example.com")
+        assert user is not None
+        with pytest.raises(EmailNotConfirmedError):
+            await AcceptInviteAction(session).handle(user=user, token=invite["token"])
+
+    confirmed = await client.post("/api/v1/auth/confirm-email", json={"token": confirm_token})
+    assert confirmed.status_code == 200, confirmed.text
+    login = await client.post(
+        "/api/v1/auth/login",
+        json={
+            "email": "invited-unconfirmed@example.com",
+            "password": DEFAULT_PASSWORD,
+            "remember_me": False,
+        },
+    )
+    assert login.status_code == 200, login.text
+
+    accepted = await accept_invite(
+        client, token=login.json()["access_token"], invite_token=invite["token"]
+    )
+    assert accepted.status_code == 200, accepted.text
+    assert accepted.json() == {"workspace_id": workspace["id"], "role": "editor"}
 
 
 async def test_invite_email_mismatch_rejected(client: AsyncClient, superadmin: dict) -> None:

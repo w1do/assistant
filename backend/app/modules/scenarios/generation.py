@@ -8,8 +8,10 @@
 """
 
 import logging
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
+from typing import Any
 
 from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -55,7 +57,7 @@ class GeneratedDraft:
     attempts: int
 
 
-def _format_error(error: dict) -> str:
+def _format_error(error: Mapping[str, Any]) -> str:
     location = ".".join(str(part) for part in error.get("loc", ())) or "граф"
     return f"{location}: {error.get('msg', 'ошибка схемы')}"
 

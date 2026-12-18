@@ -98,6 +98,9 @@ describe('AssistantSettingsForm · защита диалога', () => {
     renderForm()
 
     expect(screen.getByText('Защита диалога')).toBeInTheDocument()
+    expect(
+      screen.getByText(/Базовая защита от инъекций, раскрытия промпта и запросов про уязвимости/),
+    ).toBeInTheDocument()
     expect(screen.getByRole('switch', { name: 'Строгий режим' })).toBeChecked()
     expect(screen.getByLabelText('Тема ассистента')).toHaveValue('Бьюти-услуги и уход')
     expect(screen.getByText('уязвимости')).toBeInTheDocument()

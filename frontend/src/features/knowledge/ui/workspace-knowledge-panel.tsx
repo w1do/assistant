@@ -1,9 +1,8 @@
 import { ArrowRight, BookOpen, FileText, RefreshCw, TriangleAlert } from 'lucide-react'
 import { Link } from 'react-router-dom'
 
-import { useAssistants } from '@/features/assistants/hooks'
+import { AssistantAvatar, useAssistants } from '@/entities/assistant'
 import { getErrorMessage } from '@/shared/api/errors'
-import { AssistantAvatar } from '@/features/assistants/ui/assistant-avatar'
 import { Button } from '@/shared/ui/button'
 import { EmptyState } from '@/shared/ui/empty-state'
 import { GlassCard } from '@/shared/ui/glass-card'

@@ -2,7 +2,12 @@ import { Copy, FileText, MoreVertical, Pencil, Trash2, Webhook, Zap } from 'luci
 import { Link } from 'react-router-dom'
 import { toast } from 'sonner'
 
-import { webhookStatusLabels, type Assistant, type WebhookStatus } from '@/entities/assistant'
+import {
+  AssistantAvatar,
+  webhookStatusLabels,
+  type Assistant,
+  type WebhookStatus,
+} from '@/entities/assistant'
 import { getErrorMessage } from '@/shared/api/errors'
 import { cn } from '@/shared/lib/cn'
 import { Badge } from '@/shared/ui/badge'
@@ -19,7 +24,6 @@ import { Switch } from '@/shared/ui/switch'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/shared/ui/tooltip'
 
 import { useDuplicateAssistant, useSetAssistantActive } from '../hooks'
-import { AssistantAvatar } from './assistant-avatar'
 
 function ActiveBadge({ active }: { active: boolean }) {
   return (

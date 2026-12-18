@@ -4,7 +4,7 @@ import {
   type ApiKeyDto,
   type ApiKeyCreatedDto,
 } from '@/entities/api-key'
-import type { ApiKey, ApiKeyCreated } from '@/entities/api-key'
+import type { ApiKey, ApiKeyCreated, ApiKeyScope } from '@/entities/api-key'
 import { endpoints } from '@/shared/api/endpoints'
 import { request } from '@/shared/api/http-client'
 
@@ -19,9 +19,11 @@ export async function listApiKeys(
 export async function createApiKey(
   workspaceId: string,
   assistantId: string,
+  scopes?: ApiKeyScope[],
 ): Promise<ApiKeyCreated> {
   const data = await request<ApiKeyCreatedDto>(endpoints.apiKeys.list(workspaceId, assistantId), {
     method: 'POST',
+    ...(scopes ? { body: { scopes } } : {}),
   })
 
   return mapApiKeyCreated(data)
@@ -30,9 +32,11 @@ export async function createApiKey(
 export async function rotateApiKey(
   workspaceId: string,
   assistantId: string,
+  scopes?: ApiKeyScope[],
 ): Promise<ApiKeyCreated> {
   const data = await request<ApiKeyCreatedDto>(endpoints.apiKeys.rotate(workspaceId, assistantId), {
     method: 'POST',
+    ...(scopes ? { body: { scopes } } : {}),
   })
 
   return mapApiKeyCreated(data)

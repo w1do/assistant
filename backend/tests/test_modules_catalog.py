@@ -3,6 +3,7 @@
 from tests.modules_support import (  # noqa: F401 - фикстуры импортируются в тест
     DEMO_KEY,
     FakeGitLab,
+    archive_sha256,
     build_archive,
     configure_modules,
     modules_app_fixture,
@@ -90,9 +91,16 @@ async def test_gitlab_network_error_is_502(modules_client, monkeypatch, tmp_path
 
 async def test_archive_with_traversal_is_rejected(modules_client, monkeypatch, tmp_path) -> None:
     """Архив модуля с «../» не распаковывается: установка падает с 422."""
-    configure_modules(monkeypatch, tmp_path, local_dir=tmp_path / "empty-modules", gitlab=True)
+    payload = build_archive("1.0.0", extra_paths=["../evil.txt"])
+    configure_modules(
+        monkeypatch,
+        tmp_path,
+        local_dir=tmp_path / "empty-modules",
+        gitlab=True,
+        archive_sha256=f"{DEMO_KEY}@1.0.0={archive_sha256(payload)}",
+    )
     fake = FakeGitLab()
-    fake.archive = build_archive("1.0.0", extra_paths=["../evil.txt"])
+    fake.archive = payload
     patch_gitlab(monkeypatch, fake)
     owner = await owner_session(modules_client)
     workspace_id = await _workspace_id(modules_client, owner)
@@ -139,6 +147,24 @@ async def test_install_unknown_module_is_404(modules_client) -> None:
 
     assert response.status_code == 404, response.text
     assert response.json()["error"]["code"] == "module_not_found"
+
+
+async def test_catalog_list_pagination(modules_client) -> None:
+    owner = await owner_session(modules_client)
+    workspace_id = await _workspace_id(modules_client, owner)
+    base = f"/api/v1/workspaces/{workspace_id}/modules"
+
+    first = await modules_client.get(base, params={"page": 1, "page_size": 1}, headers=_auth(owner))
+    assert first.status_code == 200, first.text
+    assert [card["key"] for card in first.json()] == [DEMO_KEY]
+
+    second = await modules_client.get(
+        base, params={"page": 2, "page_size": 1}, headers=_auth(owner)
+    )
+    assert second.json() == []
+
+    too_big = await modules_client.get(base, params={"page_size": 201}, headers=_auth(owner))
+    assert too_big.status_code == 422
 
 
 def _auth(session: dict) -> dict[str, str]:

@@ -4,7 +4,11 @@ from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import pytest
+from sqlalchemy import select
 
+from app.core.config import get_settings
+from app.modules.public_api.keys import new_api_key
+from app.modules.public_api.models import ApiKey
 from app.shared.enums import Role
 from tests.booking_support import (  # noqa: F401 - фикстуры импортируются в тест
     ADMIN_TG_ID,
@@ -376,3 +380,94 @@ async def test_no_manual_confirmation_routes(modules_app) -> None:
 
     assert not [path for path in booking if path.endswith(("/confirm", "/decline"))]
     assert any(path.endswith("/appointments/{appointment_id}/receipt/accept") for path in booking)
+
+
+async def test_public_routes_rate_limited_per_api_key(
+    modules_client, modules_app, modules_db, cache, monkeypatch
+) -> None:
+    owner = await owner_session(modules_client)
+    workspace_id, assistant_id, api_key = await seed_booking(modules_db)
+    modules_app.state.cache = cache
+    target = today(1)
+    await put_settings(
+        modules_client,
+        owner["token"],
+        workspace_id,
+        assistant_id,
+        work_days=[target.weekday()],
+        work_start="09:00",
+        work_end="10:00",
+    )
+    monkeypatch.setenv("PUBLIC_API_RATE_LIMIT_PER_MINUTE", "2")
+    get_settings.cache_clear()
+    url = public_url(f"/slots?date_from={target}&date_to={target}")
+
+    for _ in range(2):
+        allowed = await modules_client.get(url, headers=auth(api_key))
+        assert allowed.status_code == 200, allowed.text
+    limited = await modules_client.get(url, headers=auth(api_key))
+    assert limited.status_code == 429, limited.text
+    assert limited.json()["error"]["code"] == "rate_limited"
+    assert limited.json()["error"]["details"] == {"retry_after": 60, "limit": 2}
+
+    _other_workspace, _other_assistant, other_key = await seed_booking(modules_db)
+    other = await modules_client.get(url, headers=auth(other_key))
+    assert other.status_code == 200, other.text
+
+
+async def test_public_routes_require_modules_scope(modules_client, modules_db) -> None:
+    owner = await owner_session(modules_client)
+    workspace_id, assistant_id, default_key = await seed_booking(modules_db)
+    target = today(1)
+    await put_settings(
+        modules_client,
+        owner["token"],
+        workspace_id,
+        assistant_id,
+        work_days=[target.weekday()],
+        work_start="09:00",
+        work_end="10:00",
+    )
+    url = public_url(f"/slots?date_from={target}&date_to={target}")
+    assert (await modules_client.get(url, headers=auth(default_key))).status_code == 200
+
+    async with modules_db() as session:
+        for key in (
+            await session.scalars(
+                select(ApiKey).where(
+                    ApiKey.assistant_id == assistant_id, ApiKey.is_active.is_(True)
+                )
+            )
+        ).all():
+            key.is_active = False
+        restricted_model, restricted_key = new_api_key(assistant_id, scopes=["query"])
+        session.add(restricted_model)
+        await session.commit()
+
+    denied_slots = await modules_client.get(url, headers=auth(restricted_key))
+    assert denied_slots.status_code == 403, denied_slots.text
+    assert denied_slots.json()["error"]["code"] == "insufficient_scope"
+    assert denied_slots.json()["error"]["details"] == {"required_scope": "modules"}
+
+    denied_list = await modules_client.get(
+        public_url("/appointments?channel=api&external_user_id=client-1"),
+        headers=auth(restricted_key),
+    )
+    assert denied_list.status_code == 403, denied_list.text
+    assert denied_list.json()["error"]["details"] == {"required_scope": "modules"}
+
+    async with modules_db() as session:
+        for key in (
+            await session.scalars(
+                select(ApiKey).where(
+                    ApiKey.assistant_id == assistant_id, ApiKey.is_active.is_(True)
+                )
+            )
+        ).all():
+            key.is_active = False
+        modules_model, modules_key = new_api_key(assistant_id, scopes=["modules"])
+        session.add(modules_model)
+        await session.commit()
+
+    allowed = await modules_client.get(url, headers=auth(modules_key))
+    assert allowed.status_code == 200, allowed.text

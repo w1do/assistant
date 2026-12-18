@@ -7,12 +7,13 @@ from fastapi import APIRouter, Depends
 from app.core.config import get_settings
 from app.core.rbac import SessionDep, WorkspaceMember, WorkspaceOwner
 from app.modules.billing import repository, service
+from app.modules.billing.models import BalanceTransaction
 from app.modules.billing.schemas import (
     BalanceTransactionRead,
     PromoActivationRequest,
     WorkspaceBillingRead,
 )
-from app.shared.pagination import PageParams, page_params, paginate
+from app.shared.pagination import Page, PageParams, page_params, paginate
 from app.shared.responses import ErrorResponse
 
 router = APIRouter(prefix="/api/v1/workspaces", tags=["billing"])
@@ -32,7 +33,9 @@ async def get_transactions(
     session: SessionDep,
     params: Annotated[PageParams, Depends(page_params)],
 ) -> list[BalanceTransactionRead]:
-    page = await paginate(session, repository.transactions_stmt(access.workspace.id), params)
+    page: Page[BalanceTransaction] = await paginate(
+        session, repository.transactions_stmt(access.workspace.id), params
+    )
     return [BalanceTransactionRead.model_validate(item) for item in page.items]
 
 

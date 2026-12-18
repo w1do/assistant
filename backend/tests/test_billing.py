@@ -307,6 +307,34 @@ async def test_promo_crud(client: AsyncClient, superadmin: dict) -> None:
     assert listed.json() == []
 
 
+async def test_promo_codes_list_pagination(client: AsyncClient, superadmin: dict) -> None:
+    first = await create_promo(client, superadmin, code="first", kind="discount", percent=10)
+    second = await create_promo(client, superadmin, code="second", kind="bonus", percent=5)
+    base = "/api/v1/admin/promo-codes"
+
+    page = await client.get(
+        base, params={"page": 1, "page_size": 1}, headers=auth_headers(superadmin["token"])
+    )
+    assert page.status_code == 200, page.text
+    assert len(page.json()) == 1
+
+    next_page = await client.get(
+        base, params={"page": 2, "page_size": 1}, headers=auth_headers(superadmin["token"])
+    )
+    assert len(next_page.json()) == 1
+    assert {page.json()[0]["id"], next_page.json()[0]["id"]} == {first["id"], second["id"]}
+
+    empty = await client.get(
+        base, params={"page": 3, "page_size": 1}, headers=auth_headers(superadmin["token"])
+    )
+    assert empty.json() == []
+
+    too_big = await client.get(
+        base, params={"page_size": 201}, headers=auth_headers(superadmin["token"])
+    )
+    assert too_big.status_code == 422
+
+
 async def test_accounts_list_shows_balance(client: AsyncClient, superadmin: dict) -> None:
     workspace, _ = await setup_workspace(client, superadmin, name="Аккаунт с балансом")
     await top_up_balance(client, superadmin["token"], workspace["id"], amount_minor=500)

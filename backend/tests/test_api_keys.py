@@ -85,6 +85,31 @@ async def test_key_value_is_shown_once_and_masked_in_list(
     assert used.json()[0]["last_used_at"] is not None
 
 
+async def test_api_keys_list_pagination(client: AsyncClient, superadmin: dict) -> None:
+    workspace, assistant = await setup_assistant(client, superadmin)
+    await create_api_key(client, superadmin["token"], workspace["id"], assistant["id"])
+    base = f"/api/v1/workspaces/{workspace['id']}/assistants/{assistant['id']}/api-keys"
+    rotated = await client.post(f"{base}/rotate", headers=auth_headers(superadmin["token"]))
+    assert rotated.status_code == 201, rotated.text
+
+    first = await client.get(
+        base, params={"page": 1, "page_size": 1}, headers=auth_headers(superadmin["token"])
+    )
+    assert first.status_code == 200, first.text
+    assert len(first.json()) == 1
+
+    second = await client.get(
+        base, params={"page": 2, "page_size": 1}, headers=auth_headers(superadmin["token"])
+    )
+    assert len(second.json()) == 1
+    assert first.json()[0]["id"] != second.json()[0]["id"]
+
+    too_big = await client.get(
+        base, params={"page_size": 201}, headers=auth_headers(superadmin["token"])
+    )
+    assert too_big.status_code == 422
+
+
 async def test_second_key_requires_rotation_and_old_key_stops_working(
     client: AsyncClient, superadmin: dict
 ) -> None:
@@ -191,9 +216,9 @@ async def test_create_key_race_returns_conflict(
     first = await create_api_key(client, superadmin["token"], workspace["id"], assistant["id"])
     original_issue = service.new_api_key
 
-    def same_key(assistant_id, *, created_by_id=None):
+    def same_key(assistant_id, *, created_by_id=None, scopes=None):
         # Параллельный выпуск уже занял хеш: вставка упирается в уникальность ключа.
-        api_key, value = original_issue(assistant_id, created_by_id=created_by_id)
+        api_key, value = original_issue(assistant_id, created_by_id=created_by_id, scopes=scopes)
         api_key.key_hash = hashlib.sha256(first["key"].encode("utf-8")).hexdigest()
         return api_key, value
 

@@ -1,7 +1,9 @@
 # REST API
 
-Справочник по HTTP API платформы. Все маршруты собраны из
-`backend/app/modules/*/router.py`; описание отражает текущее состояние кода.
+Справочник по HTTP API платформы. Маршруты сверены с
+`backend/app/modules/*/router.py`, `backend/app/modules/*/*router*.py`,
+`backend/app/core/modules/router.py` и `backend/modules/*`; описание отражает текущее
+состояние кода.
 Смежные документы: [architecture.md](architecture.md), [security.md](security.md),
 [deployment.md](deployment.md), [user-guide.md](user-guide.md).
 
@@ -14,17 +16,30 @@
   (см. [deployment.md](deployment.md#сеть-и-трафик)).
 - Формат данных — JSON (`application/json`), кроме загрузки файлов
   (`multipart/form-data`).
-- Файлы и аватары раздаются статикой по `/media` (`StaticFiles` в `backend/app/main.py`).
+- Аватары раздаются статикой только по `/media/avatars` (`StaticFiles` в
+  `backend/app/main.py`, каталог `MEDIA_ROOT/avatars`). Документы базы знаний по HTTP не
+  отдаются: `/media` и `/media/documents/...` отвечают `404`.
 
-**Сколько маршрутов.** В модулях, описанных в этом документе, объявлено **70** маршрутов:
-**68** через декораторы `@router.*` и **2** через второй роутер `invites_router` в
+На всех ответах есть `X-Request-ID` (см. раздел 4) и заголовки безопасности, включая
+`Content-Security-Policy-Report-Only` и HSTS в HTTPS/продакшене — подробности в
+[security.md](security.md).
+
+**Сколько маршрутов.** В таблицах этого документа описано **79** маршрутов:
+**77** объявлены декораторами маршрутов (`@router.*`, а у журнала действий
+платформы — `@admin_router.get`) и **2** — через второй роутер `invites_router` в
 `backend/app/modules/workspaces/router.py` (приглашения по адресу `/api/v1/invites`).
-Общий `grep -rhnE "@router\.(get|post|patch|put|delete)" backend/app/modules/*/router.py |
-wc -l` вернёт больше (**74**): в документе пока не описаны маршруты модулей `billing`
-(`billing/router.py`, 3) и `public_api` (`public_api/router.py`, 3; выпуск и отзыв ключей —
-`public_api/panel_router.py`, 4). Дополнительно есть служебный `GET /api/v1/health`,
-объявленный в `backend/app/main.py` декоратором `@app.get`; он не входит ни в одно из этих
-чисел и описан отдельным разделом.
+Всего в `backend/app` и `backend/modules` сейчас **111** маршрутов-декораторов
+(`@*.get/post/patch/put/delete` в `backend/app/modules/*/router.py`,
+`backend/app/modules/*/*router*.py`, `backend/app/core/modules/router.py`,
+`backend/modules/*/routes.py` и `backend/modules/*/public_routes.py`); ещё 32 в таблицы
+этого документа не входят: `billing` — 11 (`billing/router.py` — 3,
+`billing/admin_router.py` — 8, в этом документе не описаны), ядро модулей — 5
+(`backend/app/core/modules/router.py`, [modules.md](modules.md)), «Записи» — 16
+(`backend/modules/booking/routes.py` — 10 и `public_routes.py` — 6,
+[modules/booking.md](modules/booking.md)). Дополнительно есть служебный
+`GET /api/v1/live`, `GET /api/v1/ready` и `GET /api/v1/health`, объявленные в
+`backend/app/main.py` декоратором `@app.get`; они не входят ни в одно из этих чисел и
+описаны отдельным разделом.
 
 ## 2. Аутентификация
 
@@ -46,7 +61,19 @@ wc -l` вернёт больше (**74**): в документе пока не �
   sha256-хеш (`refresh_tokens.token_hash`).
 - Выход (`POST /logout`) отзывает текущую сессию и удаляет cookie; ответ `204`.
 - Недействительная или истёкшая сессия при обновлении — `401` с кодом
-  `invalid_refresh_token`.
+  `invalid_refresh_token`. `POST /api/v1/auth/refresh` ограничен rate limit по IP
+  (`RATE_LIMIT_REQUESTS` / `RATE_LIMIT_WINDOW_SECONDS`), превышение — `429 rate_limited`.
+
+**Подтверждение email.** Неподтверждённый пользователь не проходит вход (`403
+email_not_confirmed`, «Подтвердите email, чтобы продолжить»), обновление сессии,
+принятие приглашения и ни один маршрут с access-токеном (`CurrentUser`,
+`WorkspaceAccess`, `SuperAdmin`): проверка стоит в `get_current_user`
+(`backend/app/core/rbac.py`), `LoginUserAction`, `RefreshSessionAction` и
+`AcceptInviteAction`; членство в Workspace при отказе не создаётся. В `LoginUserAction`
+она идёт после проверки пароля и активности, поэтому неверный пароль по-прежнему даёт
+`401 unauthenticated`. Первый зарегистрированный пользователь и
+`python -m app.cli seed-superadmin` получают `is_email_confirmed = true` сразу; остальным
+письмо со ссылкой ставит в очередь `send_confirmation_email` (нужен SMTP).
 
 ### Заголовки
 
@@ -83,12 +110,15 @@ Super-admin платформы получает эффективную роль 
     "code": "forbidden",
     "message": "Недостаточно прав для этого действия",
     "details": null
-  }
+  },
+  "trace_id": "9f2c1d7e4b6a4c8f9e0d1a2b3c4d5e6f"
 }
 ```
 
 `details` заполняется не всегда: у `429` это `{"retry_after": 60, "limit": 10}`, у
-`validation_failed` — список полей с ошибками.
+`validation_failed` — список полей с ошибками. `trace_id` — 32 hex-символа, совпадает с
+заголовком `X-Request-ID` этого ответа и пишется в лог необработанной ошибки. Заголовок
+`X-Request-ID` и заголовки безопасности присутствуют на всех ответах, включая ошибки.
 
 | HTTP | `code` | Когда |
 |---|---|---|
@@ -101,16 +131,21 @@ Super-admin платформы получает эффективную роль 
 | 401 | `unauthenticated` | нет или истёк access-токен |
 | 401 | `invalid_refresh_token` | refresh-сессия недействительна, отозвана или истекла |
 | 403 | `forbidden` | нет членства или роль ниже требуемой; неверный секрет вебхука |
+| 403 | `email_not_confirmed` | почта не подтверждена: вход, refresh, принятие приглашения и маршруты с access-токеном |
+| 403 | `insufficient_scope` | у ключа API нет нужного права на действие; `details` — `{"required_scope": "…"}` |
 | 404 | `not_found` | объект не найден (в том числе чужой Workspace) |
 | 409 | `conflict` | конфликт данных, например дубликат |
 | 409 | `documents_limit_reached` | больше 20 документов на ассистента |
 | 409 | `broadcast_rate_limited` | рассылка уже запускалась в этот час |
 | 422 | `validation_failed` | ошибка валидации тела или query; `details` — список полей |
+| 422 | `module_integrity_failed` | архив модуля не прошёл проверку целостности; `details` — `key`, `version` и при наличии `expected_sha256`/`actual_sha256` или `manifest_key`/`manifest_version` (см. [modules.md](modules.md)) |
 | 429 | `rate_limited` | превышен лимит запросов, `details.retry_after` — через сколько секунд повторить |
-| 500 | `internal_error` | необработанная ошибка сервера |
+| 500 | `internal_error` | необработанная ошибка сервера; сообщение «Внутренняя ошибка сервера», без текста исключения |
+| 500 (503 при таймауте блокировки) | `module_migration_failed` | миграции модуля не применились или не дождались блокировки; установка переходит в `failed`, повтор допустим (см. [modules.md](modules.md)) |
 | 502 | `telegram_error` | Telegram Bot API недоступен |
 | 502 | `llm_provider_error` | LLM-провайдер недоступен или вернул неверные данные |
 | 502 | `bad_gateway` | прочие ответы 502 от роутера |
+| 503 | `queue_unavailable` | очередь фоновых задач недоступна: вебхук Telegram (запись `processed_updates` снимается, Telegram повторит) и создание рассылки (рассылка помечается `failed`) |
 
 Источник соответствий — `backend/app/core/errors.py` (`STATUS_TO_CODE` и доменные
 исключения) и `backend/app/shared/responses.py` (`error_payload`).
@@ -118,15 +153,41 @@ Super-admin платформы получает эффективную роль 
 Коды конструктора сценариев (`scenario_invalid`, `scenario_not_published`,
 `scenario_limit_reached`, `scenario_nodes_limit_reached`, `scenario_generation_limit_reached`,
 `scenario_read_only`, `scenario_generation_failed`, `activation_order_mismatch`) вынесены в
-таблицу §13 вместе с содержимым `details`.
+таблицу §14 вместе с содержимым `details`.
+
+Публичный API (`/api/v1/public/...`) и публичные маршруты модулей
+(`/api/v1/public/modules/...`) авторизуются ключом `Authorization: Bearer ast_…` и
+ограничены по идентификатору ключа: `PUBLIC_API_RATE_LIMIT_PER_MINUTE` в минуту (по
+умолчанию 60; `task_status` — в 10 раз выше), превышение — `429 rate_limited`. У ключа
+проверяется право (scope) на конкретный маршрут; без него — `403 insufficient_scope` с
+`details.required_scope` (раздел 16). При статусе задачи `failed`
+`GET /api/v1/public/assistant/tasks/{task_id}` отдаёт `error.code` из журнала и
+обобщённое `error.message` «Не удалось получить ответ» без сохранённого текста ошибки.
 
 ## 5. Пагинация
 
-Маршруты, которые отдают списки через `page_params`, принимают query-параметры `page`
+Списки, которые отдают маршруты с `page_params`, принимают query-параметры `page`
 (от 1, по умолчанию 1) и `page_size` (от 1 до 200, по умолчанию 100) и возвращают
 массив элементов текущей страницы (`backend/app/shared/pagination.py`). Общее
-количество в этих ответах не передаётся, кроме списка пользователей бота: он отдаёт
-`{items, total}`.
+количество в этих ответах не передаётся, кроме списка пользователей бота: он
+по-прежнему отдаёт `{items, total}`.
+
+Пагинация добавлена спискам: пользователи бота (`tag`, `search`), теги, рассылки,
+история версий сценария, сценарии ассистента, API-ключи, каталог модулей, модули
+ассистента, промокоды (`GET /api/v1/admin/promo-codes`), а также ранее переведённым
+спискам Workspace, участников, приглашений, ассистентов, документов, заявок, журнала
+запросов, аудита и биллинга. Формы ответов-массивов сохранены.
+
+В списке пользователей бота `tag` фильтруется в Python: SQL выбирает пользователей
+ассистента (с учётом `search`), затем считается и применяется фильтр по тегу, после
+чего возвращается страница; `total` — число пользователей после фильтра. Значение тега
+сравнивается без учёта регистра и крайних пробелов, по объединению `tags` и
+`tags_manual`.
+
+Исключение — записи модуля «Записи» (`GET .../modules/booking/appointments`): у них
+нет `page`/`page_size`, выборка ограничена периодом `date_from`/`date_to` (при обеих
+датах — включительно, максимум 62 дня). Без дат берётся окно «сегодня − 30 дней …
+сегодня + 90 дней» в часовом поясе ассистента (`Settings.timezone`).
 
 ## 6. Аутентификация — маршруты
 
@@ -136,11 +197,24 @@ Super-admin платформы получает эффективную роль 
 |---|---|---|---|---|---|
 | POST | `/register` | Регистрация по email и паролю | без токена, rate limit | `email`, `password` (8–128), `full_name` | 201, пользователь: `id`, `email`, `full_name`, `is_superadmin`, `is_email_confirmed` |
 | POST | `/confirm-email` | Подтвердить email по токену из письма | без токена, rate limit | `token` | `email`, `is_email_confirmed` |
-| POST | `/resend-confirmation` | Повторно отправить письмо подтверждения | вход, rate limit | — | `status` («sent»), `email` |
-| POST | `/login` | Вход: access-токен в теле, refresh-токен в cookie | без токена, rate limit | `email`, `password`, `remember_me` | `access_token`, `token_type`, `expires_in`, `user`; `Set-Cookie: refresh_token` |
-| POST | `/refresh` | Ротация сессии по cookie | без токена, нужна cookie | — | как у `/login`, плюс новая cookie |
+| POST | `/resend-confirmation` | Повторно отправить письмо подтверждения | без токена, rate limit по IP | `email` | `status` («sent»), `email` |
+| POST | `/login` | Вход: access-токен в теле, refresh-токен в cookie | без токена, rate limit | `email`, `password`, `remember_me` | `access_token`, `token_type`, `expires_in`, `user`; `Set-Cookie: refresh_token`; неподтверждённый email — `403 email_not_confirmed` |
+| POST | `/refresh` | Ротация сессии по cookie | без токена, нужна cookie, rate limit | — | как у `/login`, плюс новая cookie; неподтверждённый email — `403 email_not_confirmed` |
 | POST | `/logout` | Отозвать сессию и удалить cookie | без токена, нужна cookie | — | 204 |
 | GET | `/me` | Текущий пользователь и его роли по Workspace | вход | — | `id`, `email`, `full_name`, `is_superadmin`, `is_email_confirmed`, `memberships[]` (`workspace_id`, `workspace_name`, `role`) |
+
+Регистрация не выдаёт сессию: первый зарегистрированный пользователь становится
+супер-администратором и приходит сразу подтверждённым (`is_email_confirmed = true`);
+у остальных `is_email_confirmed = false`, а письмо со ссылкой ставит в очередь
+`send_confirmation_email`. `POST /confirm-email` принимает одноразовый токен сроком
+`EMAIL_CONFIRMATION_TTL_HOURS` (48 ч): неизвестный — `404 not_found`, использованный —
+`409 conflict`, истёкший — `400 bad_request`.
+
+`POST /resend-confirmation` публичный: на валидный `email` всегда отвечает `200
+{"status": "sent", "email": ...}`. Существующему неподтверждённому пользователю
+инвалидируются прежние токены и уходит новое письмо; неизвестный или уже подтверждённый
+email не отправляется и не раскрывается. Невалидный email — `422 validation_failed`.
+Маршрут ограничен rate limit по IP.
 
 ## 7. Workspace и приглашения
 
@@ -167,7 +241,11 @@ Super-admin платформы получает эффективную роль 
 | Метод | Путь | Назначение | Роль | Тело запроса | Ответ |
 |---|---|---|---|---|---|
 | GET | `/api/v1/invites/{token}` | Публичная карточка приглашения для экрана принятия | без токена, rate limit | — | `workspace_name`, `email`, `role`, `expires_at`, `status` (`pending`, `accepted`, `expired`) |
-| POST | `/api/v1/invites/{token}/accept` | Принять приглашение и стать участником | вход | — | `workspace_id`, `role` |
+| POST | `/api/v1/invites/{token}/accept` | Принять приглашение и стать участником | вход, подтверждённый email | — | `workspace_id`, `role` |
+
+Принять приглашение может только пользователь с подтверждённым email: неподтверждённый
+получает `403 email_not_confirmed`, членство не создаётся. Приглашение на чужой email —
+`403 forbidden`.
 
 ## 8. Ассистенты
 
@@ -199,11 +277,14 @@ Super-admin платформы получает эффективную роль 
 
 | Метод | Путь | Назначение | Роль | Тело запроса | Ответ |
 |---|---|---|---|---|---|
-| POST | `/{workspace_id}/assistants/{assistant_id}/test-chat` | Ответ ассистента по базе знаний без Telegram | участник | `message` (до 8000), `history[]` (`role`, `content`) | `answer`, `sources[]` (`filename`, `page`, `score`, `origin` — `local` или `external`), `fallback`, `escalated`, `lead_id`, `lead_delivery_status` |
+| POST | `/{workspace_id}/assistants/{assistant_id}/test-chat` | Ответ ассистента по базе знаний без Telegram | участник, rate limit | `message` (до 8000), `history[]` (`role`, `content`) | `answer`, `sources[]` (`filename`, `page`, `score`, `origin` — `local` или `external`), `fallback`, `escalated`, `lead_id`, `lead_delivery_status` |
 | POST | `/{workspace_id}/assistants/{assistant_id}/test-telegram` | Отправить тестовое сообщение администраторам бота и показать диагностику webhook | админ | — | `ok`, `delivered_to[]`, `failed[]` (`chat_id`, `error`), `webhook_url`, `pending_update_count`, `last_error_message`, `webhook_status` |
 
-Тест-чат идёт тем же пайплайном, что и Telegram: если ключ LLM не задан или пайплайн
-упал, ответ приходит нейтральным текстом с `escalated=true`, а код ответа остаётся `200`.
+Тест-чат идёт тем же пайплайном, что и Telegram: если ключ LLM не задан или случилась
+доменная ошибка пайплайна, ответ приходит нейтральным текстом с `escalated=true`, а код
+ответа остаётся `200`. Необработанное исключение отдаёт `500 internal_error` с сообщением
+«Внутренняя ошибка сервера» без текста исключения, в журнале запроса сохраняется
+`error_message = "Внутренняя ошибка"`, а в серверный лог пишется traceback с `trace_id`.
 Сценарии конструктора в тест-чате не исполняются — маршрутизация подключена только к
 обработчику Telegram (`backend/app/modules/telegram/handler.py`), поэтому тест-чат отвечает
 по базе знаний; поведение сценариев описано в [scenarios.md](scenarios.md).
@@ -266,33 +347,44 @@ Super-admin платформы получает эффективную роль 
   сохраняет прежний ключ;
 - `clear_api_key = true` очищает сохранённый ключ; одновременно передать непустой `api_key`
   и `clear_api_key = true` нельзя — `422 validation_failed`;
-- пустые `url` и `project_id` сохраняются как `null`; непустой `url` должен быть `http` или
-  `https` с хостом (проверяется и при `enabled = false`);
+- пустые `url` и `project_id` сохраняются как `null`; непустой `url` должен быть `https` с
+  хостом и пройти SSRF-guard (`backend/app/shared/ssrf.py`): запрещены пробелы внутри
+  адреса (крайние обрезаются), обратные слэши, логин/пароль в адресе, приватные, loopback,
+  link-local, multicast, reserved и неглобальные адреса. Hostname резолвится, и все
+  полученные адреса должны быть публичными;
+  ошибка или пустой DNS-ответ — отказ. Исключение — `EXTERNAL_KB_ALLOWED_HOSTS` (точные
+  hostname через запятую, только для разработки и тестов): для них DNS- и IP-проверка не
+  выполняется, но `https` и запрет userinfo остаются. Проверка идёт и при `enabled = false`;
+  небезопасный адрес — `422 validation_failed`, `details.field = "url"`;
 - длины полей: `url` — до 512 символов, `project_id` — до 128, `api_key` — до 512;
 - при `enabled = true` обязательны `url`, `project_id` и ключ — новый или уже сохранённый;
-  иначе доменная ошибка валидации (`validation_failed`).
+  иначе доменная ошибка валидации (`validation_failed`). Уже сохранённые `http://` адреса
+  после обновления отклоняются — замените их на `https://`.
 
 `POST .../external-knowledge/check` отвечает `200` с `{ok, status, message}`; `message` на
 русском. Непереданные или пустые `url`, `project_id`, `api_key` в теле берутся из сохранённых
 настроек. Статусы: `ok` — подключение работает; `unauthorized` — ключ отклонён (`401`/`403`);
-`not_found` — проект не найден (`404`); `invalid_url` — некорректная ссылка; `unavailable` —
-сервис недоступен (сетевая ошибка или `5xx`); `timeout` — истёк таймаут; `not_configured` —
-не хватает настроек для проверки; `error` — прочий HTTP-статус или неожиданный сбой
-(реальный клиент сам возвращает `error` с сообщением «Не удалось проверить подключение»).
-Если исключение выброшено наружу другой реализацией клиента, сервис отвечает `200` с
-`ok = false`, `status = unavailable` и тем же сообщением. Редактор может читать настройки и
-проверять подключение, но не изменять их; чужой ассистент — `404 not_found`.
+`not_found` — проект не найден (`404`); `invalid_url` — некорректная, небезопасная или
+недоступная по DNS ссылка (сообщение guard объясняет причину); `unavailable` — сервис
+недоступен (сетевая ошибка или `5xx`); `timeout` — истёк таймаут; `not_configured` — не
+хватает настроек для проверки; `error` — прочий HTTP-статус, перенаправление `3xx` или
+неожиданный сбой (реальный клиент сам возвращает `error` с сообщением «Не удалось проверить
+подключение»). Если исключение выброшено наружу другой реализацией клиента, сервис отвечает
+`200` с `ok = false`, `status = unavailable` и тем же сообщением. Редактор может читать
+настройки и проверять подключение, но не изменять их; чужой ассистент — `404 not_found`.
 
 Сервис rag-search (базовый URL вида `https://rag.w1do.ru/api/v1`) проверяется запросом
-`GET {base}/projects/{project_id}` с заголовком `X-Api-Key`. Поиск идёт через
-`POST {base}/search` с заголовком `X-Api-Key` и телом `{"project_id", "query", "limit"}`
-(клиент обрезает `query` до 2000 символов и ограничивает `limit` диапазоном 1–50); ответ —
-`hits` (`source_id`, `title`, `version`, `text`, `score`, `locator`) и `warning` (`null` или
-строка). Ошибки сервиса приходят как
-`{"detail": {"code", "message"}}`, `401` — `unauthorized`. Используется `/search` (хиты с
-источниками), а не `/context`. Таймаут запроса — `RAG_SEARCH_TIMEOUT_SECONDS` (по умолчанию
-15 секунд). Как источники попадают в ответ ассистента — в [architecture.md](architecture.md)
-(раздел 6, шаг 9).
+`GET {base}/projects/{project_id}` с заголовком `X-Api-Key`. Перед каждым запросом
+`RagSearchClient` заново проверяет адрес SSRF-guard'ом (изменение DNS после сохранения
+ловится) и не следует перенаправлениям: `3xx` — ошибка (`RagSearchError` со статусом
+`error` или `status = "error"` при проверке). Поиск идёт через `POST {base}/search` с
+заголовком `X-Api-Key` и телом `{"project_id", "query", "limit"}` (клиент обрезает `query`
+до 2000 символов и ограничивает `limit` диапазоном 1–50); ответ — `hits` (`source_id`,
+`title`, `version`, `text`, `score`, `locator`) и `warning` (`null` или строка). Ошибки
+сервиса приходят как `{"detail": {"code", "message"}}`, `401` — `unauthorized`. Используется
+`/search` (хиты с источниками), а не `/context`. Таймаут запроса —
+`RAG_SEARCH_TIMEOUT_SECONDS` (по умолчанию 15 секунд). Как источники попадают в ответ
+ассистента — в [architecture.md](architecture.md) (раздел 6, шаг 9).
 
 ## 11. Telegram
 
@@ -300,7 +392,7 @@ Super-admin платформы получает эффективную роль 
 
 | Метод | Путь | Назначение | Роль | Тело запроса | Ответ |
 |---|---|---|---|---|---|
-| POST | `/webhook/{assistant_id}` | Приём обновлений Telegram | заголовок `X-Telegram-Bot-Api-Secret-Token` | объект Update из Bot API | `{"ok": true}` |
+| POST | `/webhook/{assistant_id}` | Приём обновлений Telegram | заголовок `X-Telegram-Bot-Api-Secret-Token` | объект Update из Bot API | `{"ok": true}` (или `503 queue_unavailable` при недоступной очереди) |
 
 Регистрацию webhook выполняет `POST .../activate`, а также создание ассистента и
 `PATCH` включённого ассистента. После `setWebhook` backend вызывает `getWebhookInfo` и сверяет адрес.
@@ -315,11 +407,17 @@ Super-admin платформы получает эффективную роль 
 - `404` — ассистента с таким `assistant_id` нет;
 - `403` — секрет не совпал с `assistant.webhook_secret`;
 - `400` — тело не JSON-объект или в нём нет `update_id`;
+- `503 queue_unavailable` — обновление принято, но задачу `handle_update` не удалось
+  поставить в очередь (Redis или arq недоступны): запись `processed_updates` удаляется,
+  чтобы Telegram повторил доставку;
 - `{"ok": true}` — обновление принято, уже обработано ранее (идемпотентность по
   `update_id`) или ассистент выключен.
 
-Обработка выполняется в воркере: маршрут только проверяет секрет и ставит задачу
-`handle_update` в очередь. Подробный маршрут сообщения — в [architecture.md](architecture.md).
+Обработка выполняется в воркере: маршрут только проверяет секрет, фиксирует `update_id`
+в `processed_updates` и ставит задачу `handle_update` в очередь. Если постановка не
+удалась, запись `processed_updates` удаляется отдельной транзакцией, а ответ — `503`,
+чтобы Telegram повторил доставку после восстановления очереди. Подробный маршрут
+сообщения — в [architecture.md](architecture.md).
 
 ## 12. Вовлечение пользователей
 
@@ -327,13 +425,13 @@ Super-admin платформы получает эффективную роль 
 
 | Метод | Путь | Назначение | Роль | Тело запроса | Ответ |
 |---|---|---|---|---|---|
-| GET | `/{workspace_id}/assistants/{assistant_id}/users` | Пользователи бота, фильтры `tag` и `search` | админ | — | `{items[], total}` |
-| GET | `/{workspace_id}/assistants/{assistant_id}/users/tags` | Теги и количество пользователей | админ | — | массив `tag`, `count` |
+| GET | `/{workspace_id}/assistants/{assistant_id}/users` | Пользователи бота, фильтры `tag` и `search` | админ | — (пагинация) | `{items[], total}` |
+| GET | `/{workspace_id}/assistants/{assistant_id}/users/tags` | Теги и количество пользователей | админ | — (пагинация) | массив `tag`, `count` |
 | GET | `/{workspace_id}/assistants/{assistant_id}/users/{bot_user_id}` | Карточка пользователя бота | админ | — | пользователь бота |
 | GET | `/{workspace_id}/assistants/{assistant_id}/users/{bot_user_id}/messages` | История сообщений, `limit` 1–200 (по умолчанию 50) | админ | — | массив `id`, `role`, `content`, `sources`, `is_fallback`, `is_escalation`, `created_at` |
 | PATCH | `/{workspace_id}/assistants/{assistant_id}/users/{bot_user_id}` | Заменить ручные теги | админ | `tags_manual` (до 20 тегов по 32 символа) | пользователь бота |
 | POST | `/{workspace_id}/assistants/{assistant_id}/broadcasts` | Создать рассылку | админ | `tag` (пусто — все пользователи), `text` до 4096 | 201, рассылка |
-| GET | `/{workspace_id}/assistants/{assistant_id}/broadcasts` | История рассылок ассистента | админ | — | массив рассылок |
+| GET | `/{workspace_id}/assistants/{assistant_id}/broadcasts` | История рассылок ассистента | админ | — (пагинация) | массив рассылок |
 | GET | `/{workspace_id}/assistants/{assistant_id}/broadcasts/{broadcast_id}` | Одна рассылка | админ | — | рассылка |
 | POST | `/{workspace_id}/assistants/{assistant_id}/broadcasts/{broadcast_id}/cancel` | Отменить незавершённую рассылку | админ | — | рассылка |
 
@@ -444,7 +542,7 @@ LLM-классификатора. Сервер нормализует списо
 | Метод | Путь | Назначение | Роль | Тело запроса | Ответ |
 |---|---|---|---|---|---|
 | POST | `/{workspace_id}/scenarios/{scenario_id}/publish` | Проверить черновик и создать неизменяемую версию | админ | — | сценарий с деталями, `status = published` |
-| GET | `/{workspace_id}/scenarios/{scenario_id}/versions` | История версий | участник | — | массив версий |
+| GET | `/{workspace_id}/scenarios/{scenario_id}/versions` | История версий | участник | — (пагинация) | массив версий |
 | POST | `/{workspace_id}/scenarios/{scenario_id}/versions/{version_number}/rollback` | Переключить активную версию | админ | — | сценарий с деталями |
 
 Версия (`ScenarioVersionRead`): `id`, `scenario_id`, `version_number`, `graph`,
@@ -456,7 +554,7 @@ LLM-классификатора. Сервер нормализует списо
 
 | Метод | Путь | Назначение | Роль | Тело запроса | Ответ |
 |---|---|---|---|---|---|
-| GET | `/{workspace_id}/assistants/{assistant_id}/scenarios` | Сценарии бота с порядком приоритета | участник | — | массив активаций |
+| GET | `/{workspace_id}/assistants/{assistant_id}/scenarios` | Сценарии бота с порядком приоритета | участник | — (пагинация) | массив активаций |
 | POST | `/{workspace_id}/assistants/{assistant_id}/scenarios/{scenario_id}` | Активировать опубликованный сценарий | админ | — | 201, активация |
 | PATCH | `/{workspace_id}/assistants/{assistant_id}/scenarios/{scenario_id}` | Включить или выключить без удаления активации | админ | `is_enabled` | активация |
 | PUT | `/{workspace_id}/assistants/{assistant_id}/scenarios/order` | Задать порядок всех активаций сразу | админ | `scenario_ids[]` (1–100) | массив активаций |
@@ -550,17 +648,146 @@ activation_order_mismatch`. Порядок (`position`, от 0) решает, к
 Чтение — роль «участник»; создание, правка, публикация, откат, активация и генерация —
 «админ» (owner или admin). Редактор получает `403 forbidden`.
 
-## 15. Служебный маршрут
+## 15. API-ключи ассистента
+
+Префикс: `/api/v1/workspaces/{workspace_id}/assistants/{assistant_id}/api-keys`; все
+маршруты — админ (`WorkspaceAdmin`), редактор получает `403 forbidden`. Реализация —
+`backend/app/modules/public_api/panel_router.py`, права — `public_api/scopes.py`.
+
+| Метод | Путь | Назначение | Тело запроса | Ответ |
+|---|---|---|---|---|
+| GET | `` | Список ключей ассистента | — (пагинация) | массив `ApiKeyRead` |
+| POST | `` | Выпустить ключ | необязательное `{"scopes": [...]}` | 201, `ApiKeyCreated` |
+| POST | `/rotate` | Перевыпустить: отозвать активные и выпустить новый | необязательное `{"scopes": [...]}` | 201, `ApiKeyCreated` |
+| POST | `/{key_id}/revoke` | Отозвать ключ | — | `ApiKeyRead` (`is_active = false`, `revoked_at`) |
+
+`ApiKeyRead`: `id`, `masked` (`ast_XXXX…YYYY`), `prefix`, `last4`, `scopes`, `is_active`,
+`created_at`, `revoked_at`, `last_used_at`; `ApiKeyCreated` добавляет `key` — полное
+значение ключа показывается один раз при выпуске и перевыпуске, в базе хранится только
+sha256-хеш. Второй активный ключ вернуть нельзя — `409 conflict` (используйте перевыпуск).
+
+Права ключа (`scopes`) — значения `query`, `tasks`, `task_status`, `modules`; без
+явного списка новый ключ и ключи, выпущенные до миграции `0016_api_key_scopes`, получают
+все четыре (`DEFAULT_API_KEY_SCOPES`). При создании без тела или с `{"scopes": null}` —
+все права; при перевыпуске без тела права остаются от текущего активного ключа. Явный
+список нормализуется (обрезка, уникальность с сохранением порядка); пустой список или
+неизвестное значение — `422 validation_failed`. `ApiKeyRead`/`ApiKeyCreated` всегда
+возвращают `scopes`.
+
+Какие права нужны публичным маршрутам, описано в разделе 16; `modules` требуется всем
+публичным маршрутам модулей (`/api/v1/public/modules/<key>/*`). Права не заменяют
+проверки активности ключа, `assistant.api_enabled`, установки/включения модуля и rate
+limit: например, ключ с `query` без `tasks` на `POST /api/v1/public/assistant/tasks`
+получает `403 insufficient_scope` с `details.required_scope = "tasks"`.
+
+```bash
+# выпуск ключа только на запросы и статус задач
+curl -s -X POST \
+  http://localhost:8000/api/v1/workspaces/$WORKSPACE_ID/assistants/$ASSISTANT_ID/api-keys \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"scopes": ["query", "task_status"]}'
+
+# перевыпуск с другим набором прав; без тела права сохраняются
+curl -s -X POST \
+  http://localhost:8000/api/v1/workspaces/$WORKSPACE_ID/assistants/$ASSISTANT_ID/api-keys/rotate \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"scopes": ["query", "tasks", "task_status", "modules"]}'
+```
+
+## 16. Публичный API
+
+Префикс: `/api/v1/public`. Авторизация — ключ ассистента `Authorization: Bearer ast_…`
+(выпускается в разделе 15). Реализация — `backend/app/modules/public_api/router.py`;
+публичные маршруты модулей монтируются в `/api/v1/public/modules/<key>/...`
+(«Записи» — [modules/booking.md](modules/booking.md), раздел 12).
+
+| Метод | Путь | Назначение | Scope | Ответ |
+|---|---|---|---|---|
+| POST | `/assistant/query` | Синхронный ответ ассистента | `query` | `AssistantReplyDTO` |
+| POST | `/assistant/tasks` | Поставить асинхронную задачу | `tasks` | 202, `PublicTaskAccepted` (`task_id`, `status`) |
+| GET | `/assistant/tasks/{task_id}` | Статус и результат задачи | `task_status` | `PublicTaskStatus` (`task_id`, `status`, `reply`, `error`) |
+
+Тело `PublicQueryRequest`: `assistant_id` (UUID), `message` (1–4000), `external_user_id`
+(1–255), `channel` (`api`, `avito`, `max`; по умолчанию `api`). Ключ выдан конкретному
+ассистенту: чужой `assistant_id` в теле — `403 forbidden`, данные и баланс не
+затрагиваются. Ответ `AssistantReplyDTO`: `text`, `buttons`, `links`, `actions`,
+`scenario_id`, `node_id`, `sources`, `fallback`, `lead_id`, `lead_delivery_status`.
+При `status = failed` в `PublicTaskStatus` поле `error` содержит `code` из журнала и
+обобщённое `message` «Не удалось получить ответ» (раздел 4).
+
+В числе проверок публичного запроса: ключ (неизвестный или отозванный — `401
+unauthenticated`), активность API ассистента (`403 api_disabled`), scope маршрута
+(`403 insufficient_scope` с `details.required_scope`), совпадение `assistant_id`
+(`403 forbidden`), баланс при включённом биллинге (`402 insufficient_funds`), лимит
+запросов (`429 rate_limited`). Ошибки scopes не раскрывают ключ и не списывают
+средства. Rate limit — по идентификатору ключа: `PUBLIC_API_RATE_LIMIT_PER_MINUTE` в
+минуту (по умолчанию 60) на `query` и `tasks`; для `task_status` он в 10 раз выше.
+Публичные маршруты модулей требуют scope `modules` и имеют отдельный счётчик лимита на
+каждый маршрут (`PUBLIC_API_RATE_LIMIT_PER_MINUTE`).
+
+```bash
+curl -s -X POST https://panel.example.ru/api/v1/public/assistant/query \
+  -H "Authorization: Bearer $AST_KEY" -H 'Content-Type: application/json' \
+  -d '{"assistant_id":"<uuid>","message":"Сколько идёт доставка?",
+       "external_user_id":"avito-user-42","channel":"avito"}'
+```
+
+## 17. Аудит-журнал
+
+Журнал действий платформы: таблица `audit_logs` (модель `AuditLog`,
+`backend/app/modules/audit/`, миграция `0015_audit_log`). Запись добавляет
+`record_audit` в транзакции вызывающего действия; коммит делает вызывающий обработчик,
+поэтому незафиксированное действие следа не оставляет. `AuditLogRead`: `id`,
+`workspace_id` (`null` у глобальных действий суперадминистратора), `actor_user_id`,
+`actor_email` (снимок на момент действия), `action`, `target_type`, `target_id`,
+`details`, `created_at`. Секреты в журнал не пишутся: `details` содержит идентификаторы,
+префиксы, суммы, роли, e-mail приглашённого и имена полей.
+
+| Метод | Путь | Роль | Query |
+|---|---|---|---|
+| GET | `/api/v1/workspaces/{workspace_id}/audit-logs` | `WorkspaceAdmin` (owner/admin; super-admin — owner) | `page`, `page_size` (по умолчанию 100, до 200), `action`, `target_type` |
+| GET | `/api/v1/admin/audit-logs` | `SuperAdmin` | `page`, `page_size`, `workspace_id`, `action` |
+
+Ответ — массив `AuditLogRead` текущей страницы, новые первыми (`created_at` по убыванию,
+затем `id`); общее число не возвращается. Записи workspace-маршрута отфильтрованы по
+`workspace_id` из пути; платформенный маршрут видит все аккаунты и глобальные записи
+(`workspace_id = null`). Неизвестный Workspace — `404 not_found`, редактор — `403
+forbidden`, без токена — `401`. Автоочистки у журнала нет: `cleanup_expired_tokens` его
+не удаляет; отдельного экрана в панели в текущей версии нет.
+
+Записанные действия (`action`, `target_type`, `target_id`, `details`):
+
+| `action` | Цель | `details` |
+|---|---|---|
+| `workspace.invite_created` | `invite` (id приглашения) | `email`, `role` |
+| `workspace.invite_revoked` | `invite` (id приглашения) | `null` |
+| `workspace.invite_accepted` | `invite` (id приглашения) | `email`, `role` |
+| `api_key.created`, `api_key.rotated`, `api_key.revoked` | `api_key` (id ключа) | `assistant_id`, `key_id`, `prefix`, `last4` |
+| `billing.request_price_updated` | `billing_settings` (`null`) | `request_price_minor`; `workspace_id = null` |
+| `billing.balance_topped_up` | `workspace` (id) | `amount_minor`, `credited_minor`, `bonus_minor`, `promo_code`; только когда баланс изменился — идемпотентный повтор без дубля |
+| `billing.promo_created` | `promo_code` (id) | `code`, `kind`, `percent`, `is_active`; `workspace_id = null` |
+| `billing.promo_updated` | `promo_code` (id) | `code`, `fields` (отсортированные имена изменённых полей); `workspace_id = null` |
+| `billing.promo_deleted` | `promo_code` (id) | `code`; `workspace_id = null` |
+| `module.installed` | `module` (ключ) | `module_key`, `version`, `previous_version`; только успешная установка/обновление, не идемпотентный повтор и не ошибка |
+| `module.uninstalled` | `module` (ключ) | `module_key`, `version` |
+| `module.assistant_settings_updated` | `assistant_module` (ключ) | `assistant_id`, `enabled`, `module_key` |
+
+## 18. Служебные маршруты
 
 | Метод | Путь | Назначение | Роль | Ответ |
 |---|---|---|---|---|
-| GET | `/api/v1/health` | Проверка живости и доступности базы | без токена | `{"status": "ok", "db": "ok"}` или `503` `{"status": "degraded", "db": "error"}` |
+| GET | `/api/v1/live` | Liveness: процесс жив и принимает HTTP, зависимости не проверяются | без токена | `200` `{"status": "ok"}` |
+| GET | `/api/v1/ready` | Readiness: доступность БД и Redis | без токена | `200` `{"status": "ok", "db": "ok", "redis": "ok"\|"skipped"}` или `503` `{"status": "degraded", "db": "ok"\|"error", "redis": "ok"\|"error"\|"skipped"}` |
+| GET | `/api/v1/health` | Доступность базы | без токена | `200` `{"status": "ok", "db": "ok"}` или `503` `{"status": "degraded", "db": "error"}` |
 
-Маршрут объявлен в `backend/app/main.py`, а не в модуле, поэтому в счёт 68
-маршрутов `@router.*` не входит. Его используют healthcheck'и backend, а подробности
-диагностики — в [operations.md](operations.md).
+Маршруты объявлены в `backend/app/main.py`, а не в модуле, поэтому в счёт маршрутов
+`@router.*` не входят. `/live` используют `HEALTHCHECK` образа и healthcheck контейнера
+`backend`, `/ready` — readiness-проверка оркестратора, `/health` остаётся для диагностики
+доступности базы. `"redis": "skipped"` означает, что Redis-клиент не создан при старте
+(Redis недоступен или `REDIS_URL` пуст): при доступной БД `/ready` отвечает `200`;
+подробности — в [operations.md](operations.md).
 
-## 16. Сводка
+## 19. Сводка
 
 | Модуль | Файл | Маршрутов |
 |---|---|---|
@@ -574,8 +801,14 @@ activation_order_mismatch`. Порядок (`position`, от 0) решает, к
 | Вовлечение | `backend/app/modules/engagement/router.py` | 9 |
 | Конструктор сценариев | `backend/app/modules/scenarios/router.py` | 15 |
 | Заявки | `backend/app/modules/leads/router.py` | 4 |
-| **Итого** | | **70** |
+| API-ключи | `backend/app/modules/public_api/panel_router.py` | 4 |
+| Публичный API | `backend/app/modules/public_api/router.py` | 3 |
+| Аудит-журнал | `backend/app/modules/audit/router.py` | 2 |
+| **Итого** | | **79** |
 
-Из 70 маршрутов 68 объявлены декоратором `@router.*`, 2 — через `invites_router`.
-Маршруты модулей `billing` и `public_api` в эту таблицу не входят — см. раздел 1. Плюс
-служебный `GET /api/v1/health` в `backend/app/main.py`.
+Из 79 маршрутов 77 объявлены декораторами (`@router.*`, у платформенного журнала —
+`@admin_router.get`), 2 — через `invites_router`. Ещё 32 в таблицу не входят: `billing`
+(11) в этом документе не описаны; ядро модулей (5) и «Записи» (16) — в
+[modules.md](modules.md) и [modules/booking.md](modules/booking.md). Плюс служебный
+служебные `GET /api/v1/live`, `GET /api/v1/ready` и `GET /api/v1/health` в
+`backend/app/main.py`.

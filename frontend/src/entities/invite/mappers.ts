@@ -1,4 +1,4 @@
-import { mapWorkspaceRole } from '@/entities/workspace/mappers'
+import { mapWorkspaceRole } from '@/shared/lib/workspace-role'
 import type { InviteAcceptResult, InvitePreview } from './types'
 
 export interface InvitePreviewDto {

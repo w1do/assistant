@@ -8,7 +8,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Request
 from sqlalchemy.exc import IntegrityError
 
-from app.core.errors import BadRequestError, ForbiddenError, NotFoundError
+from app.core.errors import BadRequestError, ForbiddenError, NotFoundError, QueueUnavailableError
 from app.core.queue import JobQueue, get_job_queue, safe_enqueue
 from app.core.rbac import SessionDep
 from app.modules.assistants.models import Assistant
@@ -62,8 +62,11 @@ async def telegram_webhook(
         async with UnitOfWork(session):
             await repository.mark_processed(session, assistant_id, update_id)
     except IntegrityError:
-        await session.rollback()
         return {"ok": True}
 
-    await safe_enqueue(queue, JOB_HANDLE_UPDATE, str(assistant_id), payload)
+    enqueued = await safe_enqueue(queue, JOB_HANDLE_UPDATE, str(assistant_id), payload)
+    if not enqueued:
+        async with UnitOfWork(session):
+            await repository.delete_processed(session, assistant_id, update_id)
+        raise QueueUnavailableError()
     return {"ok": True}

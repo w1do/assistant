@@ -20,13 +20,14 @@ import { Suspense, type ComponentType } from 'react'
 import { Link, useParams, useSearchParams } from 'react-router-dom'
 
 import {
+  AssistantAvatar,
   assistantLanguageLabels,
   assistantToneLabels,
   webhookStatusLabels,
 } from '@/entities/assistant'
 import { useAssistant } from '@/features/assistants/hooks'
 import { ApiAccessPanel } from '@/features/api-access/ui/api-access-panel'
-import { AssistantAvatar, AvatarUploader } from '@/features/assistants/ui/assistant-avatar'
+import { AvatarUploader } from '@/features/assistants/ui/assistant-avatar'
 import { AssistantReactivationForm } from '@/features/assistants/ui/reactivation-form'
 import { AssistantSettingsForm } from '@/features/assistants/ui/assistant-settings-form'
 import { AssistantTestChat } from '@/features/assistants/ui/assistant-test-chat'

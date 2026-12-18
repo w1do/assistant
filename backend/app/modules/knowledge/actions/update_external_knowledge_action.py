@@ -32,7 +32,7 @@ class UpdateExternalKnowledgeAction:
         assistant: Assistant,
         payload: ExternalKnowledgeSettingsUpdate,
     ) -> Assistant:
-        url = normalize_external_url(payload.url)
+        url = await normalize_external_url(payload.url)
         project_id = normalize_external_project_id(payload.project_id)
         new_api_key = normalize_external_api_key(payload.api_key)
         if payload.clear_api_key and new_api_key:

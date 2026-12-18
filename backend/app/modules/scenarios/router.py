@@ -164,12 +164,16 @@ async def publish_scenario(
     response_model=list[ScenarioVersionRead],
 )
 async def list_scenario_versions(
-    access: WorkspaceMember, session: SessionDep, scenario_id: UUID
+    access: WorkspaceMember,
+    session: SessionDep,
+    scenario_id: UUID,
+    params: Annotated[PageParams, Depends(page_params)],
 ) -> list[ScenarioVersionRead]:
     scenario = await get_scenario_or_404(
         session, workspace_id=access.workspace.id, scenario_id=scenario_id
     )
-    return await service.list_versions(session, scenario)
+    page = await service.list_versions(session, scenario, params)
+    return page.items
 
 
 @router.post(
@@ -194,11 +198,14 @@ async def rollback_scenario(
     response_model=list[ScenarioActivationRead],
 )
 async def list_assistant_scenarios(
-    access: WorkspaceMember, session: SessionDep, assistant_id: UUID
+    access: WorkspaceMember,
+    session: SessionDep,
+    assistant_id: UUID,
+    params: Annotated[PageParams, Depends(page_params)],
 ) -> list[ScenarioActivationRead]:
     await get_assistant_or_404(session, workspace_id=access.workspace.id, assistant_id=assistant_id)
     return await service.list_activations(
-        session, workspace_id=access.workspace.id, assistant_id=assistant_id
+        session, workspace_id=access.workspace.id, assistant_id=assistant_id, params=params
     )
 
 

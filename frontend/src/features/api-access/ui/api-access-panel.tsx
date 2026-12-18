@@ -2,9 +2,8 @@ import { Ban, KeyRound, Loader2, Plus, RefreshCw, RotateCcw, ShieldAlert, Termin
 import { useState } from 'react'
 import { toast } from 'sonner'
 
-import type { ApiKey, ApiKeyCreated } from '@/entities/api-key'
-import type { Assistant } from '@/entities/assistant'
-import { useUpdateAssistant } from '@/features/assistants/hooks'
+import { API_KEY_SCOPES, type ApiKey, type ApiKeyCreated, type ApiKeyScope } from '@/entities/api-key'
+import { useUpdateAssistant, type Assistant } from '@/entities/assistant'
 import { apiDocsUrl, publicApiQueryUrl } from '@/shared/api/endpoints'
 import { getErrorMessage, isApiError } from '@/shared/api/errors'
 import { cn } from '@/shared/lib/cn'
@@ -16,7 +15,9 @@ import { EmptyState } from '@/shared/ui/empty-state'
 import { Skeleton } from '@/shared/ui/skeleton'
 import { Switch } from '@/shared/ui/switch'
 
+import { API_KEY_SCOPE_LABELS } from '../scopes'
 import { useApiKeys, useCreateApiKey, useRevokeApiKey, useRotateApiKey } from '../hooks'
+import { ApiKeyScopesDialog } from './api-key-scopes-dialog'
 import { RevealedKeyDialog } from './revealed-key-dialog'
 
 const ROW_GRID =
@@ -40,6 +41,17 @@ function KeyRow({
     <div className={ROW_GRID}>
       <div className="min-w-0">
         <p className="truncate font-mono text-xs text-foreground">{apiKey.masked}</p>
+        <div className="mt-1 flex flex-wrap gap-1">
+          {apiKey.scopes.map((scope) => (
+            <Badge
+              key={scope}
+              variant="outline"
+              className="rounded-full border-white/10 bg-white/[0.04] px-1.5 py-0 text-[10px] font-normal text-muted-foreground"
+            >
+              {API_KEY_SCOPE_LABELS[scope]}
+            </Badge>
+          ))}
+        </div>
         <p className="mt-0.5 text-[11px] text-muted-foreground">
           создан {formatDate(apiKey.createdAt)}
         </p>
@@ -97,6 +109,7 @@ export function ApiAccessPanel({ assistant, canManage }: ApiAccessPanelProps) {
   const updateAssistant = useUpdateAssistant(workspaceId, assistantId)
 
   const [rotateOpen, setRotateOpen] = useState(false)
+  const [createOpen, setCreateOpen] = useState(false)
   const [revokeTarget, setRevokeTarget] = useState<ApiKey | null>(null)
   const [disableApiOpen, setDisableApiOpen] = useState(false)
 
@@ -122,9 +135,10 @@ export function ApiAccessPanel({ assistant, canManage }: ApiAccessPanelProps) {
     `  -d '{"assistant_id":"${assistantId}","message":"Сколько идёт доставка в Казань?","external_user_id":"avito-user-42","channel":"avito"}'`,
   ].join('\n')
 
-  const handleCreate = async () => {
+  const handleCreate = async (scopes: ApiKeyScope[]) => {
     try {
-      await createKey.mutateAsync()
+      await createKey.mutateAsync(scopes)
+      setCreateOpen(false)
     } catch (error) {
       toast.error('Не удалось создать ключ', {
         description:
@@ -171,9 +185,9 @@ export function ApiAccessPanel({ assistant, canManage }: ApiAccessPanelProps) {
     rotateKey.reset()
   }
 
-  const handleRotate = async () => {
+  const handleRotate = async (scopes: ApiKeyScope[]) => {
     try {
-      await rotateKey.mutateAsync()
+      await rotateKey.mutateAsync(scopes)
       setRotateOpen(false)
     } catch (error) {
       toast.error('Не удалось перевыпустить ключ', { description: getErrorMessage(error) })
@@ -240,7 +254,11 @@ export function ApiAccessPanel({ assistant, canManage }: ApiAccessPanelProps) {
               Перевыпустить
             </Button>
           ) : (
-            <Button type="button" onClick={() => void handleCreate()} disabled={createKey.isPending}>
+            <Button
+              type="button"
+              onClick={() => setCreateOpen(true)}
+              disabled={createKey.isPending}
+            >
               {createKey.isPending ? <Loader2 className="animate-spin" /> : <Plus />}
               Создать ключ
             </Button>
@@ -338,6 +356,26 @@ export function ApiAccessPanel({ assistant, canManage }: ApiAccessPanelProps) {
 
       <RevealedKeyDialog apiKey={revealed} onClose={handleCloseRevealed} />
 
+      {createOpen ? (
+        <ApiKeyScopesDialog
+          mode="create"
+          initialScopes={[...API_KEY_SCOPES]}
+          pending={createKey.isPending}
+          onClose={() => setCreateOpen(false)}
+          onConfirm={(scopes) => void handleCreate(scopes)}
+        />
+      ) : null}
+
+      {rotateOpen && activeKey ? (
+        <ApiKeyScopesDialog
+          mode="rotate"
+          initialScopes={activeKey.scopes}
+          pending={rotateKey.isPending}
+          onClose={() => setRotateOpen(false)}
+          onConfirm={(scopes) => void handleRotate(scopes)}
+        />
+      ) : null}
+
       <ConfirmDialog
         open={disableApiOpen}
         onOpenChange={setDisableApiOpen}
@@ -347,16 +385,6 @@ export function ApiAccessPanel({ assistant, canManage }: ApiAccessPanelProps) {
         destructive
         onConfirm={() => void handleDisableApi()}
         pending={updateAssistant.isPending}
-      />
-
-      <ConfirmDialog
-        open={rotateOpen}
-        onOpenChange={setRotateOpen}
-        title="Перевыпустить ключ?"
-        description="Текущий ключ перестанет работать сразу: сервисы, которые его используют, начнут получать 401. Новое значение покажется один раз."
-        confirmLabel="Перевыпустить"
-        onConfirm={() => void handleRotate()}
-        pending={rotateKey.isPending}
       />
 
       <ConfirmDialog

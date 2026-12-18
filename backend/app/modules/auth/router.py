@@ -25,6 +25,7 @@ from app.modules.auth.schemas import (
     CurrentUserRead,
     LoginRequest,
     RegisterRequest,
+    ResendConfirmationRequest,
     ResendConfirmationResponse,
     TokenResponse,
 )
@@ -73,10 +74,10 @@ async def confirm_email(payload: ConfirmEmailRequest, session: SessionDep) -> Co
     dependencies=[Depends(rate_limit("resend_confirmation"))],
 )
 async def resend_confirmation(
-    user: CurrentUser, session: SessionDep, queue: JobQueueDep
+    payload: ResendConfirmationRequest, session: SessionDep, queue: JobQueueDep
 ) -> ResendConfirmationResponse:
-    email = await ResendConfirmationAction(session, queue=queue).handle(user=user)
-    return ResendConfirmationResponse(status="sent", email=email)
+    await ResendConfirmationAction(session, queue=queue).handle(email=str(payload.email))
+    return ResendConfirmationResponse(status="sent", email=str(payload.email))
 
 
 @router.post(
@@ -107,7 +108,11 @@ async def login(
     )
 
 
-@router.post("/refresh", response_model=TokenResponse)
+@router.post(
+    "/refresh",
+    response_model=TokenResponse,
+    dependencies=[Depends(rate_limit("auth:refresh"))],
+)
 async def refresh(
     request: Request,
     response: Response,

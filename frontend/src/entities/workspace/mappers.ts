@@ -1,10 +1,6 @@
-import type {
-  Workspace,
-  WorkspaceDetails,
-  WorkspaceInvite,
-  WorkspaceMember,
-  WorkspaceRole,
-} from './types'
+import { mapWorkspaceRole } from '@/shared/lib/workspace-role'
+
+import type { Workspace, WorkspaceDetails, WorkspaceInvite, WorkspaceMember } from './types'
 
 export interface WorkspaceDto {
   id: string
@@ -33,12 +29,6 @@ export interface WorkspaceInviteDto {
   role: string
   expires_at: string
   created_at: string
-}
-
-const WORKSPACE_ROLES: readonly WorkspaceRole[] = ['owner', 'admin', 'editor']
-
-export function mapWorkspaceRole(role: string): WorkspaceRole {
-  return WORKSPACE_ROLES.includes(role as WorkspaceRole) ? (role as WorkspaceRole) : 'editor'
 }
 
 export function mapWorkspace(dto: WorkspaceDto): Workspace {

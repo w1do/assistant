@@ -13,6 +13,7 @@ from app.core.config import get_settings
 from app.core.errors import LLMProviderError
 from app.core.modules.manifest import ModuleManifest
 from app.core.modules.registry import ModuleRegistry, module_store
+from app.core.queue import get_job_queue
 from app.modules.assistants.models import Assistant
 from app.modules.chat.booking_guard import HONEST_RETRY_REPLY
 from app.modules.chat.models import Conversation, Message
@@ -108,6 +109,13 @@ async def post_update(client: AsyncClient, assistant_id: str, secret: str, updat
         json=update,
         headers={SECRET_HEADER: secret, **headers},
     )
+
+
+class _RejectingQueue:
+    """Очередь, которая не принимает задачи: имитация недоступного Redis."""
+
+    async def enqueue(self, job, *args, **kwargs) -> bool:
+        return False
 
 
 def send_message_payloads(telegram, chat_id: int) -> list[dict]:
@@ -282,7 +290,7 @@ async def test_html_parse_error_falls_back_to_plain_text(
 
 
 async def test_duplicate_update_is_ignored(
-    client: AsyncClient, superadmin: dict, session_factory, telegram, chat
+    client: AsyncClient, superadmin: dict, session_factory, telegram, chat, job_queue
 ) -> None:
     _, assistant, secret = await setup_assistant(client, superadmin, session_factory)
     update = make_update(7)
@@ -290,6 +298,34 @@ async def test_duplicate_update_is_ignored(
     second = await post_update(client, assistant["id"], secret, update)
     assert first.status_code == second.status_code == 200
     assert len(telegram.messages_to(CHAT_ID)) == 1
+    assert len(job_queue.jobs("handle_update")) == 1
+
+
+async def test_enqueue_failure_returns_503_and_retry_processes_update(
+    client: AsyncClient,
+    superadmin: dict,
+    session_factory,
+    telegram,
+    chat,
+    app,
+    job_queue,
+) -> None:
+    """Очередь недоступна: 503, апдейт не помечен обработанным, повтор проходит."""
+    _, assistant, secret = await setup_assistant(client, superadmin, session_factory)
+    update = make_update(11)
+    app.dependency_overrides[get_job_queue] = lambda: _RejectingQueue()
+
+    failed = await post_update(client, assistant["id"], secret, update)
+    assert failed.status_code == 503
+    assert failed.json()["error"]["code"] == "queue_unavailable"
+    assert telegram.messages_to(CHAT_ID) == []
+    assert job_queue.jobs("handle_update") == []
+
+    app.dependency_overrides[get_job_queue] = lambda: job_queue
+    retried = await post_update(client, assistant["id"], secret, update)
+    assert retried.status_code == 200
+    assert len(telegram.messages_to(CHAT_ID)) == 1
+    assert len(job_queue.jobs("handle_update")) == 1
 
 
 async def test_non_text_and_start(

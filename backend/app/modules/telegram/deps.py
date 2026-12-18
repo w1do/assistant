@@ -5,9 +5,9 @@ from collections.abc import Callable
 import httpx
 
 from app.core.config import Settings, get_settings
-from app.modules.telegram.client import TelegramClient
+from app.modules.telegram.client import TelegramClient, TelegramClientProtocol
 
-TelegramClientFactory = Callable[[str], TelegramClient]
+TelegramClientFactory = Callable[[str], TelegramClientProtocol]
 
 
 class BotClientFactory:
@@ -20,7 +20,7 @@ class BotClientFactory:
         self._settings = settings or get_settings()
         self._http_client = http_client
 
-    def __call__(self, token: str) -> TelegramClient:
+    def __call__(self, token: str) -> TelegramClientProtocol:
         return TelegramClient(
             token,
             base_url=self._settings.telegram_api_base_url,

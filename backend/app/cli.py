@@ -61,7 +61,11 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
-    configure_logging()
+    settings = get_settings()
+    configure_logging(
+        logging.getLevelNamesMapping()[settings.log_level],
+        settings.log_format,
+    )
     args = build_parser().parse_args(argv)
     if args.command == "seed-superadmin":
         return asyncio.run(seed_superadmin())

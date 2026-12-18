@@ -1,6 +1,11 @@
-import { mapInviteAccept, mapInvitePreview } from '@/entities/invite'
-import type { InviteAcceptResult, InvitePreview } from '@/entities/invite'
-import type { InviteAcceptDto, InvitePreviewDto } from '@/entities/invite/mappers'
+import {
+  mapInviteAccept,
+  mapInvitePreview,
+  type InviteAcceptDto,
+  type InviteAcceptResult,
+  type InvitePreview,
+  type InvitePreviewDto,
+} from '@/entities/invite'
 import { endpoints } from '@/shared/api/endpoints'
 import { request } from '@/shared/api/http-client'
 

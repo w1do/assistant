@@ -1,8 +1,7 @@
 import { ArrowRight, Ban, RefreshCw, ShieldAlert, TriangleAlert, UsersRound } from 'lucide-react'
 import { Link } from 'react-router-dom'
 
-import { useAssistants } from '@/features/assistants/hooks'
-import { AssistantAvatar } from '@/features/assistants/ui/assistant-avatar'
+import { AssistantAvatar, useAssistants } from '@/entities/assistant'
 import { getErrorMessage } from '@/shared/api/errors'
 import { pluralize } from '@/shared/lib/format'
 import { Badge } from '@/shared/ui/badge'

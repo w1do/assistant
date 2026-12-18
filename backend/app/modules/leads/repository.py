@@ -15,7 +15,7 @@ def leads_stmt(
     *,
     status: LeadStatus | None = None,
     delivery_status: LeadDeliveryStatus | None = None,
-) -> Select[tuple[Lead]]:
+) -> Select[Lead]:
     """Заявки ассистента, новые первыми, с отбором по решению и доставке."""
     stmt = select(Lead).where(Lead.assistant_id == assistant_id)
     if status is not None:

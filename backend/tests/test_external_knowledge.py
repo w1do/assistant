@@ -3,11 +3,14 @@
 import asyncio
 import json
 import logging
+import socket
+from collections.abc import AsyncIterator
 from typing import Any
 from uuid import UUID
 
 import httpx
 import pytest
+import pytest_asyncio
 from httpx import AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -17,12 +20,14 @@ from app.modules.assistants.models import Assistant
 from app.modules.chat.pipeline import ChatPipeline
 from app.modules.workspaces.models import Workspace
 from app.shared.enums import AssistantLanguage, AssistantTone
+from app.shared.rag_search import deps as rag_search_deps
 from app.shared.rag_search.base import (
     ExternalCheckResult,
     ExternalKnowledgeHit,
     RagSearchError,
 )
 from app.shared.rag_search.client import RagSearchClient
+from app.shared.ssrf import BLOCKED_ADDRESS_MESSAGE
 from tests.conftest import (
     FakeChat,
     FakeEmbedder,
@@ -38,6 +43,45 @@ from tests.conftest import (
 RAG_URL = "https://rag.test/api/v1"
 RAG_PROJECT = "project-1"
 RAG_KEY = "rag-secret-key-1234"
+RAG_PUBLIC_IP = "93.184.216.34"
+RAG_HOSTS = ("rag.test", "rag2.test", "override.test", "rebind.test")
+
+
+class RagDns:
+    """DNS-резолвер тестовых адресов rag-search вместо loop.getaddrinfo."""
+
+    def __init__(self) -> None:
+        self.answers: dict[str, list[str] | Exception] = {
+            host: [RAG_PUBLIC_IP] for host in RAG_HOSTS
+        }
+        self.calls: list[tuple[str, int]] = []
+
+    async def getaddrinfo(
+        self,
+        host: str,
+        port: int,
+        *,
+        family: int = 0,
+        type: int = 0,
+        proto: int = 0,
+        flags: int = 0,
+    ) -> list[tuple]:
+        self.calls.append((host, port))
+        answer = self.answers.get(host)
+        if answer is None:
+            raise socket.gaierror(socket.EAI_NONAME, "Name or service not known")
+        if isinstance(answer, Exception):
+            raise answer
+        return [
+            (
+                socket.AF_INET6 if ":" in address else socket.AF_INET,
+                socket.SOCK_STREAM,
+                6,
+                "",
+                (address, port, 0, 0) if ":" in address else (address, port),
+            )
+            for address in answer
+        ]
 
 
 @pytest.fixture(autouse=True)
@@ -47,6 +91,14 @@ def llm_env(monkeypatch) -> None:
     get_settings.cache_clear()
     yield
     get_settings.cache_clear()
+
+
+@pytest_asyncio.fixture(autouse=True)
+async def rag_dns(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[RagDns]:
+    dns = RagDns()
+    loop = asyncio.get_running_loop()
+    monkeypatch.setattr(loop, "getaddrinfo", dns.getaddrinfo)
+    yield dns
 
 
 async def setup(client: AsyncClient, superadmin: dict) -> tuple[dict, dict]:
@@ -227,6 +279,95 @@ async def test_settings_validation_errors(
         assert field in body["details"]["fields"]
     else:
         assert body["details"].get("field") == field
+
+
+async def test_settings_save_checks_public_url_via_guard(
+    client: AsyncClient,
+    superadmin: dict,
+    rag_dns: RagDns,
+) -> None:
+    workspace, assistant = await setup(client, superadmin)
+    saved = await configure(client, superadmin["token"], workspace["id"], assistant["id"])
+    assert saved["url"] == RAG_URL
+    assert rag_dns.calls == [("rag.test", 443)]
+
+
+@pytest.mark.parametrize(
+    ("url", "dns_answers"),
+    [
+        ("https://127.0.0.1/api/v1", {}),
+        ("https://169.254.169.254/latest/meta-data", {}),
+        ("https://[::ffff:127.0.0.1]/api/v1", {}),
+        ("https://private.test/api/v1", {"private.test": ["10.0.0.5"]}),
+    ],
+)
+async def test_settings_reject_unsafe_url(
+    client: AsyncClient,
+    superadmin: dict,
+    rag_dns: RagDns,
+    url: str,
+    dns_answers: dict[str, list[str] | Exception],
+) -> None:
+    rag_dns.answers.update(dns_answers)
+    workspace, assistant = await setup(client, superadmin)
+    response = await client.put(
+        settings_url(workspace["id"], assistant["id"]),
+        json=update_payload(url=url),
+        headers=auth_headers(superadmin["token"]),
+    )
+    assert response.status_code == 422
+    body = response.json()["error"]
+    assert body["code"] == "validation_failed"
+    assert body["details"]["field"] == "url"
+    current = await client.get(
+        settings_url(workspace["id"], assistant["id"]),
+        headers=auth_headers(superadmin["token"]),
+    )
+    assert current.json()["url"] is None
+
+
+async def test_check_rejects_unsafe_override_url(
+    client: AsyncClient,
+    superadmin: dict,
+    external_knowledge_client: FakeExternalKnowledgeClient,
+    rag_dns: RagDns,
+) -> None:
+    workspace, assistant = await setup(client, superadmin)
+    rag_dns.answers["private.test"] = ["127.0.0.1"]
+    response = await client.post(
+        f"{settings_url(workspace['id'], assistant['id'])}/check",
+        json={
+            "url": "https://private.test/api/v1",
+            "project_id": RAG_PROJECT,
+            "api_key": RAG_KEY,
+        },
+        headers=auth_headers(superadmin["token"]),
+    )
+    assert response.status_code == 200
+    body = response.json()
+    assert body["ok"] is False
+    assert body["status"] == "invalid_url"
+    assert external_knowledge_client.check_calls == []
+
+
+async def test_check_rejects_saved_url_after_address_change(
+    client: AsyncClient,
+    superadmin: dict,
+    external_knowledge_client: FakeExternalKnowledgeClient,
+    rag_dns: RagDns,
+) -> None:
+    workspace, assistant = await setup(client, superadmin)
+    await configure(client, superadmin["token"], workspace["id"], assistant["id"])
+    rag_dns.answers["rag.test"] = ["10.0.0.5"]
+    response = await client.post(
+        f"{settings_url(workspace['id'], assistant['id'])}/check",
+        headers=auth_headers(superadmin["token"]),
+    )
+    assert response.status_code == 200
+    body = response.json()
+    assert body["ok"] is False
+    assert body["status"] == "invalid_url"
+    assert external_knowledge_client.check_calls == []
 
 
 async def test_check_connection_uses_saved_values_and_returns_statuses(
@@ -499,6 +640,105 @@ async def test_client_search_invalid_url_does_not_call_network() -> None:
     assert calls == []
 
 
+async def test_client_search_blocks_rebinding_after_save(
+    client: AsyncClient,
+    superadmin: dict,
+    rag_dns: RagDns,
+) -> None:
+    workspace, assistant = await setup(client, superadmin)
+    rag_dns.answers["rebind.test"] = [RAG_PUBLIC_IP]
+    await configure(
+        client,
+        superadmin["token"],
+        workspace["id"],
+        assistant["id"],
+        url="https://rebind.test/api/v1",
+    )
+    rag_dns.answers["rebind.test"] = ["127.0.0.1"]
+    calls: list[httpx.Request] = []
+    transport = make_transport([httpx.Response(200, json={"hits": []})], calls)
+    async with httpx.AsyncClient(transport=transport) as http_client:
+        rag_client = RagSearchClient(http_client=http_client)
+        with pytest.raises(RagSearchError) as exc_info:
+            await rag_client.search(
+                base_url="https://rebind.test/api/v1",
+                api_key=RAG_KEY,
+                project_id=RAG_PROJECT,
+                query="вопрос",
+                limit=3,
+            )
+    assert exc_info.value.status == "invalid_url"
+    assert str(exc_info.value) == BLOCKED_ADDRESS_MESSAGE
+    assert calls == []
+
+
+async def test_client_check_connection_blocks_rebinding(rag_dns: RagDns) -> None:
+    rag_dns.answers["rebind.test"] = ["10.0.0.5"]
+    calls: list[httpx.Request] = []
+    transport = make_transport([httpx.Response(200, json={})], calls)
+    async with httpx.AsyncClient(transport=transport) as http_client:
+        rag_client = RagSearchClient(http_client=http_client)
+        result = await rag_client.check_connection(
+            base_url="https://rebind.test/api/v1",
+            api_key=RAG_KEY,
+            project_id=RAG_PROJECT,
+        )
+    assert result == ExternalCheckResult(
+        ok=False,
+        status="invalid_url",
+        message=BLOCKED_ADDRESS_MESSAGE,
+    )
+    assert calls == []
+
+
+async def test_client_search_does_not_follow_redirects(rag_dns: RagDns) -> None:
+    calls: list[httpx.Request] = []
+    transport = make_transport(
+        [
+            httpx.Response(302, headers={"Location": "https://redirect.test/search"}),
+            httpx.Response(200, json={"hits": []}),
+        ],
+        calls,
+    )
+    async with httpx.AsyncClient(transport=transport, follow_redirects=True) as http_client:
+        rag_client = RagSearchClient(http_client=http_client)
+        with pytest.raises(RagSearchError) as exc_info:
+            await rag_client.search(
+                base_url=RAG_URL,
+                api_key=RAG_KEY,
+                project_id=RAG_PROJECT,
+                query="вопрос",
+                limit=3,
+            )
+    assert exc_info.value.status == "error"
+    assert str(exc_info.value) == "Сервис rag-search вернул перенаправление"
+    assert len(calls) == 1
+
+
+async def test_client_check_connection_treats_redirect_as_error(rag_dns: RagDns) -> None:
+    calls: list[httpx.Request] = []
+    transport = make_transport(
+        [
+            httpx.Response(301, headers={"Location": "https://redirect.test/projects/p"}),
+            httpx.Response(200, json={}),
+        ],
+        calls,
+    )
+    async with httpx.AsyncClient(transport=transport, follow_redirects=True) as http_client:
+        rag_client = RagSearchClient(http_client=http_client)
+        result = await rag_client.check_connection(
+            base_url=RAG_URL,
+            api_key=RAG_KEY,
+            project_id="project/with slash",
+        )
+    assert result == ExternalCheckResult(
+        ok=False,
+        status="error",
+        message="Сервис rag-search вернул перенаправление",
+    )
+    assert len(calls) == 1
+
+
 @pytest.mark.parametrize(
     ("step", "ok", "status"),
     [
@@ -572,6 +812,28 @@ def make_settings(**overrides: Any) -> Settings:
     }
     values.update(overrides)
     return Settings(_env_file=None, **values)
+
+
+def test_rag_search_deps_passes_allowed_hosts_from_settings(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured: dict[str, Any] = {}
+
+    class CapturingClient:
+        def __init__(self, **kwargs: Any) -> None:
+            captured.update(kwargs)
+
+    monkeypatch.setenv("EXTERNAL_KB_ALLOWED_HOSTS", "Rag.Local, example.com")
+    monkeypatch.setattr("app.shared.rag_search.deps.RagSearchClient", CapturingClient)
+    get_settings.cache_clear()
+    rag_search_deps._rag_search_client.cache_clear()
+    try:
+        client = rag_search_deps._rag_search_client()
+        assert isinstance(client, CapturingClient)
+        assert captured["allowed_hosts"] == ["rag.local", "example.com"]
+    finally:
+        rag_search_deps._rag_search_client.cache_clear()
+        get_settings.cache_clear()
 
 
 def make_assistant(**overrides: Any) -> Assistant:

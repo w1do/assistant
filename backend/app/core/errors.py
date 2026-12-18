@@ -1,13 +1,14 @@
 """Доменные исключения и единый обработчик ошибок."""
 
 import logging
-from typing import Any
+from typing import Any, cast
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from app.core.middleware import request_trace_id, response_headers
 from app.shared.responses import error_payload
 
 logger = logging.getLogger(__name__)
@@ -223,6 +224,14 @@ class ModuleIncompatibleError(ValidationFailedError):
     default_message = "Модуль не совместим с текущей версией ядра"
 
 
+class ModuleMigrationError(AppError):
+    """Миграции модуля не применились или не дождались блокировки."""
+
+    code = "module_migration_failed"
+    status_code = 500
+    default_message = "Не удалось применить миграции модуля"
+
+
 class ModuleNotInstalledError(ConflictError):
     """Модуль ещё не установлен на проект."""
 
@@ -235,6 +244,27 @@ class ModuleDisabledError(NotFoundError):
 
     code = "module_disabled"
     default_message = "Модуль не установлен или выключен"
+
+
+class EmailNotConfirmedError(ForbiddenError):
+    """Почта пользователя не подтверждена."""
+
+    code = "email_not_confirmed"
+    default_message = "Подтвердите email, чтобы продолжить"
+
+
+class InsufficientScopeError(ForbiddenError):
+    """У ключа API нет прав на действие."""
+
+    code = "insufficient_scope"
+    default_message = "У ключа API нет прав на это действие"
+
+
+class ModuleIntegrityError(ValidationFailedError):
+    """Архив модуля не прошёл проверку целостности."""
+
+    code = "module_integrity_failed"
+    default_message = "Архив модуля не прошёл проверку целостности"
 
 
 STATUS_TO_CODE = {
@@ -254,11 +284,17 @@ STATUS_TO_CODE = {
 async def app_error_handler(request: Request, exc: AppError) -> JSONResponse:
     return JSONResponse(
         status_code=exc.status_code,
-        content=error_payload(exc.code, exc.message, exc.details),
+        content=error_payload(
+            exc.code,
+            exc.message,
+            exc.details,
+            trace_id=request_trace_id(request),
+        ),
     )
 
 
 async def http_exception_handler(request: Request, exc: StarletteHTTPException) -> JSONResponse:
+    trace_id = request_trace_id(request)
     code = STATUS_TO_CODE.get(exc.status_code, "internal_error")
     message = exc.detail if isinstance(exc.detail, str) else ""
     if not message:
@@ -267,7 +303,10 @@ async def http_exception_handler(request: Request, exc: StarletteHTTPException) 
             "unauthenticated": "Требуется авторизация",
             "forbidden": "Недостаточно прав",
         }.get(code, "Ошибка запроса")
-    return JSONResponse(status_code=exc.status_code, content=error_payload(code, message))
+    return JSONResponse(
+        status_code=exc.status_code,
+        content=error_payload(code, message, trace_id=trace_id),
+    )
 
 
 async def validation_exception_handler(
@@ -283,20 +322,36 @@ async def validation_exception_handler(
     ]
     return JSONResponse(
         status_code=422,
-        content=error_payload("validation_failed", "Ошибка валидации", details),
+        content=error_payload(
+            "validation_failed",
+            "Ошибка валидации",
+            details,
+            trace_id=request_trace_id(request),
+        ),
     )
 
 
 async def unhandled_exception_handler(request: Request, exc: Exception) -> JSONResponse:
-    logger.exception("Необработанная ошибка при обработке %s %s", request.method, request.url.path)
+    trace_id = request_trace_id(request)
+    logger.exception(
+        "Необработанная ошибка при обработке %s %s (trace_id=%s)",
+        request.method,
+        request.url.path,
+        trace_id,
+    )
     return JSONResponse(
         status_code=500,
-        content=error_payload("internal_error", "Внутренняя ошибка сервера"),
+        content=error_payload(
+            "internal_error",
+            "Внутренняя ошибка сервера",
+            trace_id=trace_id,
+        ),
+        headers=response_headers(request, trace_id),
     )
 
 
 def register_exception_handlers(app: FastAPI) -> None:
-    app.add_exception_handler(AppError, app_error_handler)
-    app.add_exception_handler(StarletteHTTPException, http_exception_handler)
-    app.add_exception_handler(RequestValidationError, validation_exception_handler)
+    app.add_exception_handler(AppError, cast(Any, app_error_handler))
+    app.add_exception_handler(StarletteHTTPException, cast(Any, http_exception_handler))
+    app.add_exception_handler(RequestValidationError, cast(Any, validation_exception_handler))
     app.add_exception_handler(Exception, unhandled_exception_handler)

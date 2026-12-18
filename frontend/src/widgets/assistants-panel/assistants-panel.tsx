@@ -9,10 +9,10 @@ import { ConfirmDialog } from '@/shared/ui/confirm-dialog'
 import { EmptyState } from '@/shared/ui/empty-state'
 import { FieldHint } from '@/shared/ui/field-hint'
 
-import { useAssistants, useDeleteAssistant } from '../hooks'
-import { AssistantCard, AssistantCardSkeleton } from './assistant-card'
+import { useAssistants, useDeleteAssistant } from '@/features/assistants/hooks'
+import { AssistantCard, AssistantCardSkeleton } from '@/features/assistants/ui/assistant-card'
 import { CreateAssistantWizard } from './create-assistant-wizard'
-import { RenameAssistantDialog } from './rename-assistant-dialog'
+import { RenameAssistantDialog } from '@/features/assistants/ui/rename-assistant-dialog'
 
 interface AssistantsPanelProps {
   workspaceId: string

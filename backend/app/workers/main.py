@@ -35,7 +35,11 @@ modules_loader.ensure_modules_loaded()
 
 
 async def startup(ctx: dict) -> None:
-    configure_logging()
+    settings = get_settings()
+    configure_logging(
+        logging.getLevelNamesMapping()[settings.log_level],
+        settings.log_format,
+    )
     ctx["deps"] = build_worker_deps(redis_client=ctx.get("redis"))
     logger.info("arq worker запущен")
 

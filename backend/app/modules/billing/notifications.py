@@ -5,7 +5,7 @@ import logging
 from app.core.config import Settings
 from app.core.errors import TelegramError
 from app.modules.assistants.models import Assistant
-from app.modules.telegram.client import TelegramClient
+from app.modules.telegram.client import TelegramClientProtocol
 from app.shared.cache import Cache
 
 logger = logging.getLogger(__name__)
@@ -22,7 +22,7 @@ def no_funds_cache_key(assistant: Assistant) -> str:
 
 async def notify_balance_exhausted(
     *,
-    client: TelegramClient,
+    client: TelegramClientProtocol,
     assistant: Assistant,
     cache: Cache | None,
     settings: Settings,

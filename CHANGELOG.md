@@ -7,6 +7,124 @@
 
 ### Added
 
+- **Пагинация списков.** Маршруты с `page_params` (`backend/app/shared/pagination.py`,
+  `page` от 1, `page_size` от 1 до 200, по умолчанию 100) получили пользователи бота
+  (`GET .../users`, вместе с `tag` и `search`), теги, рассылки, история версий сценария,
+  сценарии ассистента, API-ключи, каталог модулей, модули ассистента и промокоды
+  (`GET /api/v1/admin/promo-codes`). Формы ответов-массивов сохранены; пользователи бота
+  по-прежнему отдают `{items, total}`. В `list_bot_users` SQL выбирает пользователей
+  ассистента и применяет `search`, а фильтр `tag` выполняется в Python по объединению
+  `tags` и `tags_manual` без учёта регистра, `total` считается после фильтра. Каталог
+  модулей режется после сборки, модули ассистента — после фильтрации. Записи «Записей»
+  (`GET .../modules/booking/appointments`) вместо страниц ограничены периодом дат: без
+  `date_from`/`date_to` берётся окно «сегодня − 30 … сегодня + 90 дней» в таймзоне
+  ассистента.
+- **Сериализация миграций модулей.** `apply_module_migrations_async`
+  (`backend/app/core/modules/migrate.py`) сериализует применение по `module_key`: на
+  SQLite — `asyncio.Lock` процесса, на PostgreSQL — `pg_advisory_lock` на отдельном
+  соединении с `lock_timeout` 30 с (`MIGRATION_LOCK_TIMEOUT_SECONDS`, ключ из
+  `sha256(module_key)`). Ошибка Alembic поднимается как `ModuleMigrationError` с кодом
+  `module_migration_failed` (`500`) и текстом «Не удалось применить миграции модуля
+  «key»: …»; таймаут блокировки — статус `503` с просьбой повторить установку позже.
+  Установка переводит строку `installed_modules` в `failed`, сохраняет понятный текст в
+  `error` (до 500 символов), повторная установка после `failed` допустима.
+- **Индекс `processed_updates.created_at`.** Миграция `0017_processed_updates_created_idx`
+  добавляет индекс `ix_processed_updates_created_at` для очистки `processed_updates` по
+  `PROCESSED_UPDATE_RETENTION_DAYS` (7 дней).
+- **Границы FSD в ESLint.** `frontend/eslint.config.js` проверяет слои встроенным
+  `no-restricted-imports`: `shared` не импортирует слои выше, `entities` — другие
+  сущности и слои выше, `features` — другие фичи и слои выше, `widgets` — `pages` и
+  `app`, `pages` — `app`; импорт сущности мимо `index.ts`
+  (`@/entities/<сущность>/<файл>`) запрещён. Слой `modules` и тесты исключены. Нарушения
+  устранены без точечных исключений: `WorkspaceRole`, подписи ролей и `mapWorkspaceRole`
+  вынесены в `shared/lib/workspace-role.ts`, `workspaceKeys` — в
+  `entities/workspace/keys.ts`, API и общие хуки ассистента — в `entities/assistant`
+  (`api.ts`, `hooks.ts`), `AssistantAvatar` — в
+  `entities/assistant/ui/assistant-avatar.tsx`, мастер создания и панель ассистентов — в
+  `widgets/assistants-panel/`, глубокие импорты сущностей заменены импортами из
+  `index.ts`.
+- **ErrorBoundary в интерфейсе.** Новый `frontend/src/shared/ui/error-boundary.tsx`
+  показывает экран «Что-то пошло не так» с кнопками «Перезагрузить страницу» и «На
+  главную»; trace-подобный идентификатор (`traceId`, `requestId` или `digest`) выводится,
+  только если он есть, ошибка один раз пишется в `console.error`. Граница верхнего уровня
+  стоит в `app/App.tsx` над `AppRoutes`, страницы в `app/routes.tsx` обёрнуты отдельной
+  границей с `Suspense`, поэтому ошибка страницы или загрузки lazy-чанка не убирает
+  навигацию `AppShell`. Тесты — `src/shared/ui/error-boundary.test.tsx`.
+- **Типы OpenAPI во фронтенде.** Добавлен `openapi-typescript` в devDependencies и скрипты
+  `api:schema` (выгружает `openapi.json` из `backend/` в
+  `frontend/src/shared/api/generated/openapi.json`), `api:types` (генерирует
+  `src/shared/api/generated/schema.d.ts`) и `api:check` (генерирует типы во временное место
+  и сравнивает с закоммиченными, exit 1 при расхождении). Сгенерированные файлы
+  закоммичены и исключены из ESLint и Prettier; `GuardEventDto` в
+  `entities/assistant/mappers.ts` теперь использует
+  `components['schemas']['GuardEventRead']`. В CI `api:check` пока не подключён.
+
+- **Liveness/readiness и JSON-логи.** Появились служебные `GET /api/v1/live` (процесс
+  жив, без проверки зависимостей) и `GET /api/v1/ready` (проверяет БД и Redis; при сбое
+  `503 {"status": "degraded", "db": ..., "redis": ...}`; `"redis": "skipped"` — Redis-клиент
+  не создан при старте, тогда при доступной БД ответ `200`); `GET /api/v1/health` остаётся
+  для диагностики доступности базы. Переменные окружения `LOG_LEVEL` (по умолчанию
+  `INFO`) и `LOG_FORMAT` (`text` по умолчанию | `json`; в `docker-compose.prod.yml` по
+  умолчанию `json`) читают `backend` и `worker`; в `json` строка содержит `ts`, `level`,
+  `logger`, `message`, а `trace_id` (запись HTTP-запроса) и `exc_info` (запись с трейсбеком)
+  добавляются, когда применимы. Переменные проброшены в
+  `docker-compose.yml` (`backend`, `worker`) и в `x-backend-env`
+  `docker-compose.prod.yml`, описаны в `.env.example`.
+- **Проверка типов в CI.** `mypy` добавлен в dev-зависимости, в Makefile — цель
+  `make mypy` (`cd backend && uv run mypy app`); в job `backend` шаг `uv run mypy app`
+  идёт после ruff и до pytest.
+- **Сборка Docker-образов в CI.** Новый job `docker`: `docker/build-push-action` собирает
+  образ backend (`backend/Dockerfile`, контекст `backend/`) и frontend
+  (`frontend/Dockerfile`, контекст `frontend/`) без публикации (`push: false`), с кэшем
+  слоёв в GitHub Actions (`type=gha`, отдельный scope на образ). PostgreSQL в CI не
+  добавляется.
+- **Аудит-журнал действий.** Новый модуль `backend/app/modules/audit/` (`AuditLog`,
+  таблица `audit_logs`, миграция `0015_audit_log`; внешние ключи на `workspaces` и
+  `users` — `ON DELETE SET NULL`, индексы по `workspace_id` и `action`). `record_audit`
+  пишет запись в транзакции вызывающего действия, коммитит вызывающий обработчик; автор
+  сохраняется снимком `actor_email`/`actor_user_id`, `workspace_id` у глобальных действий
+  суперадминистратора `null`, `details` без секретов. Пишутся действия:
+  `workspace.invite_created`/`invite_revoked`/`invite_accepted`,
+  `api_key.created`/`rotated`/`revoked` (без значения ключа — `assistant_id`, `key_id`,
+  `prefix`, `last4`), `billing.request_price_updated`/`balance_topped_up`/
+  `promo_created`/`promo_updated`/`promo_deleted` (идемпотентный повтор пополнения без
+  дубля), `module.installed`/`module.uninstalled`/`module.assistant_settings_updated`
+  (только успешная установка, без идемпотентного повтора и ошибки). Чтение:
+  `GET /api/v1/workspaces/{workspace_id}/audit-logs` — `WorkspaceAdmin` с фильтрами
+  `action`, `target_type`; `GET /api/v1/admin/audit-logs` — `SuperAdmin` с фильтрами
+  `workspace_id`, `action`; ответ `list[AuditLogRead]` новые первыми, пагинация
+  `page`/`page_size`. Автоочистки и отдельного экрана в панели нет.
+- **Права API-ключей (`scopes`).** У ключа ассистента появились права `query`, `tasks`,
+  `task_status`, `modules` (`DEFAULT_API_KEY_SCOPES` — все четыре для новых ключей без
+  явного списка и для существующих после миграции `0016_api_key_scopes`; колонка
+  `api_keys.scopes` JSON NOT NULL, server default — все четыре). Публичные маршруты
+  проверяют право: `POST /api/v1/public/assistant/query` — `query`, `POST
+/api/v1/public/assistant/tasks` — `tasks`, `GET /api/v1/public/assistant/tasks/{task_id}`
+  — `task_status`; все публичные маршруты модулей (`/api/v1/public/modules/<key>/*`,
+  включая `/api/v1/public/modules/booking/*`) — `modules`. Нет права — `403
+insufficient_scope` с `details.required_scope`. Панельные `POST .../api-keys` и
+  `POST .../api-keys/rotate` принимают необязательное тело `{"scopes": [...]}`: создание
+  без тела даёт все права, перевыпуск без тела сохраняет текущие, явный список
+  заменяет; пустой или неизвестный scope — `422 validation_failed`, список нормализуется
+  (обрезка, дедуп с сохранением порядка). `ApiKeyRead`/`ApiKeyCreated` отдают `scopes`;
+  в панели API-доступа права показываются бейджами и выбираются в диалоге при создании
+  и перевыпуске. Права не заменяют активность ключа, `api_enabled`, установку/включение
+  модуля и rate limit.
+- **Целостность архивов модулей.** Новая переменная окружения `MODULES_ARCHIVE_SHA256`
+  (CSV `key@version=<64 hex>`, например `booking@2.0.0=<hex>`; валидатор `Settings`
+  проверяет формат, ключ, semver и хэш, одинаковые дубли схлопывает, конфликт/невалид —
+  `ValueError` на старте; проброшена в `backend`/`worker` в `docker-compose.yml` и через
+  `x-backend-env` в `docker-compose.prod.yml`). Для GitLab-архива запись `key@version`
+  обязательна: без неё, при несовпадении sha256 архива (сравнение до распаковки через
+  `hmac.compare_digest`) или манифеста из архива установка возвращает `422
+module_integrity_failed` (`details`: `key`, `version` и `expected_sha256`/
+  `actual_sha256` либо `manifest_key`/`manifest_version`). Без записи скачивание не
+  начинается, при несовпадении sha256/манифеста временный каталог и каталог версии не
+  остаются. В кэше версии пишется маркер `.archive_sha256`; попадание в кэш
+  засчитывается только при совпадении маркера, иначе версия перекачивается и проверяется
+  заново. Локальные модули (`source = local`) SHA-256 не требуют.
+  `loader.discover_cached_modules` при старте маркер отдельно не проверяет (известное
+  ограничение).
 - **Внешняя база знаний rag-search на ассистенте.** У ассистента появились настройки
   внешней базы знаний: `external_kb_enabled` (по умолчанию `false`), `external_kb_url`,
   `external_kb_project_id` и `external_kb_api_key_encrypted` — ключ хранится только
@@ -270,6 +388,34 @@
 
 ### Fixed
 
+- **`UnitOfWork` откатывает транзакцию при ошибке `commit()`.** Если `commit()` на выходе
+  из контекста завершился исключением, `rollback()` выполняется до проброса ошибки
+  (`backend/app/shared/unit_of_work.py`); тест — `tests/test_unit_of_work.py`.
+- **Вебхук Telegram отвечает `503` при недоступной очереди.** `POST /telegram/webhook/{id}`
+  теперь проверяет результат `safe_enqueue` (`telegram/router.py`): если задача
+  `handle_update` не встала в очередь (Redis недоступен, `NullJobQueue` или arq отказал),
+  запись `processed_updates` удаляется отдельной транзакцией, ответ — `503
+  queue_unavailable`, и Telegram повторит доставку. Раньше запись оставалась, а ответ
+  `{"ok": true}` терял обновление.
+- **Лазейки выход-гарда и безопасности вне строгого режима.** Без `strict_mode` вход-гард
+  раньше пропускал всё, включая инъекции, раскрытие промпта и запросы про взлом, а при
+  `strict_mode` выход-гард не проверял ответы с `tool_calls`, а регенерация снова давала
+  модели инструменты. Теперь базовая защита входа работает всегда, итоговый текст
+  проверяется и после инструментов, а регенерация идёт без инструментов (см. Security).
+- **Лимиты на refresh, тест-чат и публичные маршруты модулей.** `POST /api/v1/auth/refresh`
+  и тест-чат (`POST .../assistants/{assistant_id}/test-chat`) теперь ограничены rate limit
+  по IP (`RATE_LIMIT_REQUESTS` / `RATE_LIMIT_WINDOW_SECONDS`). Все публичные маршруты
+  модуля «Записи» (`/api/v1/public/modules/booking/*`: слоты, создание и список записей,
+  отмена, перенос, загрузка чека) получили лимит по идентификатору ключа API
+  (`PUBLIC_API_RATE_LIMIT_PER_MINUTE`, отдельный счётчик на маршрут); лимит публичного API
+  ассистента по ключу сохранён, `task_status` — в 10 раз выше. Превышение — `429
+rate_limited` с `details.retry_after` и `details.limit`.
+- **Санитизация ошибок тест-чата и `task_status`.** Необработанное исключение в тест-чате
+  больше не попадает в ответ (`500 internal_error` с текстом «Внутренняя ошибка сервера») и
+  в журнал запроса (`error_message = "Внутренняя ошибка"`); traceback с `trace_id` пишется
+  только в серверный лог. `GET /api/v1/public/assistant/tasks/{task_id}` при статусе `failed`
+  всегда отдаёт обобщённое `error.message = "Не удалось получить ответ"`, сохраняя код
+  ошибки (`log.error_code`), а не сохранённый текст ошибки провайдера.
 - **Ложные обещания записи в боте.** Консультант отвечал «инструмент записи недоступен, передам
   заявку Дарье — она подтвердит окно. Окно подержим за вами, реквизиты пришлю следом», хотя
   клиент не был записан. Теперь запись выполняют инструменты модуля, а любой текст модели с
@@ -316,12 +462,155 @@
 
 ### Changed
 
+- **Клиент Telegram: протокол, backoff с jitter и `retry_after` до 30 с.** В
+  `backend/app/modules/telegram/client.py` выделен `TelegramClientProtocol` (методы
+  `get_me`, `set_webhook`, `delete_webhook`, `get_webhook_info`, `send_message`,
+  `edit_message_text`, `edit_message_reply_markup`, `answer_callback_query`,
+  `send_chat_action`, `get_file`, `download_file`, `send_photo`, `send_document`). Сетевые
+  ошибки и ответы `429`/`500`/`502`/`503`/`504` повторяются до трёх попыток с
+  экспоненциальным backoff и jitter (от 1 с, потолок 30 с); `retry_after` из
+  `parameters.retry_after` или заголовка `Retry-After` учитывается, только если не больше
+  30 с, иначе повтор не выполняется и ошибка возвращается сразу. Токен бота маскируется
+  (`***`) в текстах исключений.
+- **Healthcheck контейнера backend — на `/api/v1/live`.** `HEALTHCHECK` в
+  `backend/Dockerfile` и healthcheck `backend` в `docker-compose.prod.yml` раньше
+  обращались к `/api/v1/health` и помечали контейнер `unhealthy` при недоступной базе;
+  теперь проверяется только живость процесса. У `backend` в `docker-compose.yml`
+  появился такой же healthcheck на `/api/v1/live`; `/api/v1/ready` (БД + Redis) —
+  проверка для оркестратора, `/api/v1/health` оставлен для диагностики.
+- **Публичная повторная отправка подтверждения email.** `POST /api/v1/auth/resend-confirmation`
+  больше не требует access-токена: тело `{"email": "..."}`, лимит по IP сохранён. На
+  валидный email всегда `200 {"status": "sent", "email": ...}` без раскрытия аккаунта:
+  существующему неподтверждённому инвалидируются прежние токены, создаётся новый и
+  уходит письмо; неизвестный или подтверждённый email письма не получает; невалидный
+  email — `422 validation_failed`. В интерфейсе регистрация больше не входит
+  неподтверждённым пользователем (состояние «Проверьте почту» с повторной отправкой), а
+  вход показывает `email_not_confirmed` с кнопкой повторной отправки; `confirm-email` и
+  `resend-confirmation` вызываются без токена.
+- **Новые коды ошибок.** `403 email_not_confirmed` (вход, refresh, приглашение и любой
+  маршрут с access-токеном), `403 insufficient_scope` (`details.required_scope`),
+  `422 module_integrity_failed` (`details` с ключом, версией и хэшами/манифестом).
+- **Конверт ошибок с `trace_id` и `X-Request-ID`.** Тело любой ошибки теперь
+  `{"error": {"code", "message", "details"}, "trace_id": "..."}`; `trace_id` (32 hex-символа)
+  совпадает с заголовком `X-Request-ID`, который возвращается на всех ответах, включая
+  ошибки и CORS preflight. Его создаёт новое ASGI-middleware `SecurityMiddleware`
+  (`backend/app/core/middleware.py`); необработанные ошибки пишут `trace_id` в лог.
 - Модуль «Записи» 2.0.0: `version` в `backend/modules/booking/manifest.json` поднята с `1.0.0`
   до `2.0.0` — ломающее изменение (удалены маршруты решения записи администратором и статусы
   `pending`/`confirmed`/`declined`); git-тег `v2.0.0` ставится при выпуске через GitLab.
 
+### Security
+
+- **Скан утечек в CI.** Новый job `secrets`: `gitleaks/gitleaks-action@v2` со всей
+  историей (`fetch-depth: 0`) и конфигом `.gitleaks.toml` (allowlist для поддельных
+  токенов в тестовых фикстурах); используются `GITHUB_TOKEN` и штатные правила gitleaks.
+- **Обязательное подтверждение email.** `EmailNotConfirmedError` (`403
+email_not_confirmed`, «Подтвердите email, чтобы продолжить») в `LoginUserAction`
+  (после пароля/активности), `RefreshSessionAction`, `get_current_user`
+  (`CurrentUser`/`WorkspaceAccess`/`SuperAdmin`) и `AcceptInviteAction`; членство не
+  создаётся. Первый зарегистрированный пользователь и `seed-superadmin` подтверждены
+  сразу (исключение bootstrap); остальным письмо отправляет `send_confirmation_email`.
+- **Гард диалога: базовая защита всегда, выход-гард после инструментов.** Вход-гард
+  `chat/guard_in.py` проверяет инъекции, раскрытие промпта, безопасность (уязвимости,
+  эксплойты, взлом), смену личности/профиль инъекции всегда, независимо от `strict_mode`;
+  `strict_mode` дополнительно закрывает код, творчество, `blocked_topics` и офтоп по
+  `topic_scope` (с LLM-классификатором за флагом). Выход-гард при `strict_mode` проверяет
+  итоговый текст клиента, включая ответы с `tool_calls` и фолбэк на `facts.client_reply`;
+  шаблонный ответ по заявке (`turn.lead`) не проверяется; при нарушении одна регенерация
+  с усиленной политикой и `tools=[]` (без повторного вызова инструментов, побочных
+  эффектов и `create_lead`), затем шаблонный отказ, события `kind = out`. UI-текст
+  «Защита диалога» обновлён.
+- **Маскировка Telegram-токенов в логах.** `redact_secrets`
+  (`backend/app/core/logging.py`) маскирует токены вида `bot<id>:<token>` (в `bot***`) и
+  сырой вид `<id>:<token>` (в `***`). `SecretRedactionFilter` подменяет `msg` отредактированным
+  `getMessage()`, очищает `args`, редактирует отформатированный traceback (`exc_text`) и
+  `stack_info`, поэтому токен не утекает ни из строки лога, ни из исключения.
+  `configure_logging` идемпотентно навешивает фильтр на
+  handler'ы root и `uvicorn` (`uvicorn.error`, `uvicorn.access`) и переводит `httpx` и
+  `httpcore` на `WARNING`, чтобы запросы HTTP-клиента не писали URL и заголовки в лог.
+- **Закрыт доступ к документам через `/media`.** FastAPI монтирует статику только на
+  `MEDIA_ROOT/avatars` по `/media/avatars`; `/media` и `/media/documents/...` отвечают `404`.
+  nginx проксирует на backend только `/media/avatars/`, остальные пути `/media/` и `/media`
+  отдают `404`. Документы остаются на томе для индексации, но по HTTP не раздаются.
+- **SSRF-защита внешней базы знаний.** Новый общий guard `backend/app/shared/ssrf.py`
+  (`validate_external_url`): только `https`, запрет пробелов внутри адреса (края
+  обрезаются), обратных слэшей и userinfo; IP-литералы и все адреса, полученные асинхронным
+  DNS-резолвом, должны быть публичными
+  (отклоняются private, loopback, link-local, multicast, reserved, unspecified и
+  неглобальные адреса; IPv4-mapped IPv6 разворачивается и проверяется как IPv4), DNS-ответ
+  обязателен. Точечный allowlist `EXTERNAL_KB_ALLOWED_HOSTS`
+  (точные hostname, только для разработки) сохраняет `https` и запрет userinfo. Guard
+  вызывается при сохранении/проверке настроек (`normalize_external_url`,
+  `check_external_knowledge`) и перед каждым запросом `RagSearchClient`; редиректы отключены
+  (`follow_redirects=False`), `3xx` считается ошибкой. Уже сохранённые `http://` адреса
+  после обновления отклоняются.
+- **Доверенные прокси и `X-Forwarded-For`.** IP клиента для rate limit определяется с учётом
+  `TRUSTED_PROXY_NETWORKS` (CIDR через запятую, проверяются на старте). При пустом списке или
+  недоверенном peer `X-Forwarded-For` игнорируется; при доверенном peer цепочка
+  просматривается справа налево до первого недоверенного адреса. `X-Real-IP` не
+  используется.
+- **Заголовки безопасности.** На всех ответах FastAPI и nginx появились
+  `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`,
+  `Permissions-Policy`, `Content-Security-Policy-Report-Only` (политика с Google Fonts и
+  инлайн-стилями, только режим отчёта) и `Strict-Transport-Security` (backend — в production
+  или для HTTPS-запроса; nginx — на всех ответах). В nginx заголовки заданы на уровне
+  server (SPA, `/api/`, `/media/avatars/`) и повторены в `/assets/`, а одноимённые заголовки
+  backend скрыты `proxy_hide_header`, чтобы не было дублей.
+- **Новые переменные окружения.** `TRUSTED_PROXY_NETWORKS` (CIDR доверенных прокси, пусто
+  по умолчанию) и `EXTERNAL_KB_ALLOWED_HOSTS` (точные hostname для разработки, пусто по
+  умолчанию) добавлены в `Settings` и `.env.example` и проброшены в backend и worker в
+  `docker-compose.yml` и через общий env-блок `x-backend-env` (backend, worker, migrate) в
+  `docker-compose.prod.yml`.
+
 ### Docs
 
+- Пакет 5: `docs/api.md` — пагинация `page`/`page_size` и формы ответов, `503
+  queue_unavailable` вебхука, фильтр `tag` в Python и окно записей; `docs/architecture.md`
+  — откат `UnitOfWork` при ошибке `commit()`, `TelegramClientProtocol`, backoff/`retry_after`
+  30 с и маскировка токена, сериализация миграций модулей, `503` вебхука и миграция
+  `0017_processed_updates_created_idx`; `docs/modules.md` — блокировки миграций,
+  `module_migration_failed`, статус `failed` и повтор установки, пагинация каталога и
+  модулей ассистента; `docs/modules/booking.md` — окно записей −30…+90 дней и отсутствие
+  `page`/`page_size`; `docs/operations.md` — `503` вебхука, `retry_after` 30 с, backoff;
+  `docs/testing.md` — 959 тестов backend (952 passed, 7 skipped), новые проверки и
+  непокрытая ветка `pg_advisory_lock`; `docs/backlog.md` — прямые `commit()`, обход
+  `UnitOfWork` в «Записях», файлы >500 строк, `tag`-фильтр в Python, PostgreSQL в CI и
+  ветка advisory lock.
+- `docs/operations.md`: health-эндпоинты (`/live`, `/ready`, `/health`), `LOG_LEVEL` и
+  `LOG_FORMAT`, поля JSON-логов и поиск по `trace_id`; `docs/deployment.md`: healthcheck
+  контейнера на `/api/v1/live`, `/api/v1/ready` для оркестратора, переменные логирования
+  и проброс в compose; `docs/testing.md`: `make mypy`, job'ы `secrets` и `docker`,
+  отсутствие PostgreSQL в CI; `docs/architecture.md`: наблюдаемость и служебные маршруты;
+  `docs/api.md`: `/api/v1/live` и `/api/v1/ready`; `docs/backlog.md`: PostgreSQL-тесты в
+  CI остаются открытыми; `.env.example`, `README.md`: `LOG_LEVEL`, `LOG_FORMAT` и новые
+  health-эндпоинты.
+- `docs/api.md`: маршруты API-ключей и публичного API с таблицей scope, создание/перевыпуск
+  с необязательным телом `scopes`, ошибки `insufficient_scope`/`email_not_confirmed`/
+  `module_integrity_failed`, публичный `resend-confirmation`, подтверждение email и
+  приглашения, журнал действий (маршруты, фильтры, `AuditLogRead`, действия и `details`),
+  обновлённые счётчики маршрутов (79 в таблицах, 111 декораторов + health); `docs/security.md`:
+  разделы о подтверждении email, scope API-ключей, аудит-журнале, целостности архивов
+  модулей и гардах, rate limit публичного resend, ограничения; `docs/modules.md`:
+  `MODULES_ARCHIVE_SHA256`, проверка sha256/манифеста/маркера `.archive_sha256`, ошибка
+  `module_integrity_failed`, scope `modules` публичных маршрутов, известное ограничение
+  загрузчика; `docs/modules/booking.md`: scope `modules` для публичного API;
+  `docs/architecture.md`: модуль `audit`, миграции `0015_audit_log`/`0016_api_key_scopes`,
+  подтверждение email, scopes, целостность модулей, аудит и обновлённая политика гардов;
+  `docs/deployment.md`, `.env.example`, `README.md`: `MODULES_ARCHIVE_SHA256` и
+  SMTP/подтверждение email; `docs/decisions.md`, `docs/backlog.md`, `docs/operations.md`,
+  `docs/testing.md`, `docs/user-guide.md`: актуализация аудита, scopes, подтверждения email
+  и тестов; `openspec/changes/assistant-guard-policy`: базовая защита при выключенном
+  `strict_mode`.
+- `docs/security.md`: маскировка Telegram-токенов и уровень `WARNING` для `httpx`/`httpcore`, IP
+  клиента и доверенные прокси, лимиты refresh/тест-чата/публичного API/модулей, SSRF-guard
+  внешней БЗ, закрытие `/media` для документов, `trace_id`, отсутствие текста исключений и
+  заголовки безопасности; `docs/api.md`: конверт ошибок с `trace_id` и `X-Request-ID`,
+  rate limit refresh и тест-чата, `/media/avatars`, ошибки тест-чата и `task_status`,
+  https/SSRF/редиректы внешней БЗ; `docs/architecture.md`: `SecurityMiddleware`, SSRF-guard,
+  `/media/avatars`, формат ошибок и nginx-заголовки; `docs/deployment.md` и `.env.example`:
+  `TRUSTED_PROXY_NETWORKS`, `EXTERNAL_KB_ALLOWED_HOSTS`, `/media/avatars` и заголовки;
+  `docs/modules.md`, `docs/modules/booking.md`, `docs/operations.md`: `trace_id` в конверте,
+  лимит публичных маршрутов модуля, раздача только аватаров.
 - `docs/modules.md`: раздел «Инструменты модели» — `register_llm_tool`, `LLMToolContext`, порядок
   инструментов и подсказок, формат результата и ключ `reply`, ошибки `tool_failed`/`tool_timeout`/
   `unknown_tool`; `docs/modules/booking.md`: флоу «подбор → удержание → реквизиты → чек →

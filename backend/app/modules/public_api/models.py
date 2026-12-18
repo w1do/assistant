@@ -3,10 +3,11 @@
 import uuid
 from datetime import datetime
 
-from sqlalchemy import Boolean, ForeignKey, Index, String, Uuid, text
+from sqlalchemy import JSON, Boolean, ForeignKey, Index, String, Uuid, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.db import Base
+from app.modules.public_api.scopes import DEFAULT_API_KEY_SCOPES
 from app.shared.models import TimestampMixin, UTCDateTime
 
 
@@ -34,6 +35,12 @@ class ApiKey(TimestampMixin, Base):
     last4: Mapped[str] = mapped_column(String(8), nullable=False)
     is_active: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=True, server_default="true"
+    )
+    scopes: Mapped[list[str]] = mapped_column(
+        JSON,
+        nullable=False,
+        default=lambda: list(DEFAULT_API_KEY_SCOPES),
+        server_default='["query", "tasks", "task_status", "modules"]',
     )
     created_by_id: Mapped[uuid.UUID | None] = mapped_column(
         Uuid, ForeignKey("users.id", ondelete="SET NULL"), nullable=True

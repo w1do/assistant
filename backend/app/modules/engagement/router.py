@@ -22,7 +22,7 @@ from app.modules.engagement.actions.create_broadcast_action import (
 from app.modules.engagement.actions.update_bot_user_tags_action import (
     UpdateBotUserTagsAction,
 )
-from app.modules.engagement.models import BotUser
+from app.modules.engagement.models import BotUser, Broadcast
 from app.modules.engagement.schemas import (
     BotUserList,
     BotUserRead,
@@ -33,7 +33,7 @@ from app.modules.engagement.schemas import (
     bot_user_read,
     broadcast_read,
 )
-from app.shared.pagination import PageParams, page_params
+from app.shared.pagination import Page, PageParams, page_params, paginate
 
 router = APIRouter(prefix="/api/v1/workspaces", tags=["engagement"])
 
@@ -60,12 +60,10 @@ async def list_users(
     search: Annotated[str | None, Query(max_length=128)] = None,
 ) -> BotUserList:
     await get_assistant_or_404(session, workspace_id=access.workspace.id, assistant_id=assistant_id)
-    users = await repository.list_bot_users(session, assistant_id, tag=tag, search=search)
-    start = params.offset
-    page_items = users[start : start + params.page_size]
+    page = await repository.list_bot_users(session, assistant_id, params, tag=tag, search=search)
     return BotUserList(
-        items=[bot_user_read(bot_user) for bot_user in page_items],
-        total=len(users),
+        items=[bot_user_read(bot_user) for bot_user in page.items],
+        total=page.total,
     )
 
 
@@ -74,11 +72,12 @@ async def list_users(
     response_model=list[TagCount],
 )
 async def list_tags(
-    access: WorkspaceAdmin, session: SessionDep, assistant_id: UUID
+    access: WorkspaceAdmin, session: SessionDep, assistant_id: UUID, params: PageDep
 ) -> list[TagCount]:
     await get_assistant_or_404(session, workspace_id=access.workspace.id, assistant_id=assistant_id)
     tags = await repository.collect_tags(session, assistant_id)
-    return [TagCount(tag=tag, count=count) for tag, count in tags]
+    start = params.offset
+    return [TagCount(tag=tag, count=count) for tag, count in tags[start : start + params.page_size]]
 
 
 @router.get(
@@ -162,11 +161,13 @@ async def create_broadcast(
     response_model=list[BroadcastRead],
 )
 async def list_broadcasts(
-    access: WorkspaceAdmin, session: SessionDep, assistant_id: UUID
+    access: WorkspaceAdmin, session: SessionDep, assistant_id: UUID, params: PageDep
 ) -> list[BroadcastRead]:
     await get_assistant_or_404(session, workspace_id=access.workspace.id, assistant_id=assistant_id)
-    broadcasts = list((await session.scalars(repository.broadcasts_stmt(assistant_id))).all())
-    return [broadcast_read(broadcast) for broadcast in broadcasts]
+    page: Page[Broadcast] = await paginate(
+        session, repository.broadcasts_stmt(assistant_id), params
+    )
+    return [broadcast_read(broadcast) for broadcast in page.items]
 
 
 @router.get(
