@@ -17,11 +17,11 @@
   },
   {
     "relativePath": "backend/alembic/versions/0014_assistant_external_knowledge.py",
-    "summary": "Миграция 0014: колонки внешней БЗ (enabled, url, project_id, api_key_encrypted) в таблице assistants.",
+    "summary": "Миграция 0014 (revision 0014_external_knowledge): колонки внешней БЗ (enabled, url, project_id, api_key_encrypted) в таблице assistants.",
     "role": "config",
-    "contentHash": "63d3ac07618d2935b0ce260fd8c45aa035b6b4ff7d63fa7d74b2e7968c979a03",
+    "contentHash": "689f66fa66591ac88584a9ec2b20a3e83bc0191aacfab18fc118c0d43cf2bf42",
     "author": "agent",
-    "updatedAt": "2026-12-15T18:40:19.759Z"
+    "updatedAt": "2026-12-15T18:58:14.892Z"
   },
   {
     "relativePath": "backend/app/core/config.py",
