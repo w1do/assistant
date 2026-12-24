@@ -1,4 +1,11 @@
-export type { Workspace, WorkspaceDetails, WorkspaceInvite, WorkspaceMember } from './types'
+export type {
+  LlmEmbeddingProvider,
+  Workspace,
+  WorkspaceDetails,
+  WorkspaceInvite,
+  WorkspaceLlmDefaults,
+  WorkspaceMember,
+} from './types'
 export type { WorkspaceRole } from '@/shared/lib/workspace-role'
 export {
   workspaceRoleDescriptions,

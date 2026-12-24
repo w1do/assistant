@@ -30,6 +30,18 @@ class Workspace(TimestampMixin, Base):
         Uuid, ForeignKey("users.id", ondelete="CASCADE"), nullable=False
     )
     llm_api_key_encrypted: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Настройки LLM уровня Workspace: свой эндпоинт чата и эмбеддингов.
+    llm_chat_base_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    llm_chat_model: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    llm_chat_api_key_encrypted: Mapped[str | None] = mapped_column(Text, nullable=True)
+    llm_embedding_provider: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    llm_embedding_base_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    llm_embedding_model: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    llm_embedding_api_key_encrypted: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Чем реально построен индекс Qdrant: пишется при успешной индексации документа.
+    embedding_index_signature: Mapped[str | None] = mapped_column(String(1000), nullable=True)
+    embedding_index_model: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    embedding_index_dim: Mapped[int | None] = mapped_column(Integer, nullable=True)
     # Единый баланс аккаунта в копейках, общий для всех ассистентов и каналов.
     balance_minor: Mapped[int] = mapped_column(
         Integer, nullable=False, default=0, server_default="0"

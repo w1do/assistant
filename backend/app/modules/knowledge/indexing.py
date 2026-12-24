@@ -16,7 +16,7 @@ from app.modules.knowledge.parsers import ParserError, parse_document
 from app.modules.workspaces.models import Workspace
 from app.shared.enums import DocumentStatus
 from app.shared.llm.base import Embedder
-from app.shared.llm.resolver import resolve_llm_credentials
+from app.shared.llm.resolver import LLMCredentials, embedding_signature, resolve_llm_credentials
 from app.shared.vector.base import ChunkPoint, VectorStore
 
 logger = logging.getLogger(__name__)
@@ -56,7 +56,7 @@ async def index_document(
     session: AsyncSession,
     document: Document,
     *,
-    embedder_factory: Callable[[str], Embedder],
+    embedder_factory: Callable[[LLMCredentials], Embedder],
     vector_store: VectorStore,
     settings: Settings | None = None,
 ) -> None:
@@ -72,7 +72,7 @@ async def index_document(
 
         workspace = await session.get(Workspace, document.workspace_id)
         credentials = resolve_llm_credentials(workspace, config)
-        embedder = embedder_factory(credentials.api_key)
+        embedder = embedder_factory(credentials)
 
         vectors: list[list[float]] = []
         total = len(chunks)
@@ -110,6 +110,15 @@ async def index_document(
             for chunk, vector in zip(chunks, vectors, strict=True)
         ]
         await vector_store.upsert(document.workspace_id, points)
+        if workspace is not None:
+            # Чем реально построен индекс: смена конфигурации эмбеддингов потребует reindex.
+            workspace.embedding_index_signature = embedding_signature(
+                credentials.embedding_provider,
+                credentials.embedding_base_url,
+                credentials.embedding_model,
+            )
+            workspace.embedding_index_model = credentials.embedding_model
+            workspace.embedding_index_dim = len(vectors[0])
         await _set_state(
             session,
             document,

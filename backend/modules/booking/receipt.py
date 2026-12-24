@@ -26,7 +26,7 @@ from app.core.config import get_settings
 from app.core.errors import LLMProviderError
 from app.modules.workspaces.models import Workspace
 from app.shared.llm.base import ChatModel, ImagePart
-from app.shared.llm.deps import build_chat_client_factory
+from app.shared.llm.client import OpenCodeGoClient
 from app.shared.llm.resolver import resolve_llm_credentials
 
 logger = logging.getLogger(__name__)
@@ -108,8 +108,14 @@ class ReceiptFile:
 
 
 def chat_model_for(workspace: Workspace | None) -> ChatModel:
-    """Чат-модель для разбора чека: ключ проекта, иначе ключ платформы."""
-    return build_chat_client_factory(get_settings())(resolve_llm_credentials(workspace))
+    """Vision-модель для разбора чека: всегда глобальный провайдер, ключ проекта или платформы."""
+    settings = get_settings()
+    credentials = resolve_llm_credentials(workspace, settings)
+    return OpenCodeGoClient(
+        base_url=credentials.base_url,
+        api_key=credentials.api_key,
+        timeout=settings.llm_timeout_seconds,
+    )
 
 
 def parse_json(answer: str) -> dict:

@@ -191,6 +191,14 @@ export async function installApiMocks(page: Page): Promise<MockState> {
       return fulfill(route, 200, {
         ...workspace,
         llm_api_key_masked: 'sk-...7f2a',
+        llm_defaults: {
+          chat_base_url: 'https://api.opencode.ai/v1',
+          chat_model: 'gpt-4o-mini',
+          embedding_provider: 'openai',
+          embedding_base_url: 'https://api.opencode.ai/v1',
+          embedding_model: 'text-embedding-3-small',
+        },
+        embedding_reindex_required: false,
         updated_at: '2026-11-20T10:00:00Z',
       })
     }

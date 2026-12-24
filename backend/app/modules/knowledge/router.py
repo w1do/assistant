@@ -11,6 +11,7 @@ from app.modules.assistants.service import get_assistant_or_404
 from app.modules.knowledge import repository
 from app.modules.knowledge.actions.delete_document_action import DeleteDocumentAction
 from app.modules.knowledge.actions.reindex_document_action import ReindexDocumentAction
+from app.modules.knowledge.actions.reindex_workspace_action import ReindexWorkspaceAction
 from app.modules.knowledge.actions.update_external_knowledge_action import (
     UpdateExternalKnowledgeAction,
 )
@@ -22,6 +23,7 @@ from app.modules.knowledge.schemas import (
     ExternalKnowledgeCheckResult,
     ExternalKnowledgeSettingsRead,
     ExternalKnowledgeSettingsUpdate,
+    KnowledgeReindexResult,
 )
 from app.modules.knowledge.service import (
     check_external_knowledge,
@@ -38,6 +40,24 @@ router = APIRouter(prefix="/api/v1/workspaces", tags=["knowledge"])
 
 VectorStoreDep = Annotated[VectorStore, Depends(get_vector_store)]
 JobQueueDep = Annotated[JobQueue, Depends(get_job_queue)]
+
+
+@router.post(
+    "/{workspace_id}/knowledge/reindex",
+    response_model=KnowledgeReindexResult,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+async def reindex_workspace_knowledge(
+    access: WorkspaceAdmin,
+    session: SessionDep,
+    queue: JobQueueDep,
+    vector_store: VectorStoreDep,
+) -> KnowledgeReindexResult:
+    """Полная переиндексация БЗ Workspace: коллекция удаляется, документы индексируются заново."""
+    queued = await ReindexWorkspaceAction(session, queue=queue, vector_store=vector_store).handle(
+        workspace=access.workspace
+    )
+    return KnowledgeReindexResult(queued=queued)
 
 
 @router.get(

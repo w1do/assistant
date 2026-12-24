@@ -510,6 +510,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/workspaces/{workspace_id}/knowledge/reindex": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Reindex Workspace Knowledge
+         * @description Полная переиндексация БЗ Workspace: коллекция удаляется, документы индексируются заново.
+         */
+        post: operations["reindex_workspace_knowledge_api_v1_workspaces__workspace_id__knowledge_reindex_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/workspaces/{workspace_id}/assistants/{assistant_id}/external-knowledge": {
         parameters: {
             query?: never;
@@ -2727,6 +2747,30 @@ export interface components {
             expires_at: string;
         };
         /**
+         * KnowledgeReindexResult
+         * @description Сколько документов Workspace поставлено в очередь переиндексации.
+         */
+        KnowledgeReindexResult: {
+            /** Queued */
+            queued: number;
+        };
+        /**
+         * LLMDefaultsRead
+         * @description Эффективные глобальные значения LLM без переопределений Workspace (read-only).
+         */
+        LLMDefaultsRead: {
+            /** Chat Base Url */
+            chat_base_url: string;
+            /** Chat Model */
+            chat_model: string;
+            /** Embedding Provider */
+            embedding_provider: string;
+            /** Embedding Base Url */
+            embedding_base_url: string;
+            /** Embedding Model */
+            embedding_model: string;
+        };
+        /**
          * LeadDeliveryStatus
          * @description Итог доставки карточки заявки администраторам бота.
          * @enum {string}
@@ -4026,6 +4070,30 @@ export interface components {
             role: components["schemas"]["Role"];
             /** Llm Api Key Masked */
             llm_api_key_masked?: string | null;
+            /** Llm Chat Base Url */
+            llm_chat_base_url?: string | null;
+            /** Llm Chat Model */
+            llm_chat_model?: string | null;
+            /** Llm Chat Api Key Masked */
+            llm_chat_api_key_masked?: string | null;
+            /** Llm Embedding Provider */
+            llm_embedding_provider?: string | null;
+            /** Llm Embedding Base Url */
+            llm_embedding_base_url?: string | null;
+            /** Llm Embedding Model */
+            llm_embedding_model?: string | null;
+            /** Llm Embedding Api Key Masked */
+            llm_embedding_api_key_masked?: string | null;
+            llm_defaults: components["schemas"]["LLMDefaultsRead"];
+            /** Embedding Index Model */
+            embedding_index_model?: string | null;
+            /** Embedding Index Dim */
+            embedding_index_dim?: number | null;
+            /**
+             * Embedding Reindex Required
+             * @default false
+             */
+            embedding_reindex_required: boolean;
             /**
              * Created At
              * Format: date-time
@@ -4061,6 +4129,20 @@ export interface components {
             name?: string | null;
             /** Llm Api Key */
             llm_api_key?: string | null;
+            /** Llm Chat Base Url */
+            llm_chat_base_url?: string | null;
+            /** Llm Chat Model */
+            llm_chat_model?: string | null;
+            /** Llm Chat Api Key */
+            llm_chat_api_key?: string | null;
+            /** Llm Embedding Provider */
+            llm_embedding_provider?: ("openai" | "ollama") | null;
+            /** Llm Embedding Base Url */
+            llm_embedding_base_url?: string | null;
+            /** Llm Embedding Model */
+            llm_embedding_model?: string | null;
+            /** Llm Embedding Api Key */
+            llm_embedding_api_key?: string | null;
         };
     };
     responses: never;
@@ -5200,6 +5282,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["GuardEventRead"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    reindex_workspace_knowledge_api_v1_workspaces__workspace_id__knowledge_reindex_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspace_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KnowledgeReindexResult"];
                 };
             };
             /** @description Validation Error */

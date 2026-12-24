@@ -8,8 +8,30 @@ export interface Workspace {
   createdAt: string
 }
 
+export type LlmEmbeddingProvider = 'openai' | 'ollama'
+
+/** Эффективные значения LLM платформы без переопределений проекта. */
+export interface WorkspaceLlmDefaults {
+  chatBaseUrl: string
+  chatModel: string
+  embeddingProvider: LlmEmbeddingProvider
+  embeddingBaseUrl: string
+  embeddingModel: string
+}
+
 export interface WorkspaceDetails extends Workspace {
   llmApiKeyMasked: string | null
+  llmChatBaseUrl: string | null
+  llmChatModel: string | null
+  llmChatApiKeyMasked: string | null
+  llmEmbeddingProvider: LlmEmbeddingProvider | null
+  llmEmbeddingBaseUrl: string | null
+  llmEmbeddingModel: string | null
+  llmEmbeddingApiKeyMasked: string | null
+  llmDefaults: WorkspaceLlmDefaults
+  embeddingIndexModel: string | null
+  embeddingIndexDim: number | null
+  embeddingReindexRequired: boolean
   updatedAt: string
 }
 

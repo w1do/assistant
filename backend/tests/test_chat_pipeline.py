@@ -430,3 +430,48 @@ async def test_test_telegram_requires_token(client: AsyncClient, superadmin: dic
     )
     assert response.status_code == 400
     assert response.json()["error"]["code"] == "bad_request"
+
+
+async def test_incompatible_index_skips_kb_search(
+    client: AsyncClient, superadmin: dict, chat, vector_store, embedder, caplog
+) -> None:
+    """Индекс другой модели эмбеддингов: поиск пропускается, ответ остаётся без контекста БЗ."""
+    workspace, assistant = await setup(client, superadmin)
+    uploaded = await client.post(
+        f"/api/v1/workspaces/{workspace['id']}/assistants/{assistant['id']}/documents",
+        headers=auth_headers(superadmin["token"]),
+        files=[("files", ("kb.txt", "Доставка от двух до пяти дней.".encode(), "text/plain"))],
+    )
+    assert uploaded.status_code == 201, uploaded.text
+    embed_calls_after_upload = len(embedder.calls)
+
+    vector_store.search_results = [
+        {
+            "score": 0.95,
+            "payload": {"filename": "kb.txt", "page": 1, "text": "Доставка 2–5 дней."},
+        }
+    ]
+    changed = await client.patch(
+        f"/api/v1/workspaces/{workspace['id']}",
+        json={"llm_embedding_model": "другая-модель"},
+        headers=auth_headers(superadmin["token"]),
+    )
+    assert changed.status_code == 200
+    assert changed.json()["embedding_reindex_required"] is True
+
+    chat.answer = "Отвечу без базы знаний."
+    with caplog.at_level(logging.WARNING):
+        response = await post_test_chat(
+            client,
+            superadmin["token"],
+            workspace["id"],
+            assistant["id"],
+            {"message": "Сколько идёт доставка?"},
+        )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["sources"] == []
+    assert body["answer"] == "Отвечу без базы знаний."
+    # Вектор вопроса не вычислялся: несовместимый поиск пропущен целиком.
+    assert len(embedder.calls) == embed_calls_after_upload
+    assert any(workspace["id"] in record.getMessage() for record in caplog.records)

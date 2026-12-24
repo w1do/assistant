@@ -23,6 +23,14 @@ function workspaceDto(role: string) {
     role,
     created_at: '2026-01-01T00:00:00Z',
     llm_api_key_masked: null,
+    llm_defaults: {
+      chat_base_url: 'https://api.opencode.ai/v1',
+      chat_model: 'gpt-4o-mini',
+      embedding_provider: 'openai',
+      embedding_base_url: 'https://api.opencode.ai/v1',
+      embedding_model: 'text-embedding-3-small',
+    },
+    embedding_reindex_required: false,
     updated_at: '2026-01-01T00:00:00Z',
   }
 }

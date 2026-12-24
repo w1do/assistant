@@ -52,3 +52,9 @@ class ExternalKnowledgeCheckResult(APIModel):
     ok: bool
     status: str
     message: str
+
+
+class KnowledgeReindexResult(APIModel):
+    """Сколько документов Workspace поставлено в очередь переиндексации."""
+
+    queued: int

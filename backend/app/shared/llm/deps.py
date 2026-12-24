@@ -8,21 +8,32 @@ from fastapi import Depends
 from app.core.config import Settings, get_settings
 from app.core.errors import LLMNotConfiguredError
 from app.shared.llm.base import ChatModel, Embedder
-from app.shared.llm.client import OpenCodeGoClient, OpenCodeGoEmbedder
+from app.shared.llm.client import OllamaClient, OllamaEmbedder, OpenCodeGoClient, OpenCodeGoEmbedder
 from app.shared.llm.resolver import LLMCredentials
 
-EmbedderFactory = Callable[[str], Embedder]
+EmbedderFactory = Callable[[LLMCredentials], Embedder]
 ChatClientFactory = Callable[[LLMCredentials], ChatModel]
 
 
 def build_embedder_factory(settings: Settings) -> EmbedderFactory:
-    def factory(api_key: str) -> Embedder:
+    def factory(credentials: LLMCredentials) -> Embedder:
+        if credentials.embedding_provider == "ollama":
+            ollama = OllamaClient(
+                base_url=credentials.embedding_base_url,
+                api_key=credentials.embedding_api_key,
+                timeout=settings.llm_timeout_seconds,
+            )
+            return OllamaEmbedder(
+                ollama,
+                model=credentials.embedding_model,
+                num_ctx=credentials.embedding_num_ctx,
+            )
         client = OpenCodeGoClient(
-            base_url=settings.opencode_go_base_url,
-            api_key=api_key,
+            base_url=credentials.embedding_base_url,
+            api_key=credentials.embedding_api_key,
             timeout=settings.llm_timeout_seconds,
         )
-        return OpenCodeGoEmbedder(client, model=settings.llm_embedding_model)
+        return OpenCodeGoEmbedder(client, model=credentials.embedding_model)
 
     return factory
 
@@ -30,8 +41,8 @@ def build_embedder_factory(settings: Settings) -> EmbedderFactory:
 def build_chat_client_factory(settings: Settings) -> ChatClientFactory:
     def factory(credentials: LLMCredentials) -> ChatModel:
         return OpenCodeGoClient(
-            base_url=credentials.base_url,
-            api_key=credentials.api_key,
+            base_url=credentials.chat_base_url,
+            api_key=credentials.chat_api_key,
             timeout=settings.llm_timeout_seconds,
         )
 

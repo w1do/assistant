@@ -69,12 +69,12 @@ async def create_workspace(
     session: SessionDep,
 ) -> WorkspaceDetail:
     workspace = await CreateWorkspaceAction(session).handle(owner=user, name=payload.name)
-    return workspace_detail(workspace, Role.OWNER, get_cipher())
+    return await workspace_detail(session, workspace, Role.OWNER, get_cipher())
 
 
 @router.get("/{workspace_id}", response_model=WorkspaceDetail)
-async def get_workspace(access: WorkspaceMember) -> WorkspaceDetail:
-    return workspace_detail(access.workspace, access.role, get_cipher())
+async def get_workspace(access: WorkspaceMember, session: SessionDep) -> WorkspaceDetail:
+    return await workspace_detail(session, access.workspace, access.role, get_cipher())
 
 
 @router.patch("/{workspace_id}", response_model=WorkspaceDetail)
@@ -85,11 +85,9 @@ async def update_workspace(
 ) -> WorkspaceDetail:
     workspace = await UpdateWorkspaceAction(session).handle(
         workspace=access.workspace,
-        name=payload.name,
-        llm_api_key=payload.llm_api_key,
-        llm_api_key_provided="llm_api_key" in payload.model_fields_set,
+        payload=payload,
     )
-    return workspace_detail(workspace, access.role, get_cipher())
+    return await workspace_detail(session, workspace, access.role, get_cipher())
 
 
 @router.delete("/{workspace_id}", status_code=status.HTTP_204_NO_CONTENT)

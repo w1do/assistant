@@ -7,6 +7,50 @@
 
 ### Added
 
+- **Настройки LLM уровня Workspace и отдельные эндпоинты чата/эмбеддингов.** Миграция
+  `0018_workspace_llm_settings` добавляет в `workspaces` поля `llm_chat_base_url`,
+  `llm_chat_model`, `llm_chat_api_key_encrypted`, `llm_embedding_provider`,
+  `llm_embedding_base_url`, `llm_embedding_model`, `llm_embedding_api_key_encrypted` и
+  состояние индекса `embedding_index_signature`, `embedding_index_model`,
+  `embedding_index_dim`. `PATCH /api/v1/workspaces/{workspace_id}` (админ) принимает эти
+  поля: непереданное не меняется, пустая строка или `null` сбрасывает к глобальному
+  умолчанию, ключи шифруются (`SecretCipher`), URL проходят SSRF-проверку
+  `validate_llm_url`. Карточка Workspace (`WorkspaceDetail`) отдаёт маски ключей
+  (`llm_chat_api_key_masked`, `llm_embedding_api_key_masked`), переопределения,
+  `llm_defaults` (эффективные глобальные значения), `embedding_index_model`,
+  `embedding_index_dim` и `embedding_reindex_required`. Резолвер
+  (`backend/app/shared/llm/resolver.py`) выбирает чат-эндпоинт по приоритету
+  Workspace → `LLM_CHAT_BASE_URL` → `OPENCODE_GO_BASE_URL` (ключ — `llm_chat_api_key`
+  Workspace, иначе общий ключ Workspace; для ENV-эндпоинта обязателен `LLM_CHAT_API_KEY`),
+  эндпоинт эмбеддингов — Workspace → `LLM_EMBEDDING_BASE_URL` → `OPENCODE_GO_BASE_URL` с
+  провайдером `openai` или `ollama` (`LLM_EMBEDDING_PROVIDER`); общий ключ Workspace и
+  глобальный ключ на переопределённый эндпоинт не отправляются. Новые переменные
+  окружения: `LLM_CHAT_BASE_URL`, `LLM_CHAT_API_KEY`, `LLM_EMBEDDING_BASE_URL`,
+  `LLM_EMBEDDING_API_KEY`, `LLM_EMBEDDING_PROVIDER`, `LLM_EMBEDDING_NUM_CTX` (окно
+  контекста ollama-эмбеддингов, по умолчанию 512), `LLM_ALLOW_PRIVATE_LLM_URLS`;
+  проброшены в `backend`/`worker` в `docker-compose.yml` и через `x-backend-env` в
+  `docker-compose.prod.yml`. Клиент Ollama (`OllamaClient`/`OllamaEmbedder` в
+  `backend/app/shared/llm/client.py`) отправляет `POST /api/embed` с `options.num_ctx` и
+  `truncate: true`, суффикс `/v1` у адреса обрезается, ключ опционален (пустой — без
+  `Authorization`); ретраи общие с OpenCode Go. Индексация пишет в Workspace сигнатуру
+  `provider|base_url|model`, модель и фактическую размерность векторов; при несовпадении
+  с текущей конфигурацией (`embedding_reindex_required`) пайплайн пропускает локальный
+  поиск с `warning` в лог, внешняя база продолжает работать. Полная переиндексация —
+  `POST /api/v1/workspaces/{workspace_id}/knowledge/reindex` (админ, `202 {"queued": N}`):
+  коллекция удаляется, документы сбрасываются в `uploaded`, сигнатура обнуляется, задачи
+  `index_document` ставятся через `safe_enqueue`. `EMBEDDING_DIM` участвует только в
+  проверке совместимости индекса с глобальной openai-моделью; коллекция создаётся с
+  размерностью фактических векторов. В панели настройки задаются в форме «Профиль
+  проекта» — блок «Модели ИИ».
+- **UI настроек LLM в панели.** Форма «Профиль проекта»
+  (`frontend/src/features/workspaces/ui/workspace-settings-form.tsx`) получила блок
+  «Модели ИИ» с секциями «Модель ответов» и «Модель эмбеддингов»: Base URL, модель,
+  API-ключ (провайдер эмбеддингов — `openai` или `ollama`). Ключи показываются только
+  маской, пустые поля — значения платформы по умолчанию; показываются размерность и
+  модель текущего индекса БЗ. При `embedding_reindex_required` выводится баннер
+  «Нужна переиндексация базы знаний» с кнопкой «Переиндексировать базу знаний»
+  (`POST /api/v1/workspaces/{workspace_id}/knowledge/reindex`, с диалогом подтверждения).
+  Для роли `editor` поля только для чтения.
 - **Пагинация списков.** Маршруты с `page_params` (`backend/app/shared/pagination.py`,
   `page` от 1, `page_size` от 1 до 200, по умолчанию 100) получили пользователи бота
   (`GET .../users`, вместе с `tag` и `search`), теги, рассылки, история версий сценария,
@@ -462,6 +506,16 @@ rate_limited` с `details.retry_after` и `details.limit`.
 
 ### Changed
 
+- **Сценарии на модели чата, vision чеков на глобальном провайдере.** Классификатор
+  интентов и семантический подбор переходов (`backend/app/modules/scenarios/runtime.py`)
+  используют `chat_model` через `chat_factory` вместо `tagging_model`: маршрутизация
+  идёт на чат-эндпоинт (включая переопределения Workspace и `LLM_CHAT_BASE_URL`),
+  генерация черновиков уже работала на модели чата. Разбор чеков модуля «Записи»
+  (`backend/modules/booking/receipt.py`) явно закреплён за глобальным провайдером
+  `OPENCODE_GO_BASE_URL` (ключ — общий ключ Workspace, иначе глобальный) и не следует
+  на отдельный чат-эндпоинт; тегирование остаётся на глобальном ключе и
+  `LLM_TAGGING_MODEL`. Фабрика эмбеддера принимает `LLMCredentials` вместо ключа строкой
+  (`backend/app/shared/llm/deps.py`, `backend/app/workers/context.py`).
 - **Клиент Telegram: протокол, backoff с jitter и `retry_after` до 30 с.** В
   `backend/app/modules/telegram/client.py` выделен `TelegramClientProtocol` (методы
   `get_me`, `set_webhook`, `delete_webhook`, `get_webhook_info`, `send_message`,
@@ -501,6 +555,18 @@ rate_limited` с `details.retry_after` и `details.limit`.
 
 ### Security
 
+- **SSRF-проверка LLM-URL Workspace.** Новый guard `validate_llm_url`
+  (`backend/app/shared/llm/url_guard.py`) при сохранении `llm_chat_base_url` и
+  `llm_embedding_base_url` в `PATCH /api/v1/workspaces/{workspace_id}`: только
+  `http`/`https` с хостом, запрещены `localhost`, `*.localhost`, `*.local` и приватные,
+  loopback, link-local, reserved, multicast, unspecified адреса (IP-литерал и
+  DNS-резолв); небезопасный адрес — `422 validation_failed`. Проверка best-effort:
+  выполняется один раз при сохранении, при сбое DNS сохранение не блокируется, от DNS
+  rebinding между сохранением и запросом не защищает. `LLM_ALLOW_PRIVATE_LLM_URLS=true`
+  отключает проверку адресов (для разработки). Ключи чата и эмбеддингов Workspace
+  (`llm_chat_api_key_encrypted`, `llm_embedding_api_key_encrypted`) шифруются и
+  возвращаются только маской; общий ключ Workspace и глобальный ключ на переопределённый
+  эндпоинт не отправляются.
 - **Скан утечек в CI.** Новый job `secrets`: `gitleaks/gitleaks-action@v2` со всей
   историей (`fetch-depth: 0`) и конфигом `.gitleaks.toml` (allowlist для поддельных
   токенов в тестовых фикстурах); используются `GITHUB_TOKEN` и штатные правила gitleaks.
@@ -564,6 +630,17 @@ email_not_confirmed`, «Подтвердите email, чтобы продолж�
 
 ### Docs
 
+- Настройки LLM Workspace и отдельные эндпоинты: `docs/architecture.md` — раздел 5
+  (приоритеты резолва, чат-эндпоинт, эмбеддинги openai/ollama, настройки Workspace,
+  тегирование и vision на глобальном провайдере), подраздел «Совместимость индекса и
+  переиндексация» в разделе 4, пропуск локального поиска в шаге 9, миграция
+  `0018_workspace_llm_settings`; `docs/api.md` — `WorkspaceDetail` (`llm_defaults`,
+  маски ключей, состояние индекса), правила `PATCH` и SSRF-валидация URL,
+  `POST .../knowledge/reindex`, обновлённые счётчики маршрутов (80 в таблицах,
+  112 декораторов); `docs/deployment.md` — новые ENV, смена эмбеддингов и
+  переиндексация, пункт про векторы в откате; `docs/decisions.md` — приоритет ключей,
+  отдельные эндпоинты и сигнатура индекса; `docs/security.md` — шифруемые поля,
+  SSRF-проверка LLM-URL и её ограничения, ротация ключей чата/эмбеддингов.
 - Пакет 5: `docs/api.md` — пагинация `page`/`page_size` и формы ответов, `503
   queue_unavailable` вебхука, фильтр `tag` в Python и окно записей; `docs/architecture.md`
   — откат `UnitOfWork` при ошибке `commit()`, `TelegramClientProtocol`, backoff/`retry_after`

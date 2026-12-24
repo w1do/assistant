@@ -47,6 +47,10 @@ class Settings(BaseSettings):
 
     opencode_go_base_url: str = ""
     opencode_go_api_key: SecretStr | None = None
+    # Отдельный OpenAI-совместимый эндпоинт только для чата; пусто — общий OPENCODE_GO_*.
+    # Тегирование и vision всегда остаются на глобальном провайдере.
+    llm_chat_base_url: str = ""
+    llm_chat_api_key: SecretStr | None = None
     llm_chat_model: str = "deepseek-v4.1-flash"
     # Модель для разбора картинок (чек, скриншот): должна принимать image_url
     llm_vision_model: str = "moonshotai/kimi-k3.1-pro"
@@ -56,6 +60,14 @@ class Settings(BaseSettings):
         "openai/gpt-6-luna",
     ]
     llm_embedding_model: str = "text-embedding-3-small"
+    # Отдельный эндпоинт эмбеддингов; пусто — общий OPENCODE_GO_BASE_URL.
+    llm_embedding_base_url: str = ""
+    llm_embedding_api_key: SecretStr | None = None
+    llm_embedding_provider: Literal["openai", "ollama"] = "openai"
+    # Окно контекста ollama-эмбеддингов: влияет на качество векторов.
+    llm_embedding_num_ctx: int = 512
+    # Разрешить приватные и локальные адреса в LLM-URL Workspace (проверка SSRF).
+    llm_allow_private_llm_urls: bool = False
     llm_tagging_model: str = "deepseek-v4.1-flash"
     embedding_dim: int = 1536
     llm_timeout_seconds: float = 60.0

@@ -478,6 +478,9 @@ def media_root(tmp_path, monkeypatch) -> Any:
     monkeypatch.setenv("MEDIA_ROOT", str(tmp_path / "media"))
     monkeypatch.setenv("RATE_LIMIT_REQUESTS", "10000")
     monkeypatch.setenv("RATE_LIMIT_WINDOW_SECONDS", "60")
+    # Размерность фейкового эмбеддера: совпадает с EMBEDDING_DIM, чтобы сигнатура
+    # индекса не требовала переиндексации в базовых сценариях.
+    monkeypatch.setenv("EMBEDDING_DIM", "8")
     # Базовый прогон идёт в grace-периоде биллинга: списание и блокировка по балансу
     # выключены, поэтому новые аккаунты отвечают без пополнения. Тесты биллинга
     # включают BILLING_ENFORCED=true и кладут баланс сами.

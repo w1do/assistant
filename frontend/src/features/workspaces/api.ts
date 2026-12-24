@@ -3,6 +3,7 @@ import {
   mapWorkspaceDetails,
   mapWorkspaceInvite,
   mapWorkspaceMember,
+  type LlmEmbeddingProvider,
   type Workspace,
   type WorkspaceDetails,
   type WorkspaceDetailsDto,
@@ -42,6 +43,13 @@ export async function deleteWorkspace(workspaceId: string): Promise<void> {
 export interface UpdateWorkspacePayload {
   name?: string
   llmApiKey?: string
+  llmChatBaseUrl?: string
+  llmChatModel?: string
+  llmChatApiKey?: string
+  llmEmbeddingProvider?: LlmEmbeddingProvider
+  llmEmbeddingBaseUrl?: string
+  llmEmbeddingModel?: string
+  llmEmbeddingApiKey?: string
 }
 
 export async function updateWorkspace(
@@ -53,10 +61,40 @@ export async function updateWorkspace(
     body: {
       ...(payload.name !== undefined ? { name: payload.name } : {}),
       ...(payload.llmApiKey ? { llm_api_key: payload.llmApiKey } : {}),
+      // Пустая строка в новых полях — сброс к умолчанию платформы.
+      ...(payload.llmChatBaseUrl !== undefined
+        ? { llm_chat_base_url: payload.llmChatBaseUrl }
+        : {}),
+      ...(payload.llmChatModel !== undefined ? { llm_chat_model: payload.llmChatModel } : {}),
+      ...(payload.llmChatApiKey !== undefined ? { llm_chat_api_key: payload.llmChatApiKey } : {}),
+      ...(payload.llmEmbeddingProvider !== undefined
+        ? { llm_embedding_provider: payload.llmEmbeddingProvider }
+        : {}),
+      ...(payload.llmEmbeddingBaseUrl !== undefined
+        ? { llm_embedding_base_url: payload.llmEmbeddingBaseUrl }
+        : {}),
+      ...(payload.llmEmbeddingModel !== undefined
+        ? { llm_embedding_model: payload.llmEmbeddingModel }
+        : {}),
+      ...(payload.llmEmbeddingApiKey !== undefined
+        ? { llm_embedding_api_key: payload.llmEmbeddingApiKey }
+        : {}),
     },
   })
 
   return mapWorkspaceDetails(data)
+}
+
+export interface KnowledgeReindexResult {
+  queued: number
+}
+
+export async function reindexWorkspaceKnowledge(
+  workspaceId: string,
+): Promise<KnowledgeReindexResult> {
+  return request<KnowledgeReindexResult>(endpoints.workspaces.reindexKnowledge(workspaceId), {
+    method: 'POST',
+  })
 }
 
 export async function listWorkspaceMembers(workspaceId: string): Promise<WorkspaceMember[]> {

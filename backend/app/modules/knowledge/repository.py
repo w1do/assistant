@@ -6,6 +6,7 @@ from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.knowledge.models import Document
+from app.shared.enums import DocumentStatus
 
 
 def documents_stmt(workspace_id: UUID, assistant_id: UUID):
@@ -86,6 +87,21 @@ async def counts_for_assistants(
 async def list_documents_for_workspace(session: AsyncSession, workspace_id: UUID) -> list[Document]:
     result = await session.scalars(select(Document).where(Document.workspace_id == workspace_id))
     return list(result.all())
+
+
+async def count_indexed_for_workspace(session: AsyncSession, workspace_id: UUID) -> int:
+    """Сколько документов Workspace реально лежит в индексе (статус ready)."""
+    return int(
+        await session.scalar(
+            select(func.count())
+            .select_from(Document)
+            .where(
+                Document.workspace_id == workspace_id,
+                Document.status == DocumentStatus.READY,
+            )
+        )
+        or 0
+    )
 
 
 async def delete_documents_for_workspace(session: AsyncSession, workspace_id: UUID) -> None:

@@ -269,7 +269,7 @@ async def _classify(
         return None
     classifier = IntentClassifier(
         chat=ctx.chat_factory(credentials),
-        model=credentials.tagging_model,
+        model=credentials.chat_model,
         cache=ctx.cache,
         settings=ctx.settings,
     )
@@ -288,7 +288,7 @@ def _edge_matcher(ctx: ScenarioContext) -> SemanticEdgeMatcher | None:
         return None
     return SemanticEdgeMatcher(
         chat=ctx.chat_factory(credentials),
-        model=credentials.tagging_model,
+        model=credentials.chat_model,
         settings=ctx.settings,
     )
 

@@ -1,5 +1,6 @@
 """Workspace: создание, настройки, роли, участники и приглашения."""
 
+import socket
 from datetime import timedelta
 from uuid import UUID, uuid4
 
@@ -8,23 +9,41 @@ from httpx import AsyncClient
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.core.config import get_settings
 from app.core.errors import EmailNotConfirmedError
 from app.core.security import create_access_token
+from app.modules.knowledge.actions.reindex_workspace_action import ReindexWorkspaceAction
+from app.modules.knowledge.models import Document
 from app.modules.users import repository as users_repository
 from app.modules.workspaces.actions.accept_invite_action import AcceptInviteAction
 from app.modules.workspaces.models import Invite, Workspace
+from app.shared.enums import DocumentStatus
 from app.shared.time import utcnow
 from tests.conftest import (
     DEFAULT_PASSWORD,
     accept_invite,
     add_member,
     auth_headers,
+    create_assistant,
     create_workspace,
     extract_token_from_link,
     invite_member,
     register_and_login,
     register_user,
 )
+
+
+@pytest.fixture(autouse=True)
+def llm_env(monkeypatch) -> None:
+    monkeypatch.setenv("OPENCODE_GO_BASE_URL", "https://llm.test/v1")
+    monkeypatch.setenv("OPENCODE_GO_API_KEY", "global-key")
+    # Нейтрализуем значения из окружения разработчика: тесты не зависят от них.
+    monkeypatch.setenv("LLM_CHAT_BASE_URL", "")
+    monkeypatch.setenv("LLM_CHAT_API_KEY", "")
+    monkeypatch.setenv("LLM_EMBEDDING_BASE_URL", "")
+    monkeypatch.setenv("LLM_EMBEDDING_API_KEY", "")
+    get_settings.cache_clear()
+    yield
 
 
 async def test_create_workspace_makes_creator_owner(client: AsyncClient, superadmin: dict) -> None:
@@ -106,6 +125,17 @@ async def test_llm_api_key_is_encrypted_and_masked(
         "slug",
         "role",
         "llm_api_key_masked",
+        "llm_chat_base_url",
+        "llm_chat_model",
+        "llm_chat_api_key_masked",
+        "llm_embedding_provider",
+        "llm_embedding_base_url",
+        "llm_embedding_model",
+        "llm_embedding_api_key_masked",
+        "llm_defaults",
+        "embedding_index_model",
+        "embedding_index_dim",
+        "embedding_reindex_required",
         "created_at",
         "updated_at",
     }
@@ -454,3 +484,281 @@ async def test_workspace_rows_are_persisted(
         )
     assert stored is not None
     assert stored.slug == "persist"
+
+
+async def test_llm_settings_patch_masks_and_reset(
+    client: AsyncClient,
+    superadmin: dict,
+    session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch,
+) -> None:
+    monkeypatch.setattr(
+        socket, "getaddrinfo", lambda host, port: [(2, 1, 6, "", ("93.184.216.34", 443))]
+    )
+    workspace = await create_workspace(client, superadmin["token"], "Настройки LLM")
+    url = f"/api/v1/workspaces/{workspace['id']}"
+    headers = auth_headers(superadmin["token"])
+
+    patched = await client.patch(
+        url,
+        json={
+            "llm_chat_base_url": "https://chat.example.com/v1",
+            "llm_chat_model": "my-chat",
+            "llm_chat_api_key": "sk-chatkey12345678",
+            "llm_embedding_provider": "ollama",
+            "llm_embedding_base_url": "https://ollama.example.com",
+            "llm_embedding_model": "nomic-embed-text",
+            "llm_embedding_api_key": "sk-embedkey12345678",
+        },
+        headers=headers,
+    )
+    assert patched.status_code == 200, patched.text
+    body = patched.json()
+    assert body["llm_chat_base_url"] == "https://chat.example.com/v1"
+    assert body["llm_chat_model"] == "my-chat"
+    assert body["llm_chat_api_key_masked"] == "sk-…5678"
+    assert body["llm_embedding_provider"] == "ollama"
+    assert body["llm_embedding_base_url"] == "https://ollama.example.com"
+    assert body["llm_embedding_model"] == "nomic-embed-text"
+    assert body["llm_embedding_api_key_masked"] == "sk-…5678"
+    assert "llm_chat_api_key" not in body
+    assert "llm_embedding_api_key" not in body
+
+    async with session_factory() as session:
+        stored = await session.get(Workspace, UUID(workspace["id"]))
+    assert stored is not None
+    assert stored.llm_chat_api_key_encrypted
+    assert "sk-chatkey12345678" not in stored.llm_chat_api_key_encrypted
+    assert stored.llm_embedding_api_key_encrypted
+    assert "sk-embedkey12345678" not in stored.llm_embedding_api_key_encrypted
+
+    # Непереданные поля не меняются.
+    renamed = await client.patch(url, json={"name": "Переименован"}, headers=headers)
+    assert renamed.status_code == 200
+    assert renamed.json()["llm_chat_model"] == "my-chat"
+    assert renamed.json()["llm_embedding_provider"] == "ollama"
+    assert renamed.json()["llm_chat_api_key_masked"] == "sk-…5678"
+
+    # Пустая строка и null сбрасывают значения к умолчанию.
+    cleared = await client.patch(
+        url,
+        json={
+            "llm_chat_base_url": "",
+            "llm_chat_model": "",
+            "llm_chat_api_key": "",
+            "llm_embedding_provider": None,
+            "llm_embedding_base_url": None,
+            "llm_embedding_model": "",
+            "llm_embedding_api_key": "",
+        },
+        headers=headers,
+    )
+    assert cleared.status_code == 200, cleared.text
+    body = cleared.json()
+    assert body["llm_chat_base_url"] is None
+    assert body["llm_chat_model"] is None
+    assert body["llm_chat_api_key_masked"] is None
+    assert body["llm_embedding_provider"] is None
+    assert body["llm_embedding_base_url"] is None
+    assert body["llm_embedding_model"] is None
+    assert body["llm_embedding_api_key_masked"] is None
+
+
+async def test_llm_defaults_in_detail(client: AsyncClient, superadmin: dict, monkeypatch) -> None:
+    monkeypatch.setenv("LLM_CHAT_MODEL", "global-chat")
+    monkeypatch.setenv("LLM_EMBEDDING_MODEL", "global-embed")
+    monkeypatch.setenv("LLM_EMBEDDING_BASE_URL", "https://embed.example.com/v1")
+    get_settings.cache_clear()
+    workspace = await create_workspace(client, superadmin["token"], "Дефолты")
+
+    detail = await client.get(
+        f"/api/v1/workspaces/{workspace['id']}", headers=auth_headers(superadmin["token"])
+    )
+    assert detail.status_code == 200
+    assert detail.json()["llm_defaults"] == {
+        "chat_base_url": "https://llm.test/v1",
+        "chat_model": "global-chat",
+        "embedding_provider": "openai",
+        "embedding_base_url": "https://embed.example.com/v1",
+        "embedding_model": "global-embed",
+    }
+    assert detail.json()["embedding_reindex_required"] is False
+
+
+async def test_llm_url_ssrf_validation(client: AsyncClient, superadmin: dict, monkeypatch) -> None:
+    monkeypatch.setattr(
+        socket, "getaddrinfo", lambda host, port: [(2, 1, 6, "", ("93.184.216.34", 443))]
+    )
+    workspace = await create_workspace(client, superadmin["token"], "SSRF")
+    url = f"/api/v1/workspaces/{workspace['id']}"
+    headers = auth_headers(superadmin["token"])
+
+    for bad in [
+        "http://localhost:11434",
+        "http://127.0.0.1/v1",
+        "http://10.0.0.5/v1",
+        "http://169.254.169.254/v1",
+        "ftp://llm.example.com",
+    ]:
+        for field in ("llm_chat_base_url", "llm_embedding_base_url"):
+            denied = await client.patch(url, json={field: bad}, headers=headers)
+            assert denied.status_code == 422, denied.text
+            assert denied.json()["error"]["code"] == "validation_failed"
+
+    allowed = await client.patch(
+        url, json={"llm_chat_base_url": "https://llm.example.com/v1"}, headers=headers
+    )
+    assert allowed.status_code == 200, allowed.text
+
+
+async def test_llm_url_private_allowed_by_flag(
+    client: AsyncClient, superadmin: dict, monkeypatch
+) -> None:
+    monkeypatch.setenv("LLM_ALLOW_PRIVATE_LLM_URLS", "true")
+    get_settings.cache_clear()
+    workspace = await create_workspace(client, superadmin["token"], "Локальный LLM")
+
+    patched = await client.patch(
+        f"/api/v1/workspaces/{workspace['id']}",
+        json={"llm_embedding_base_url": "http://localhost:11434"},
+        headers=auth_headers(superadmin["token"]),
+    )
+    assert patched.status_code == 200, patched.text
+    assert patched.json()["llm_embedding_base_url"] == "http://localhost:11434"
+
+
+async def test_editor_cannot_patch_llm_settings(client: AsyncClient, superadmin: dict) -> None:
+    editor = await register_and_login(client, email="llm-editor@example.com")
+    workspace = await create_workspace(client, superadmin["token"], "Права LLM")
+    await add_member(
+        client,
+        owner_token=superadmin["token"],
+        workspace_id=workspace["id"],
+        user=editor,
+        role="editor",
+    )
+    denied = await client.patch(
+        f"/api/v1/workspaces/{workspace['id']}",
+        json={"llm_chat_model": "чужая модель"},
+        headers=auth_headers(editor["token"]),
+    )
+    assert denied.status_code == 403
+    assert denied.json()["error"]["code"] == "forbidden"
+
+
+async def _upload_document(
+    client: AsyncClient, token: str, workspace_id: str, assistant_id: str
+) -> dict:
+    response = await client.post(
+        f"/api/v1/workspaces/{workspace_id}/assistants/{assistant_id}/documents",
+        headers=auth_headers(token),
+        files=[("files", ("kb.txt", "Доставка от двух до пяти дней.".encode(), "text/plain"))],
+    )
+    assert response.status_code == 201, response.text
+    return response.json()[0]
+
+
+async def test_embedding_reindex_required_and_full_reindex(
+    client: AsyncClient,
+    superadmin: dict,
+    job_queue,
+    vector_store,
+) -> None:
+    workspace = await create_workspace(client, superadmin["token"], "Индекс")
+    assistant = await create_assistant(client, superadmin["token"], workspace["id"])
+    url = f"/api/v1/workspaces/{workspace['id']}"
+    headers = auth_headers(superadmin["token"])
+
+    detail = await client.get(url, headers=headers)
+    assert detail.json()["embedding_reindex_required"] is False
+    assert detail.json()["embedding_index_model"] is None
+    assert detail.json()["embedding_index_dim"] is None
+
+    await _upload_document(client, superadmin["token"], workspace["id"], assistant["id"])
+    detail = await client.get(url, headers=headers)
+    body = detail.json()
+    assert body["embedding_index_model"] == "text-embedding-3-small"
+    assert body["embedding_index_dim"] == 8
+    assert body["embedding_reindex_required"] is False
+
+    # Смена модели эмбеддингов делает старый индекс несовместимым.
+    changed = await client.patch(url, json={"llm_embedding_model": "other-model"}, headers=headers)
+    assert changed.status_code == 200
+    detail = await client.get(url, headers=headers)
+    assert detail.json()["embedding_reindex_required"] is True
+
+    reindexed = await client.post(f"{url}/knowledge/reindex", headers=headers)
+    assert reindexed.status_code == 202, reindexed.text
+    assert reindexed.json() == {"queued": 1}
+    assert str(UUID(workspace["id"])) in vector_store.deleted_collections
+    assert len(job_queue.jobs("index_document")) == 2
+
+    # Инлайн-очередь уже переиндексировала документ новой моделью.
+    detail = await client.get(url, headers=headers)
+    body = detail.json()
+    assert body["embedding_reindex_required"] is False
+    assert body["embedding_index_model"] == "other-model"
+
+
+async def test_reindex_requires_admin(client: AsyncClient, superadmin: dict) -> None:
+    editor = await register_and_login(client, email="reindex-editor@example.com")
+    workspace = await create_workspace(client, superadmin["token"], "Reindex права")
+    await add_member(
+        client,
+        owner_token=superadmin["token"],
+        workspace_id=workspace["id"],
+        user=editor,
+        role="editor",
+    )
+    denied = await client.post(
+        f"/api/v1/workspaces/{workspace['id']}/knowledge/reindex",
+        headers=auth_headers(editor["token"]),
+    )
+    assert denied.status_code == 403
+
+    empty = await client.post(
+        f"/api/v1/workspaces/{workspace['id']}/knowledge/reindex",
+        headers=auth_headers(superadmin["token"]),
+    )
+    assert empty.status_code == 202
+    assert empty.json() == {"queued": 0}
+
+
+async def test_reindex_action_resets_documents_and_signature(
+    client: AsyncClient,
+    superadmin: dict,
+    session_factory: async_sessionmaker[AsyncSession],
+    vector_store,
+) -> None:
+    """Экшен сбрасывает статусы и сигнатуру, задачи ставит без выполнения эмбеддингов."""
+    workspace = await create_workspace(client, superadmin["token"], "Сброс")
+    assistant = await create_assistant(client, superadmin["token"], workspace["id"])
+    document = await _upload_document(client, superadmin["token"], workspace["id"], assistant["id"])
+
+    class RecordingQueue:
+        def __init__(self) -> None:
+            self.calls: list[tuple[str, tuple]] = []
+
+        async def enqueue(self, job: str, *args, **kwargs) -> bool:
+            self.calls.append((job, args))
+            return True
+
+    queue = RecordingQueue()
+    async with session_factory() as session:
+        stored = await session.get(Workspace, UUID(workspace["id"]))
+        assert stored is not None
+        assert stored.embedding_index_signature is not None
+        queued = await ReindexWorkspaceAction(
+            session, queue=queue, vector_store=vector_store
+        ).handle(workspace=stored)
+        assert queued == 1
+        assert stored.embedding_index_signature is None
+        assert stored.embedding_index_model is None
+        assert stored.embedding_index_dim is None
+        row = await session.get(Document, UUID(document["id"]))
+        assert row is not None
+        assert row.status == DocumentStatus.UPLOADED
+        assert row.progress == 0
+        assert row.chunks_count == 0
+    assert queue.calls == [("index_document", (document["id"],))]
+    assert str(UUID(workspace["id"])) in vector_store.deleted_collections

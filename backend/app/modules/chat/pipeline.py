@@ -52,6 +52,7 @@ from app.modules.chat.prompts import (
     build_system_prompt,
     guard_refusal,
 )
+from app.modules.knowledge import repository as knowledge_repository
 from app.modules.leads.actions.create_lead_action import (
     CreateLeadAction,
     LeadCommand,
@@ -59,6 +60,7 @@ from app.modules.leads.actions.create_lead_action import (
 )
 from app.modules.telegram.deps import TelegramClientFactory
 from app.modules.workspaces.models import Workspace
+from app.modules.workspaces.service import embedding_reindex_required
 from app.shared.enums import Channel, LeadDeliveryStatus, LeadSource
 from app.shared.llm.base import ChatModel, ChatResult, Embedder, LLMMessage, ToolCall
 from app.shared.llm.resolver import LLMCredentials, resolve_llm_credentials
@@ -72,7 +74,7 @@ from app.shared.vector.base import VectorStore
 
 logger = logging.getLogger(__name__)
 
-EmbedderFactory = Callable[[str], Embedder]
+EmbedderFactory = Callable[[LLMCredentials], Embedder]
 ChatClientFactory = Callable[[LLMCredentials], ChatModel]
 
 NEUTRAL_EMPTY_ANSWER = "Не нашёл подходящего ответа — попробуйте переформулировать вопрос."
@@ -230,8 +232,9 @@ class ChatPipeline:
             return await self._guard_inbound_answer(assistant, verdict, question)
 
         credentials = resolve_llm_credentials(workspace, self._settings)
-        embedder = self._embedder_factory(credentials.api_key)
+        embedder = self._embedder_factory(credentials)
         chat = self._chat_factory(credentials)
+        skip_local_kb = await self._local_kb_incompatible(workspace)
 
         # Тематический скоуп: дешёвый классификатор — только за флагом настроек.
         if (
@@ -251,13 +254,15 @@ class ChatPipeline:
         external_config = self._external_knowledge_config(assistant)
         if external_config is None:
             # Внешняя БЗ выключена или не настроена: прежнее поведение без изменений.
-            vector = (await embedder.embed_texts([question]))[0]
-            results = await self._vector_store.search(
-                workspace.id,
-                assistant_id=assistant.id,
-                vector=vector,
-                limit=self._settings.rag_top_k,
-            )
+            results: list[dict[str, Any]] = []
+            if not skip_local_kb:
+                vector = (await embedder.embed_texts([question]))[0]
+                results = await self._vector_store.search(
+                    workspace.id,
+                    assistant_id=assistant.id,
+                    vector=vector,
+                    limit=self._settings.rag_top_k,
+                )
             sources = [
                 ChatSource(
                     filename=str(result.get("payload", {}).get("filename", "")),
@@ -284,6 +289,7 @@ class ChatPipeline:
                 workspace=workspace,
                 question=question,
                 embedder=embedder,
+                skip_local=skip_local_kb,
             )
             local_relevant = [
                 result
@@ -443,6 +449,26 @@ class ChatPipeline:
             return None
         return base_url, api_key, project_id
 
+    async def _local_kb_incompatible(self, workspace: Workspace) -> bool:
+        """Индекс построен другой конфигурацией эмбеддингов: поиск новым вектором невозможен."""
+        if self._session is not None:
+            indexed = await knowledge_repository.count_indexed_for_workspace(
+                self._session, workspace.id
+            )
+            has_indexed = indexed > 0
+        else:
+            has_indexed = workspace.embedding_index_signature is not None
+        required = embedding_reindex_required(
+            workspace, self._settings, has_indexed_documents=has_indexed
+        )
+        if required:
+            logger.warning(
+                "Workspace %s: индекс БЗ построен другой моделью эмбеддингов, "
+                "поиск пропущен до переиндексации",
+                workspace.id,
+            )
+        return required
+
     async def _collect_knowledge(
         self,
         *,
@@ -451,10 +477,13 @@ class ChatPipeline:
         workspace: Workspace,
         question: str,
         embedder: Embedder,
+        skip_local: bool = False,
     ) -> tuple[list[dict[str, Any]], ExternalSearchResult | None]:
         """Локальный и внешний поиск параллельно; сбой одной стороны не роняет диалог."""
 
         async def local_search() -> list[dict[str, Any]]:
+            if skip_local:
+                return []
             vector = (await embedder.embed_texts([question]))[0]
             return await self._vector_store.search(
                 workspace.id,

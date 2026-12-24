@@ -101,7 +101,7 @@ function WorkspaceSettingsTab({
         <SectionHeading
           icon={Settings2}
           title="Профиль проекта"
-          description="Название проекта и собственный ключ OpenCode Go. Ключ проекта переопределяет общий ключ платформы."
+          description="Название проекта, ключ OpenCode Go и модели ИИ. Переопределения проекта действуют вместо значений платформы по умолчанию."
         />
         <WorkspaceSettingsForm workspace={workspace} canManage={canManage} />
       </GlassCard>

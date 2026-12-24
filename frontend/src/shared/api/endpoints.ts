@@ -31,6 +31,7 @@ export const endpoints = {
     invites: (workspaceId: string) => `/workspaces/${workspaceId}/invites`,
     inviteById: (workspaceId: string, inviteId: string) =>
       `/workspaces/${workspaceId}/invites/${inviteId}`,
+    reindexKnowledge: (workspaceId: string) => `/workspaces/${workspaceId}/knowledge/reindex`,
   },
   assistants: {
     list: (workspaceId: string) => `/workspaces/${workspaceId}/assistants`,

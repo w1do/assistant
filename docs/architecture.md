@@ -106,7 +106,8 @@ backend/
                              0009_modules, 0010_leads, 0011_assistant_guard_policy,
                              0012_leads_without_confirmation, 0013_messages_tool_context,
                              0014_assistant_external_knowledge, 0015_audit_log,
-                             0016_api_key_scopes, 0017_processed_updates_idx
+                             0016_api_key_scopes, 0017_processed_updates_idx,
+                             0018_workspace_llm_settings
   tests/                     pytest, SQLite в памяти, фейки внешних сервисов
 ```
 
@@ -200,7 +201,9 @@ Cron-задачи: `cleanup_expired_tokens` каждый час в минуту 
 
 - Одна коллекция Qdrant на Workspace: имя `ws_{workspace_id}` (`collection_name` в
   `backend/app/shared/vector/qdrant_store.py`). Создаётся при первой записи с размерностью
-  `EMBEDDING_DIM` (по умолчанию 1536) и метрикой `Distance.COSINE`.
+  фактических векторов эмбеддингов и метрикой `Distance.COSINE`. `EMBEDDING_DIM`
+  (по умолчанию 1536) в создании коллекции не участвует: переменная нужна только для
+  проверки совместимости индекса с глобальной openai-моделью эмбеддингов (см. ниже).
 - Payload каждого фрагмента: `assistant_id`, `workspace_id`, `document_id`, `filename`,
   `file_type`, `uploaded_at`, `page`, `chunk_index`, `text`. По `assistant_id` и
   `document_id` построены индексы payload.
@@ -210,6 +213,33 @@ Cron-задачи: `cleanup_expired_tokens` каждый час в минуту 
   по `assistant_id`, удаление Workspace — всю коллекцию (`delete_collection`).
 - Если коллекции нет, поиск возвращает пустой список: новый ассистент без документов
   отвечает без опоры на базу и не падает.
+
+### Совместимость индекса и переиндексация
+
+Эмбеддинги Workspace могут строиться разными провайдером, адресом и моделью (§5), поэтому
+индекс учитывает, чем он реально построен. При успешной индексации документа
+(`backend/app/modules/knowledge/indexing.py`) в Workspace пишутся `embedding_index_signature`
+(строка `provider|base_url|model`, функция `embedding_signature`), `embedding_index_model` и
+`embedding_index_dim` — фактическая размерность векторов (миграция
+`0018_workspace_llm_settings`).
+
+`embedding_reindex_required` (`backend/app/modules/workspaces/service.py`) сравнивает
+сигнатуру текущей конфигурации эмбеддингов с сохранённой; индекс без сигнатуры (до появления
+учёта) считается построенным на глобальных настройках (`openai`, `OPENCODE_GO_BASE_URL`,
+`LLM_EMBEDDING_MODEL`). Дополнительно, когда размерность известна и используется глобальная
+openai-модель без переопределений, сравнивается `embedding_index_dim` с `EMBEDDING_DIM`.
+Если в Workspace нет документов со статусом `ready`, переиндексация не требуется.
+
+Пока индекс несовместим, пайплайн пропускает локальный поиск (`_local_kb_incompatible` в
+`backend/app/modules/chat/pipeline.py`, `warning` в лог): вопрос не эмбеддится и в Qdrant не
+ищется, диалог отвечает без опоры на локальную базу; внешняя база знаний, если включена,
+продолжает работать. Признак `embedding_reindex_required` отдаёт карточка Workspace
+(`GET /api/v1/workspaces/{workspace_id}`). Полная переиндексация —
+`POST /api/v1/workspaces/{workspace_id}/knowledge/reindex` (админ): коллекция удаляется
+целиком, все документы Workspace сбрасываются в `uploaded`, сигнатура индекса обнуляется,
+задачи `index_document` ставятся в очередь; сигнатура запишется заново при первой успешной
+индексации. Смена провайдера, адреса или модели эмбеддингов без переиндексации оставляет
+поиск по локальной базе выключенным.
 
 ### Внешняя база знаний
 
@@ -241,17 +271,66 @@ False`, `3xx` — ошибка). Для разработки и тестов т�
 ## 5. Ключи LLM
 
 Резолвер — `resolve_llm_credentials` / `resolve_llm_api_key` в
-`backend/app/shared/llm/resolver.py`.
+`backend/app/shared/llm/resolver.py`. Ответы ассистентов и эмбеддинги могут жить на
+отдельных эндпоинтах, а настройки — задаваться на уровне Workspace.
 
-1. Ключ Workspace (`Workspace.llm_api_key_encrypted`, хранится зашифрованным).
-2. Глобальный `OPENCODE_GO_API_KEY` из окружения.
-3. Если нет ни одного — `LLMNotConfiguredError`: пользователь получает нейтральный ответ,
-   администраторы — эскалацию, в тест-чате ответ помечается `escalated=true`.
+**Общий ключ.** Приоритет: ключ Workspace (`Workspace.llm_api_key_encrypted`, хранится
+зашифрованным), затем глобальный `OPENCODE_GO_API_KEY` из окружения. Если нет ни одного —
+`LLMNotConfiguredError`: пользователь получает нейтральный ответ, администраторы —
+эскалацию, в тест-чате ответ помечается `escalated=true`. Адрес шлюза обязателен: без
+`OPENCODE_GO_BASE_URL` резолвер сразу возвращает `LLMNotConfiguredError`.
 
-Адрес шлюза обязателен: без `OPENCODE_GO_BASE_URL` резолвер сразу возвращает
-`LLMNotConfiguredError`. Модели задаются переменными `LLM_CHAT_MODEL`,
-`LLM_EMBEDDING_MODEL`, `LLM_TAGGING_MODEL`. Автотегирование всегда идёт глобальным
-ключом и моделью `LLM_TAGGING_MODEL` (`backend/app/workers/tasks.py`, `tag_bot_user`).
+**Чат-эндпоинт.** Приоритет адреса: `Workspace.llm_chat_base_url` → `LLM_CHAT_BASE_URL` →
+общий `OPENCODE_GO_BASE_URL`. Ключ своего эндпоинта Workspace — `llm_chat_api_key`, иначе
+общий ключ Workspace; для `LLM_CHAT_BASE_URL` обязателен `LLM_CHAT_API_KEY`. Общий ключ
+Workspace и глобальный ключ на чужой чат-эндпоинт не отправляются: без подходящего ключа
+резолвер возвращает `LLMNotConfiguredError`. Модель чата: `Workspace.llm_chat_model` →
+`LLM_CHAT_MODEL` (по умолчанию `deepseek-v4.1-flash`). Чат-эндпоинт используют свободный
+диалог, классификатор интентов и семантический подбор переходов сценариев
+(`backend/app/modules/scenarios/runtime.py`), AI-генерация черновиков и LLM-классификатор
+темы вход-гарда.
+
+**Эндпоинт эмбеддингов.** Провайдер: `Workspace.llm_embedding_provider` →
+`LLM_EMBEDDING_PROVIDER` (`openai` или `ollama`, по умолчанию `openai`). Адрес:
+`Workspace.llm_embedding_base_url` → `LLM_EMBEDDING_BASE_URL` → `OPENCODE_GO_BASE_URL`;
+модель: `Workspace.llm_embedding_model` → `LLM_EMBEDDING_MODEL` (по умолчанию
+`text-embedding-3-small`). Ключ: ключ эмбеддингов Workspace, затем — если эндпоинт
+переопределён Workspace или через `LLM_EMBEDDING_BASE_URL` — `LLM_EMBEDDING_API_KEY`;
+общий ключ Workspace и глобальный ключ на переопределённый эндпоинт не отправляются.
+Провайдер `ollama` работает без ключа (пустой ключ — запрос без заголовка
+`Authorization`); для `openai` без переопределений используется общий ключ.
+OpenAI-совместимый клиент отправляет `POST /embeddings`, клиент Ollama
+(`OllamaClient`/`OllamaEmbedder` в `backend/app/shared/llm/client.py`) — `POST /api/embed`
+с `options.num_ctx` из `LLM_EMBEDDING_NUM_CTX` (по умолчанию 512) и `truncate: true`;
+суффикс `/v1` у адреса Ollama обрезается. Ретраи общие: до трёх попыток на сетевые ошибки
+и `429`/`5xx`. Смена провайдера, адреса или модели делает старый индекс несовместимым —
+см. §4 «Совместимость индекса и переиндексация».
+
+**Настройки Workspace.** Поля `llm_chat_base_url`, `llm_chat_model`, `llm_chat_api_key`,
+`llm_embedding_provider`, `llm_embedding_base_url`, `llm_embedding_model`,
+`llm_embedding_api_key` и общий `llm_api_key` задаются через
+`PATCH /api/v1/workspaces/{workspace_id}` (админ): непереданное поле не меняется, пустая
+строка или `null` сбрасывает значение к глобальному умолчанию. Ключи хранятся
+зашифрованными (`SecretCipher`), API отдаёт только маски. URL чата и эмбеддингов при
+сохранении проходят SSRF-проверку `validate_llm_url`
+(`backend/app/shared/llm/url_guard.py`, см. [security.md](security.md)). Карточка Workspace
+дополнительно отдаёт `llm_defaults` — эффективные глобальные значения без переопределений
+Workspace — и состояние индекса (`embedding_index_model`, `embedding_index_dim`,
+`embedding_reindex_required`). В панели настройки задаются в форме «Профиль проекта»
+(`frontend/src/features/workspaces/ui/workspace-settings-form.tsx`): блок «Модели ИИ»
+с секциями «Модель ответов» и «Модель эмбеддингов» — Base URL, модель и API-ключ
+(провайдер эмбеддингов `openai` или `ollama`). Ключи показываются только маской, пустые
+поля — значения платформы по умолчанию; форма показывает размерность и модель текущего
+индекса БЗ. При `embedding_reindex_required` выводится баннер с кнопкой
+«Переиндексировать базу знаний»
+(`POST /api/v1/workspaces/{workspace_id}/knowledge/reindex`). Для роли `editor` поля
+только для чтения.
+
+**Тегирование и vision.** Автотегирование всегда идёт глобальным ключом и моделью
+`LLM_TAGGING_MODEL` (`backend/app/workers/tasks.py`, `tag_bot_user`; ключ Workspace не
+используется). Разбор чеков модуля «Записи» (`backend/modules/booking/receipt.py`) тоже
+всегда идёт на глобальный провайдер `OPENCODE_GO_BASE_URL` с моделями `LLM_VISION_MODEL` и
+`LLM_VISION_FALLBACK_MODELS`; ключ — общий ключ Workspace, иначе глобальный.
 
 Инструменты модели. Протокол `ChatModel` (`backend/app/shared/llm/base.py`) объявляет три
 метода: `chat` — прежний путь строкой (классификатор, тегирование, генерация текста),
@@ -331,7 +410,10 @@ False`, `3xx` — ошибка). Для разработки и тестов т�
    запускает поиск конкурентно:
    - локальный — вопрос эмбеддится, в Qdrant ищутся `RAG_TOP_K` ближайших фрагментов с
      фильтром по `assistant_id`; результаты ниже `SCORE_THRESHOLD` отбрасываются, а если
-     результаты есть, но релевантных нет — берутся все локальные (локальный fallback);
+     результаты есть, но релевантных нет — берутся все локальные (локальный fallback).
+     Если индекс построен другой конфигурацией эмбеддингов (`embedding_reindex_required`,
+     §4), локальный поиск пропускается целиком — и при выключенной внешней базе, и при
+     включённой; в лог пишется `warning`;
    - внешний — перед запросом адрес снова проверяется SSRF-guard'ом (только `https` и
      публичные адреса), выполняется `POST {external_kb_url}/search` с заголовком `X-Api-Key`
      и телом `{"project_id", "query", "limit": rag_top_k}`; редиректы не выполняются (`3xx`

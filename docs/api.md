@@ -24,11 +24,11 @@
 `Content-Security-Policy-Report-Only` и HSTS в HTTPS/продакшене — подробности в
 [security.md](security.md).
 
-**Сколько маршрутов.** В таблицах этого документа описано **79** маршрутов:
-**77** объявлены декораторами маршрутов (`@router.*`, а у журнала действий
+**Сколько маршрутов.** В таблицах этого документа описано **80** маршрутов:
+**78** объявлены декораторами маршрутов (`@router.*`, а у журнала действий
 платформы — `@admin_router.get`) и **2** — через второй роутер `invites_router` в
 `backend/app/modules/workspaces/router.py` (приглашения по адресу `/api/v1/invites`).
-Всего в `backend/app` и `backend/modules` сейчас **111** маршрутов-декораторов
+Всего в `backend/app` и `backend/modules` сейчас **112** маршрутов-декораторов
 (`@*.get/post/patch/put/delete` в `backend/app/modules/*/router.py`,
 `backend/app/modules/*/*router*.py`, `backend/app/core/modules/router.py`,
 `backend/modules/*/routes.py` и `backend/modules/*/public_routes.py`); ещё 32 в таблицы
@@ -127,7 +127,7 @@ Super-admin платформы получает эффективную роль 
 | 400 | `file_too_large` | файл больше 20 МБ (документ) или 2 МБ (аватар) |
 | 400 | `file_corrupted` | файл повреждён, защищён паролем или это не картинка |
 | 400 | `invalid_bot_token` | Telegram не принял токен бота |
-| 400 | `llm_not_configured` | не задан ключ Workspace и нет глобального ключа LLM |
+| 400 | `llm_not_configured` | не задан ключ Workspace и нет глобального ключа LLM; либо не задан ключ отдельного эндпоинта чата/эмбеддингов (`LLM_CHAT_API_KEY`, `LLM_EMBEDDING_API_KEY`, ключи Workspace) |
 | 401 | `unauthenticated` | нет или истёк access-токен |
 | 401 | `invalid_refresh_token` | refresh-сессия недействительна, отозвана или истекла |
 | 403 | `forbidden` | нет членства или роль ниже требуемой; неверный секрет вебхука |
@@ -224,8 +224,8 @@ email не отправляется и не раскрывается. Невал
 |---|---|---|---|---|---|
 | GET | `` | Список доступных Workspace | вход | — (пагинация) | массив `id`, `name`, `slug`, `role`, `created_at` |
 | POST | `` | Создать Workspace; автор становится owner | вход | `name` | 201, карточка Workspace с `role` |
-| GET | `/{workspace_id}` | Карточка Workspace | участник | — | `id`, `name`, `slug`, `role`, `llm_api_key_masked`, `created_at`, `updated_at` |
-| PATCH | `/{workspace_id}` | Переименовать Workspace, задать или сбросить ключ LLM | админ | `name`, `llm_api_key` (пустая строка сбрасывает ключ) | карточка Workspace |
+| GET | `/{workspace_id}` | Карточка Workspace с настройками LLM и состоянием индекса | участник | — | `WorkspaceDetail` (описание ниже) |
+| PATCH | `/{workspace_id}` | Переименовать Workspace, задать или сбросить ключи LLM и эндпоинты чата/эмбеддингов | админ | `name`, `llm_api_key`, `llm_chat_base_url`, `llm_chat_model`, `llm_chat_api_key`, `llm_embedding_provider`, `llm_embedding_base_url`, `llm_embedding_model`, `llm_embedding_api_key` — все необязательные | карточка Workspace |
 | DELETE | `/{workspace_id}` | Удалить Workspace со всеми ассистентами, документами и коллекцией Qdrant | владелец | query `confirm=true` | 204 |
 | GET | `/{workspace_id}/members` | Участники Workspace | участник | — (пагинация) | массив `user_id`, `email`, `full_name`, `role`, `created_at` |
 | POST | `/{workspace_id}/invites` | Пригласить по email | админ | `email`, `role` (`admin` или `editor`) | 201, `id`, `email`, `role`, `expires_at`, `token` |
@@ -234,6 +234,36 @@ email не отправляется и не раскрывается. Невал
 
 Токен приглашения возвращается в ответе на создание, поэтому приглашение работает и без
 настроенного SMTP. Срок жизни — 7 дней (`INVITE_TTL_DAYS`).
+
+**Карточка Workspace (`WorkspaceDetail`).** Поля: `id`, `name`, `slug`, `role`,
+`llm_api_key_masked`, `llm_chat_base_url`, `llm_chat_model`, `llm_chat_api_key_masked`,
+`llm_embedding_provider`, `llm_embedding_base_url`, `llm_embedding_model`,
+`llm_embedding_api_key_masked`, `llm_defaults`, `embedding_index_model`,
+`embedding_index_dim`, `embedding_reindex_required`, `created_at`, `updated_at`.
+Переопределения Workspace (`llm_chat_*`, `llm_embedding_*`) приходят как есть, `null` —
+значение не задано и действует глобальное. Ключи возвращаются только масками
+(`SecretCipher.masked`), сами ключи не отдаются и не пишутся в логи. `llm_defaults`
+(`LLMDefaultsRead`, read-only) — эффективные глобальные значения без переопределений
+Workspace: `chat_base_url` (`LLM_CHAT_BASE_URL`, иначе `OPENCODE_GO_BASE_URL`),
+`chat_model`, `embedding_provider`, `embedding_base_url` (`LLM_EMBEDDING_BASE_URL`, иначе
+`OPENCODE_GO_BASE_URL`), `embedding_model`. `embedding_index_model` и
+`embedding_index_dim` — чем реально построен индекс Qdrant (заполняются при успешной
+индексации документа, миграция `0018_workspace_llm_settings`); `embedding_reindex_required`
+(`bool`) — индекс построен другой конфигурацией эмбеддингов, нужна полная переиндексация
+(`POST .../knowledge/reindex`, раздел 10); до переиндексации поиск по локальной базе
+пропускается ([architecture.md](architecture.md), раздел 4).
+
+**Правила `PATCH`.** Непереданное поле не меняется; пустая строка или `null` сбрасывает
+значение к глобальному умолчанию (`null` в карточке). Ключи (`llm_api_key`,
+`llm_chat_api_key`, `llm_embedding_api_key`, до 500 символов) шифруются перед сохранением.
+`llm_embedding_provider` принимает только `openai` или `ollama`. URL чата и эмбеддингов
+(`llm_chat_base_url`, `llm_embedding_base_url`, до 500 символов) проходят SSRF-проверку
+`validate_llm_url` (`backend/app/shared/llm/url_guard.py`): только `http`/`https` с хостом,
+запрещены локальные имена (`localhost`, `*.localhost`, `*.local`) и приватные/локальные
+адреса — IP-литерал или результат DNS-резолва; небезопасный адрес — `422
+validation_failed`. Проверку отключает `LLM_ALLOW_PRIVATE_LLM_URLS=true` (для разработки).
+Длины: модели — до 200 символов. Приоритеты резолва (Workspace → ENV → общий провайдер) —
+в [architecture.md](architecture.md) (раздел 5). Редактор получает `403 forbidden`.
 
 **Приглашения.** Отдельный роутер `invites_router`, префикс `/api/v1/invites`
 (два маршрута, объявлены не через `@router.*`).
@@ -313,6 +343,7 @@ email не отправляется и не раскрывается. Невал
 
 | Метод | Путь | Назначение | Роль | Тело запроса | Ответ |
 |---|---|---|---|---|---|
+| POST | `/{workspace_id}/knowledge/reindex` | Полная переиндексация базы знаний Workspace | админ | — | 202, `{"queued": N}` |
 | GET | `/{workspace_id}/assistants/{assistant_id}/documents` | Список документов ассистента | участник | — (пагинация) | массив документов |
 | POST | `/{workspace_id}/assistants/{assistant_id}/documents` | Загрузить документы | участник | multipart `files`: pdf, docx, txt, md, csv, html до 20 МБ | 201, массив документов |
 | GET | `/{workspace_id}/assistants/{assistant_id}/documents/{document_id}` | Один документ | участник | — | документ |
@@ -326,6 +357,21 @@ email не отправляется и не раскрывается. Невал
 При загрузке проверяются расширение, сигнатура файла (для pdf и docx) и читаемость
 парсером; лимит — 20 документов на ассистента и 20 МБ на файл. Индексация выполняется
 фоновой задачей, поэтому сразу после загрузки статус `uploaded` или `processing`.
+
+**Полная переиндексация.** `POST /api/v1/workspaces/{workspace_id}/knowledge/reindex`
+(`ReindexWorkspaceAction`, `backend/app/modules/knowledge/actions/reindex_workspace_action.py`)
+удаляет коллекцию Qdrant Workspace целиком, сбрасывает все документы Workspace в
+`uploaded` (`progress = 0`, `chunks_count = 0`, `error_message = null`), обнуляет сигнатуру
+индекса (`embedding_index_signature`, `embedding_index_model`, `embedding_index_dim`) и
+ставит задачу `index_document` на каждый документ. Ответ — `202` с `{"queued": N}` —
+числом поставленных в очередь документов; эмбеддинги считает воркер, запрос их не ждёт.
+Сигнатура индекса запишется заново при первой успешной индексации. Постановка задач идёт
+через `safe_enqueue`: сбой очереди только логируется, ответ всё равно `202`, документы
+остаются в `uploaded` до повторной постановки. Переиндексация нужна после смены
+провайдера, адреса или модели эмбеддингов: пока индекс несовместим
+(`embedding_reindex_required = true` в карточке Workspace), поиск по локальной базе в
+диалоге пропускается. Переиндексация одного документа — прежний
+`POST .../documents/{document_id}/reindex` (доступен участнику).
 
 ### Внешняя база знаний
 
@@ -796,7 +842,7 @@ forbidden`, без токена — `401`. Автоочистки у журна�
 | Приглашения | `backend/app/modules/workspaces/router.py` (`invites_router`) | 2 |
 | Ассистенты | `backend/app/modules/assistants/router.py` | 11 |
 | Чат и проверка доставки | `backend/app/modules/chat/router.py` | 4 |
-| База знаний | `backend/app/modules/knowledge/router.py` | 8 |
+| База знаний | `backend/app/modules/knowledge/router.py` | 9 |
 | Telegram | `backend/app/modules/telegram/router.py` | 1 |
 | Вовлечение | `backend/app/modules/engagement/router.py` | 9 |
 | Конструктор сценариев | `backend/app/modules/scenarios/router.py` | 15 |
@@ -804,9 +850,9 @@ forbidden`, без токена — `401`. Автоочистки у журна�
 | API-ключи | `backend/app/modules/public_api/panel_router.py` | 4 |
 | Публичный API | `backend/app/modules/public_api/router.py` | 3 |
 | Аудит-журнал | `backend/app/modules/audit/router.py` | 2 |
-| **Итого** | | **79** |
+| **Итого** | | **80** |
 
-Из 79 маршрутов 77 объявлены декораторами (`@router.*`, у платформенного журнала —
+Из 80 маршрутов 78 объявлены декораторами (`@router.*`, у платформенного журнала —
 `@admin_router.get`), 2 — через `invites_router`. Ещё 32 в таблицу не входят: `billing`
 (11) в этом документе не описаны; ядро модулей (5) и «Записи» (16) — в
 [modules.md](modules.md) и [modules/booking.md](modules/booking.md). Плюс служебный

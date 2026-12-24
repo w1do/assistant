@@ -25,6 +25,13 @@ class WorkspaceCreate(APIModel):
 class WorkspaceUpdate(APIModel):
     name: str | None = Field(default=None, min_length=1, max_length=255)
     llm_api_key: str | None = Field(default=None, max_length=500)
+    llm_chat_base_url: str | None = Field(default=None, max_length=500)
+    llm_chat_model: str | None = Field(default=None, max_length=200)
+    llm_chat_api_key: str | None = Field(default=None, max_length=500)
+    llm_embedding_provider: Literal["openai", "ollama"] | None = None
+    llm_embedding_base_url: str | None = Field(default=None, max_length=500)
+    llm_embedding_model: str | None = Field(default=None, max_length=200)
+    llm_embedding_api_key: str | None = Field(default=None, max_length=500)
 
     @field_validator("name")
     @classmethod
@@ -45,12 +52,33 @@ class WorkspaceListItem(APIModel):
     created_at: datetime
 
 
+class LLMDefaultsRead(APIModel):
+    """Эффективные глобальные значения LLM без переопределений Workspace (read-only)."""
+
+    chat_base_url: str
+    chat_model: str
+    embedding_provider: str
+    embedding_base_url: str
+    embedding_model: str
+
+
 class WorkspaceDetail(APIModel):
     id: UUID
     name: str
     slug: str
     role: Role
     llm_api_key_masked: str | None = None
+    llm_chat_base_url: str | None = None
+    llm_chat_model: str | None = None
+    llm_chat_api_key_masked: str | None = None
+    llm_embedding_provider: str | None = None
+    llm_embedding_base_url: str | None = None
+    llm_embedding_model: str | None = None
+    llm_embedding_api_key_masked: str | None = None
+    llm_defaults: LLMDefaultsRead
+    embedding_index_model: str | None = None
+    embedding_index_dim: int | None = None
+    embedding_reindex_required: bool = False
     created_at: datetime
     updated_at: datetime
 

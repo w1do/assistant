@@ -11,6 +11,7 @@ import {
   listWorkspaceInvites,
   listWorkspaceMembers,
   listWorkspaces,
+  reindexWorkspaceKnowledge,
   updateWorkspace,
   type UpdateWorkspacePayload,
 } from './api'
@@ -49,6 +50,17 @@ export function useUpdateWorkspace(workspaceId: string) {
     onSuccess: (workspace) => {
       queryClient.setQueryData(workspaceKeys.detail(workspaceId), workspace)
       void queryClient.invalidateQueries({ queryKey: workspaceKeys.list() })
+    },
+  })
+}
+
+export function useReindexKnowledge(workspaceId: string) {
+  const queryClient = useQueryClient()
+
+  return useMutation({
+    mutationFn: () => reindexWorkspaceKnowledge(workspaceId),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: workspaceKeys.detail(workspaceId) })
     },
   })
 }

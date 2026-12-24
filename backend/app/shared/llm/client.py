@@ -17,6 +17,8 @@ logger = logging.getLogger(__name__)
 MAX_ATTEMPTS = 3
 DEFAULT_RETRY_DELAYS = (1.0, 3.0)
 MAX_RETRY_SECONDS = 30.0
+# Cloudflare режет дефолтный python-httpx User-Agent (error 1010).
+USER_AGENT = "assistent/1.0"
 
 
 class OpenCodeGoClient:
@@ -35,7 +37,7 @@ class OpenCodeGoClient:
 
     @property
     def _headers(self) -> dict[str, str]:
-        return {"Authorization": f"Bearer {self._api_key}"}
+        return {"Authorization": f"Bearer {self._api_key}", "User-Agent": USER_AGENT}
 
     def _ensure_configured(self) -> None:
         if not self._base_url or not self._api_key:
@@ -228,3 +230,73 @@ class OpenCodeGoEmbedder(Embedder):
         if not texts:
             return []
         return await self._client.embeddings(texts, model=self._model)
+
+
+def ollama_base_url(base_url: str) -> str:
+    """Адрес Ollama без суффикса /v1: API Ollama живёт на /api/embed."""
+    url = base_url.rstrip("/")
+    if url.endswith("/v1"):
+        url = url[:-3].rstrip("/")
+    return url
+
+
+class OllamaClient(OpenCodeGoClient):
+    """HTTP-клиент Ollama: те же ретраи, что у OpenCode Go, но /api/embed.
+
+    Ключ опционален: пустой ключ — запрос без заголовка Authorization.
+    """
+
+    def __init__(
+        self,
+        *,
+        base_url: str,
+        api_key: str = "",
+        timeout: float = 60.0,
+        http_client: httpx.AsyncClient | None = None,
+    ) -> None:
+        super().__init__(
+            base_url=ollama_base_url(base_url),
+            api_key=api_key,
+            timeout=timeout,
+            http_client=http_client,
+        )
+
+    @property
+    def _headers(self) -> dict[str, str]:
+        headers = {"User-Agent": USER_AGENT}
+        if self._api_key:
+            headers["Authorization"] = f"Bearer {self._api_key}"
+        return headers
+
+    def _ensure_configured(self) -> None:
+        if not self._base_url:
+            raise LLMNotConfiguredError("LLM не настроен: задайте адрес Ollama")
+
+    async def embeddings(
+        self, texts: list[str], *, model: str, num_ctx: int = 512
+    ) -> list[list[float]]:
+        data = await self._post(
+            "/api/embed",
+            {
+                "model": model,
+                "input": texts,
+                "options": {"num_ctx": num_ctx},
+                "truncate": True,
+            },
+        )
+        vectors = data.get("embeddings") or []
+        if len(vectors) != len(texts):
+            raise LLMProviderError("LLM-провайдер вернул неверное число векторов")
+        return vectors
+
+
+class OllamaEmbedder(Embedder):
+    def __init__(self, client: OllamaClient, *, model: str, num_ctx: int = 512) -> None:
+        self._client = client
+        self._model = model
+        self._num_ctx = num_ctx
+
+    async def embed_texts(self, texts: list[str]) -> list[list[float]]:
+        if not texts:
+            return []
+        return await self._client.embeddings(texts, model=self._model, num_ctx=self._num_ctx)

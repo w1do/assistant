@@ -20,6 +20,7 @@ from app.shared.llm.deps import (
     build_embedder_factory,
     build_tagging_client_factory,
 )
+from app.shared.llm.resolver import LLMCredentials
 from app.shared.rag_search.base import ExternalKnowledgeClient
 from app.shared.rag_search.deps import get_rag_search_client
 from app.shared.vector.base import VectorStore
@@ -31,7 +32,7 @@ class WorkerDeps:
     """Всё внешнее для фоновых задач; в тестах подменяется фейками."""
 
     session_factory: async_sessionmaker[AsyncSession]
-    embedder_factory: Callable[[str], Embedder]
+    embedder_factory: Callable[[LLMCredentials], Embedder]
     chat_client_factory: ChatClientFactory
     tagging_client_factory: Callable[[], ChatModel]
     vector_store: VectorStore
